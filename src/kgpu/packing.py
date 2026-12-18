@@ -1,0 +1,177 @@
+"""Turn a local project into the script Kaggle runs.
+
+A project is zipped deterministically (sorted names, fixed timestamps), so the same files always give the same
+SHA-256: that hash identifies the code in run records and manifests. The pushed script is the job config, the
+zip as base64, the runtime helpers and the bootstrap. Kaggle accepts at most 1,048,576 UTF-16 code units of
+script (measured to the exact unit during research), which leaves room for about 0.75 MB of zipped code.
+"""
+
+from __future__ import annotations
+
+import base64
+import fnmatch
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import zipfile
+from dataclasses import dataclass
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+from kgpu.errors import UsageError
+
+KAGGLE_SCRIPT_LIMIT = 1_048_576  # UTF-16 code units; 1,048,577 is rejected
+MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_TOTAL_BYTES = 200 * 1024 * 1024
+PROJECT_MARKERS = ("kgpu.toml", "pyproject.toml", ".git")
+
+EXCLUDED_DIRS = frozenset(
+    {
+        ".git", ".hg", ".svn", ".venv", "venv", "env", "__pycache__", ".kgpu", "outputs", "node_modules",
+        ".mypy_cache", ".pytest_cache", ".ruff_cache", ".ipynb_checkpoints", ".idea", ".vscode",
+        "wandb", "mlruns", "lightning_logs",
+    }
+)  # fmt: skip
+# Never shipped, even if listed by git: credentials and private keys.
+SECRET_PATTERNS = ("kaggle.json", "access_token", "access_token.txt", ".env", ".env.*", "*.pem", "*.key", "id_rsa*")
+EXCLUDED_FILE_PATTERNS = ("*.pyc", "*.pyo", ".DS_Store", "Thumbs.db", *SECRET_PATTERNS)
+
+RUNTIME_MODULES = ("protocol.py", "metrics.py")  # shipped verbatim so `import kgpu` works inside the job
+
+
+@dataclass(frozen=True)
+class Bundle:
+    root: Path
+    files: tuple[str, ...]  # POSIX paths relative to root
+    zip_bytes: bytes
+    sha256: str
+    file_hashes: dict[str, str]  # path -> sha256 of the file content
+
+    @property
+    def raw_bytes(self) -> int:
+        return len(self.zip_bytes)
+
+
+def find_project_root(start: Path) -> Path:
+    """Nearest directory at or above `start` holding kgpu.toml, pyproject.toml or .git; else `start` itself."""
+    start = start.resolve()
+    for d in (start, *start.parents):
+        if any((d / marker).exists() for marker in PROJECT_MARKERS):
+            return d
+    return start
+
+
+def _excluded(rel: str) -> bool:
+    parts = rel.split("/")
+    if any(p in EXCLUDED_DIRS for p in parts[:-1]):
+        return True
+    return any(fnmatch.fnmatch(parts[-1], pat) for pat in EXCLUDED_FILE_PATTERNS)
+
+
+def _git_files(root: Path) -> list[str] | None:
+    """Tracked + untracked-not-ignored files, as git itself decides (exact .gitignore semantics)."""
+    if not (root / ".git").exists():
+        return None
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=root,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [p for p in out.decode("utf-8", "replace").split("\0") if p and (root / p).is_file()]
+
+
+def collect_files(root: Path) -> list[str]:
+    candidates = _git_files(root)
+    if candidates is None:
+        candidates = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
+            for name in filenames:
+                candidates.append(Path(dirpath, name).relative_to(root).as_posix())
+    return sorted(p for p in candidates if not _excluded(p))
+
+
+def build_bundle(root: Path) -> Bundle:
+    files = collect_files(root)
+    if not files:
+        raise UsageError(f"No files to send in {root}.")
+    total = 0
+    hashes: dict[str, str] = {}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for rel in files:
+            data = (root / rel).read_bytes()
+            if len(data) > MAX_FILE_BYTES:
+                raise UsageError(
+                    f"{rel} is {len(data) / 2**20:.0f} MB; code bundles are for code.",
+                    "Pass data with --data DIR (uploaded once as a private dataset), or add it to .gitignore.",
+                )
+            total += len(data)
+            if total > MAX_TOTAL_BYTES:
+                raise UsageError(
+                    f"The project is over {MAX_TOTAL_BYTES // 2**20} MB of files.",
+                    "Move data and checkpoints out (use --data), or add them to .gitignore.",
+                )
+            hashes[rel] = hashlib.sha256(data).hexdigest()
+            info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
+            info.external_attr = 0o644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, data, compresslevel=9)
+    blob = buf.getvalue()
+    return Bundle(root, tuple(files), blob, hashlib.sha256(blob).hexdigest(), hashes)
+
+
+def utf16_units(text: str) -> int:
+    """Length as Kaggle counts it: UTF-16 code units (characters outside the BMP count twice)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def runtime_sources() -> dict[str, str]:
+    pkg = resources.files("kgpu")
+    files = {name: (pkg / name).read_text(encoding="utf-8") for name in RUNTIME_MODULES}
+    files["__init__.py"] = (
+        '"""kgpu runtime helpers inside a Kaggle job."""\n\nfrom kgpu.metrics import log\n\n__all__ = ["log"]\n'
+    )
+    return files
+
+
+def render_job_script(config: dict[str, Any], payload_b64: str) -> str:
+    protocol = resources.files("kgpu").joinpath("protocol.py").read_text(encoding="utf-8")
+    bootstrap = resources.files("kgpu.job").joinpath("bootstrap.py").read_text(encoding="utf-8")
+    header = (
+        "# Generated by kgpu: your project, packed. Edit your local files instead of this script.\n"
+        f"KGPU_CONFIG = {json.dumps(config, sort_keys=True)}\n"
+        f"KGPU_RUNTIME = {json.dumps(runtime_sources(), sort_keys=True)}\n"
+        f'KGPU_PAYLOAD = "{payload_b64}"\n\n'
+    )
+    # protocol.py first, so the bootstrap's protocol names exist; the `from __future__` lines are dropped because
+    # Python only allows them at the very top of a file.
+    return header + _strip_future(protocol) + "\n" + _strip_future(bootstrap)
+
+
+def _strip_future(source: str) -> str:
+    return "\n".join(line for line in source.splitlines() if not line.startswith("from __future__ import"))
+
+
+def inline_script(config: dict[str, Any], bundle: Bundle) -> str | None:
+    """The full script with the code inline, or None when it would exceed Kaggle's size limit."""
+    script = render_job_script(config, base64.b64encode(bundle.zip_bytes).decode("ascii"))
+    return script if utf16_units(script) <= KAGGLE_SCRIPT_LIMIT else None
+
+
+_SLUG_BAD = re.compile(r"[^a-z0-9]+")
+
+
+def notebook_slug(project_name: str) -> str:
+    """kgpu-<project>, lowercase letters, digits and single dashes (Kaggle derives slugs from titles this way)."""
+    core = _SLUG_BAD.sub("-", project_name.lower()).strip("-") or "project"
+    return f"kgpu-{core}"[:50].rstrip("-")
