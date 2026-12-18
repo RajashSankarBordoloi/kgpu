@@ -1,0 +1,441 @@
+"""The only module that talks to Kaggle.
+
+Built on Kaggle's official SDK (`kagglesdk`, via the client the `kaggle` package builds for the active login).
+kgpu adds what the SDK lacks (verified in kagglesdk 0.1.40 source):
+- network timeouts: the SDK sends every request without one, so a stalled connection hangs forever;
+- retries with full-jitter backoff for calls that are safe to repeat;
+- plain-language errors with a next step;
+- a log stream that reconnects after a drop and skips the lines already delivered.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import json
+import random
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, TypeVar
+
+import requests
+from requests.adapters import HTTPAdapter
+
+from kgpu.auth import Credentials
+from kgpu.errors import KaggleRefusedError, NetworkError, UsageError
+from kgpu.redact import redact
+
+T = TypeVar("T")
+
+CONNECT_TIMEOUT_S = 15.0
+READ_TIMEOUT_S = 90.0
+LOG_WAIT_FOR_URL_S = 120  # server-side wait for a queued session's log URL (API caps it at 170 s)
+STREAM_READ_TIMEOUT_S = LOG_WAIT_FOR_URL_S + 60.0
+RETRY_ATTEMPTS = 6
+RETRY_BASE_S = 1.0
+RETRY_CAP_S = 30.0
+
+_read_timeout: contextvars.ContextVar[float] = contextvars.ContextVar("kgpu_read_timeout", default=READ_TIMEOUT_S)
+
+
+class _DefaultTimeoutAdapter(HTTPAdapter):
+    """Apply kgpu's timeouts to every request that does not set its own (requests' documented extension point)."""
+
+    def send(self, request: Any, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = (CONNECT_TIMEOUT_S, _read_timeout.get())
+        return super().send(request, *args, **kwargs)
+
+
+@contextlib.contextmanager
+def _read_timeout_of(seconds: float) -> Iterator[None]:
+    token = _read_timeout.set(seconds)
+    try:
+        yield
+    finally:
+        _read_timeout.reset(token)
+
+
+def backoff_delay(attempt: int, base: float = RETRY_BASE_S, cap: float = RETRY_CAP_S) -> float:
+    """Exponential backoff with full jitter: uniform(0, min(cap, base * 2**attempt)).
+
+    Formula as implemented in the AWS Architecture Blog's own simulator (aws-samples/aws-arch-backoff-simulator).
+    """
+    return random.uniform(0.0, min(cap, base * 2.0**attempt))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Result types
+
+
+@dataclass(frozen=True)
+class Quota:
+    used: timedelta
+    allowed: timedelta
+    reserved: timedelta  # held by currently running sessions
+    refresh_at: datetime  # timezone-aware, UTC
+
+    @property
+    def remaining(self) -> timedelta:
+        return max(timedelta(0), self.allowed - self.used)
+
+
+@dataclass(frozen=True)
+class KernelRef:
+    owner: str
+    slug: str
+
+    def __str__(self) -> str:
+        return f"{self.owner}/{self.slug}"
+
+    @property
+    def url(self) -> str:
+        return f"https://www.kaggle.com/code/{self.owner}/{self.slug}"
+
+
+@dataclass(frozen=True)
+class PushSpec:
+    """Everything needed to save and run one version of a script notebook."""
+
+    ref: KernelRef
+    code: str
+    gpu: bool
+    internet: bool = True
+    timeout_s: int | None = None
+    dataset_sources: list[str] = field(default_factory=list)
+    kernel_sources: list[str] = field(default_factory=list)
+    competition_sources: list[str] = field(default_factory=list)
+    model_sources: list[str] = field(default_factory=list)
+    docker_image: str | None = None  # pin an exact image (used within a chain)
+
+
+@dataclass(frozen=True)
+class LogLine:
+    index: int  # position in the session's log stream, starting at 0
+    stream: str  # "stdout" or "stderr"
+    text: str
+    time: float | None  # seconds since session start, when Kaggle provides it
+
+
+TERMINAL_STATES = frozenset({"COMPLETE", "ERROR", "CANCEL_ACKNOWLEDGED"})
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Error translation
+
+_STATUS_HINTS = {
+    401: ("Kaggle rejected the login.", "Run `kgpu login` again."),
+    403: ("Kaggle refused access to this resource.", "Check the owner/slug, and that the login is yours."),
+    404: ("Kaggle could not find this resource.", "Check the name; `kgpu runs` lists runs in this project."),
+}
+
+
+def _server_message(exc: requests.HTTPError) -> str:
+    resp = exc.response
+    if resp is not None:
+        with contextlib.suppress(ValueError):
+            body = resp.json()
+            if isinstance(body, dict) and body.get("message"):
+                return str(body["message"])
+    return str(exc)
+
+
+def _translate(exc: requests.HTTPError) -> KaggleRefusedError:
+    status = exc.response.status_code if exc.response is not None else 0
+    message = redact(_server_message(exc))
+    if "Maximum batch GPU session count" in message:
+        return KaggleRefusedError(
+            "Kaggle allows 2 GPU jobs at once, and 2 are already running.",
+            "Wait for one to finish (`kgpu runs`), or stop one (`kgpu stop RUN`).",
+        )
+    if "must be less than 1 megabytes" in message:
+        return KaggleRefusedError(
+            "The code bundle is over Kaggle's 1 MB script limit.",
+            "kgpu sends larger projects as a dataset automatically; please report this as a bug.",
+        )
+    if status == 429:
+        return KaggleRefusedError(f"Kaggle rate limit: {message}", "Wait a few minutes and try again.", status=429)
+    headline, hint = _STATUS_HINTS.get(status, (f"Kaggle refused the request (HTTP {status}).", None))
+    return KaggleRefusedError(f"{headline} Kaggle said: {message}", hint, status=status)
+
+
+def _is_transient(exc: Exception) -> bool:
+    if isinstance(exc, requests.ConnectionError | requests.Timeout):
+        return True
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code in (429, 500, 502, 503, 504)
+    return False
+
+
+# ---------------------------------------------------------------------------------------------------------------
+
+
+class Kaggle:
+    """Typed, timeout-protected access to the Kaggle endpoints kgpu uses."""
+
+    def __init__(self, creds: Credentials, sdk_client: Any | None = None) -> None:
+        self.username = creds.username
+        if sdk_client is None:
+            from kaggle.api.kaggle_api_extended import KaggleApi
+
+            sdk_client = KaggleApi.build_kaggle_client_with_params(
+                args=[], username=creds.username, password=creds.key, api_token=creds.token
+            )
+            http = sdk_client.http_client()
+            http._init_session()  # creates the requests.Session the SDK sends through (also used by the CLI)
+            session = getattr(http, "_session", None)
+            if not isinstance(session, requests.Session):
+                raise RuntimeError("kagglesdk internals changed: no requests.Session to protect with timeouts")
+            adapter = _DefaultTimeoutAdapter()
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+        self._sdk = sdk_client
+
+    @property
+    def _kernels(self) -> Any:
+        return self._sdk.kernels.kernels_api_client
+
+    # -- plumbing ---------------------------------------------------------------------------------------------
+
+    def _call(self, fn: Callable[[], T], *, retry: bool) -> T:
+        """Run one SDK call; retry transient failures when the call is safe to repeat."""
+        attempts = RETRY_ATTEMPTS if retry else 1
+        for attempt in range(attempts):
+            try:
+                return fn()
+            except requests.HTTPError as exc:
+                if retry and _is_transient(exc) and attempt + 1 < attempts:
+                    time.sleep(backoff_delay(attempt))
+                    continue
+                raise _translate(exc) from None
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                if retry and attempt + 1 < attempts:
+                    time.sleep(backoff_delay(attempt))
+                    continue
+                raise NetworkError(
+                    "Could not reach Kaggle.", "Check your internet connection, then run the command again."
+                ) from exc
+        raise AssertionError("unreachable")
+
+    # -- account ----------------------------------------------------------------------------------------------
+
+    def quota(self) -> Quota:
+        from kagglesdk.kernels.types.kernels_api_service import (
+            ApiGetAcceleratorQuotaStatisticsRequest,
+        )
+
+        r = self._call(
+            lambda: self._kernels.get_accelerator_quota_statistics(ApiGetAcceleratorQuotaStatisticsRequest()),
+            retry=True,
+        )
+        g = r.gpu_quota
+        refresh = r.quota_refresh_time
+        if refresh.tzinfo is None:  # the SDK returns a naive datetime for a "...Z" (UTC) timestamp
+            refresh = refresh.replace(tzinfo=UTC)
+        return Quota(
+            used=g.time_used or timedelta(0),
+            allowed=g.total_time_allowed or timedelta(0),
+            reserved=g.time_reserved or timedelta(0),
+            refresh_at=refresh,
+        )
+
+    # -- notebooks --------------------------------------------------------------------------------------------
+
+    def current_version(self, ref: KernelRef) -> int | None:
+        """Latest version number of a notebook, or None if it does not exist yet."""
+        from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelRequest
+
+        req = ApiGetKernelRequest()
+        req.user_name, req.kernel_slug = ref.owner, ref.slug
+        try:
+            r = self._call(lambda: self._kernels.get_kernel(req), retry=True)
+        except KaggleRefusedError as exc:
+            if exc.status in (403, 404):
+                return None  # a private notebook that does not exist answers 403 or 404
+            raise
+        return int(r.metadata.current_version_number or 0) or None
+
+    def push(self, spec: PushSpec) -> int:
+        """Save the code as a new version and start running it. Returns the version number.
+
+        Not retried blindly (a repeat would start a second run). After a network failure the notebook's version
+        number is re-read: if it moved past the version seen before the push, that push did land.
+        """
+        from kagglesdk.kernels.types.kernels_api_service import ApiSaveKernelRequest
+
+        req = ApiSaveKernelRequest()
+        req.slug = str(spec.ref)
+        req.new_title = spec.ref.slug  # Kaggle derives the slug from the title; they must match
+        req.text = spec.code
+        req.language = "python"
+        req.kernel_type = "script"
+        req.is_private = True
+        req.enable_gpu = spec.gpu
+        req.enable_internet = spec.internet
+        req.dataset_data_sources = spec.dataset_sources
+        req.kernel_data_sources = spec.kernel_sources
+        req.competition_data_sources = spec.competition_sources
+        req.model_data_sources = spec.model_sources
+        if spec.gpu:
+            req.machine_shape = "NvidiaTeslaT4"  # Kaggle's "GPU T4 x2" (CLI docs); other names silently fall back
+        if spec.timeout_s:
+            req.session_timeout_seconds = int(spec.timeout_s)
+        if spec.docker_image:
+            req.docker_image = spec.docker_image
+
+        before = self.current_version(spec.ref)
+        try:
+            r = self._call(lambda: self._kernels.save_kernel(req), retry=False)
+        except NetworkError:
+            after = self.current_version(spec.ref)
+            if after is not None and (before is None or after > before):
+                return after
+            raise
+        if r.error:
+            raise KaggleRefusedError(f"Kaggle did not accept the push: {redact(r.error)}")
+        invalid = [
+            *(r.invalid_dataset_sources or []),
+            *(r.invalid_kernel_sources or []),
+            *(r.invalid_competition_sources or []),
+            *(r.invalid_model_sources or []),
+        ]
+        if invalid:
+            raise UsageError(f"Kaggle does not recognise these inputs: {', '.join(map(str, invalid))}")
+        return int(r.version_number)
+
+    def status(self, ref: KernelRef, version: int) -> tuple[str, str]:
+        """(state, failure message) of one version's session. States: QUEUED, RUNNING, COMPLETE, ERROR, ..."""
+        from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelSessionStatusRequest
+
+        req = ApiGetKernelSessionStatusRequest()
+        req.user_name, req.kernel_slug, req.version_label = ref.owner, ref.slug, f"v{version}"
+        r = self._call(lambda: self._kernels.get_kernel_session_status(req), retry=True)
+        state = getattr(r.status, "name", str(r.status)).split(".")[-1]
+        return state, redact(r.failure_message or "")
+
+    def cancel(self, session_id: int) -> None:
+        from kagglesdk.kernels.types.kernels_api_service import ApiCancelKernelSessionRequest
+
+        req = ApiCancelKernelSessionRequest()
+        req.kernel_session_id = int(session_id)
+        self._call(lambda: self._kernels.cancel_kernel_session(req), retry=True)  # cancelling twice is harmless
+
+    # -- logs -------------------------------------------------------------------------------------------------
+
+    def _open_log_stream(self, ref: KernelRef, version: int) -> requests.Response:
+        from kagglesdk.kernels.types.kernels_api_service import (
+            ApiGetKernelSessionLogsStreamRequest,
+        )
+
+        req = ApiGetKernelSessionLogsStreamRequest()
+        req.user_name, req.kernel_slug, req.version_label = ref.owner, ref.slug, f"v{version}"
+        req.wait_for_logs_url_seconds = LOG_WAIT_FOR_URL_S
+        with _read_timeout_of(STREAM_READ_TIMEOUT_S):
+            resp: requests.Response = self._kernels.get_kernel_session_logs_stream(req)
+        return resp
+
+    @staticmethod
+    def _events(resp: requests.Response) -> Iterator[dict[str, Any]]:
+        """Yield {stream_name, time, data} events from a live SSE response or a finished session's JSON blob."""
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if ctype.startswith("text/event-stream"):
+            for item in resp.iter_lines(decode_unicode=True):
+                raw = item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
+                if not raw.startswith("data:"):
+                    continue
+                payload = raw[5:].lstrip()
+                if payload == "END_OF_LOG":
+                    return
+                try:
+                    event = json.loads(payload)
+                except json.JSONDecodeError:
+                    event = {"data": payload}
+                yield event if isinstance(event, dict) else {"data": str(event)}
+            raise requests.ConnectionError("log stream closed before END_OF_LOG")
+        try:
+            body = json.loads(resp.text)
+        except ValueError:
+            body = [{"data": line} for line in resp.text.splitlines() if line]
+        for event in body if isinstance(body, list) else [body]:
+            if isinstance(event, dict):
+                yield event
+
+    def stream_logs(self, ref: KernelRef, version: int, *, max_failures: int = 8) -> Iterator[LogLine]:
+        """Yield the session's log lines live, until the session's log ends.
+
+        After a dropped connection the stream is reopened; Kaggle replays it from the start (stated in the
+        official CLI's source, re-checked by kgpu's live tests), so lines already yielded are skipped by index.
+        """
+        delivered = 0
+        failures = 0
+        while True:
+            try:
+                resp = self._call(lambda: self._open_log_stream(ref, version), retry=True)
+                # The read timeout set when the stream was opened stays on its socket for every later read.
+                with contextlib.closing(resp):
+                    for i, event in enumerate(self._events(resp)):
+                        if i < delivered:
+                            continue
+                        text = str(event.get("data", "")).rstrip("\n")
+                        t = event.get("time")
+                        yield LogLine(
+                            index=i,
+                            stream=str(event.get("stream_name") or "stdout"),
+                            text=redact(text),
+                            time=float(t) if isinstance(t, int | float) else None,
+                        )
+                        delivered = i + 1
+                        failures = 0
+                return
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+                failures += 1
+                if failures > max_failures:
+                    raise NetworkError(
+                        "Lost the live log connection and could not restore it.",
+                        "The job keeps running on Kaggle. Re-attach with `kgpu attach RUN`.",
+                    ) from exc
+                time.sleep(backoff_delay(failures))
+
+    # -- outputs ----------------------------------------------------------------------------------------------
+
+    def list_outputs(self, ref: KernelRef, version: int) -> list[str]:
+        """File names (relative paths) of one version's saved outputs. Follows all pages (500 per page)."""
+        from kagglesdk.kernels.types.kernels_api_service import ApiListKernelSessionOutputRequest
+
+        names: list[str] = []
+        token = ""
+        while True:
+            req = ApiListKernelSessionOutputRequest()
+            req.user_name, req.kernel_slug, req.version_label = ref.owner, ref.slug, f"v{version}"
+            req.page_size = 500
+            if token:
+                req.page_token = token
+
+            def page(req: Any = req) -> Any:
+                return self._kernels.list_kernel_session_output(req)
+
+            r = self._call(page, retry=True)
+            names.extend(str(f.file_name) for f in (r.files or []))
+            token = r.next_page_token or ""
+            if not token:
+                return names
+
+    def download_outputs_zip(self, session_id: int, dest: Path) -> Path:
+        """Download all outputs of a session as one zip file (one request; far faster than file by file)."""
+        from kagglesdk.kernels.types.kernels_api_service import (
+            ApiDownloadKernelOutputZipRequest,
+        )
+
+        req = ApiDownloadKernelOutputZipRequest()
+        req.kernel_session_id = int(session_id)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        partial = dest.with_suffix(dest.suffix + ".part")
+        resp = self._call(lambda: self._kernels.download_kernel_output_zip(req), retry=True)
+        with contextlib.closing(resp), partial.open("wb") as fh:
+            for chunk in resp.iter_content(chunk_size=1 << 20):
+                fh.write(chunk)
+        partial.replace(dest)
+        return dest

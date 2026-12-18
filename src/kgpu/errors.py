@@ -1,0 +1,58 @@
+"""Error types. Each carries a plain message, an optional next step, and the process exit code."""
+
+from __future__ import annotations
+
+
+class KgpuError(Exception):
+    """Base class for every error kgpu reports to the user."""
+
+    exit_code = 1
+
+    def __init__(self, message: str, hint: str | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.hint = hint
+
+
+class JobFailedError(KgpuError):
+    """The user's code ran on Kaggle and exited with an error."""
+
+    exit_code = 1
+
+
+class UsageError(KgpuError):
+    """The command line or project setup is invalid."""
+
+    exit_code = 2
+
+
+class AuthError(KgpuError):
+    """No usable Kaggle login."""
+
+    exit_code = 3
+
+
+class QuotaError(KgpuError):
+    """Not enough GPU quota left for the request."""
+
+    exit_code = 4
+
+
+class KaggleRefusedError(KgpuError):
+    """Kaggle refused the request (rate limit, concurrency limit, size limit, permissions)."""
+
+    exit_code = 5
+
+    def __init__(self, message: str, hint: str | None = None, status: int | None = None) -> None:
+        super().__init__(message, hint)
+        self.status = status  # HTTP status, when the refusal came as one
+
+
+class NetworkError(KgpuError):
+    """Kaggle could not be reached after retrying."""
+
+    exit_code = 6
+
+
+EXIT_DETACHED = 130
+"""Exit code after the user pressed Ctrl-C to detach from a running job (128 + SIGINT, shell convention)."""
