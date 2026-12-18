@@ -33,3 +33,20 @@ def test_identity_env_drops_secret_names(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("KAGGLE_API_V1_TOKEN", "should-not-appear")
     env = bootstrap.identity_env()
     assert env.get("KAGGLE_KERNEL_RUN_TYPE") == "Batch" and "KAGGLE_API_V1_TOKEN" not in env
+
+
+def test_child_pids_parses_proc_stat(tmp_path: Path) -> None:
+    def proc(pid: int, name: str, ppid: int) -> None:
+        (tmp_path / str(pid)).mkdir()
+        (tmp_path / str(pid) / "stat").write_text(f"{pid} ({name}) S {ppid} {pid} 0 0\n")
+
+    proc(10, "python3", 1)
+    proc(11, "pt_main_thread", 10)
+    proc(12, "odd name) with paren", 10)  # names may contain spaces and ')'
+    proc(13, "loader", 11)  # grandchild: not a direct child
+    (tmp_path / "self").mkdir()
+    assert bootstrap.child_pids(10, proc_root=str(tmp_path)) == [11, 12]
+
+
+def test_warn_targets_plain_python_is_only_the_script() -> None:
+    assert bootstrap.warn_targets(4242, "python") == [4242]

@@ -255,7 +255,7 @@ def child_command(config: dict[str, Any]) -> list[str]:
 
 
 def run_child(config: dict[str, Any], deadline: float, warn_at: float) -> tuple[int, bool]:
-    """Run the user's command; SIGTERM it at warn_at, SIGKILL if still alive at deadline. -> (exit code, warned)."""
+    """Run the user's command; SIGTERM its processes at warn_at, SIGKILL the group at deadline. -> (exit, warned)."""
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONPATH"] = os.pathsep.join(p for p in (RUNTIME_DIR, WORK_DIR, env.get("PYTHONPATH", "")) if p)
@@ -267,7 +267,7 @@ def run_child(config: dict[str, Any], deadline: float, warn_at: float) -> tuple[
     cmd = child_command(config)
     emit(EventType.START, cmd=cmd, cwd=WORK_DIR)
     proc = subprocess.Popen(cmd, cwd=WORK_DIR, env=env, start_new_session=True)
-    warned = False
+    warned = killed = False
     while True:
         try:
             return proc.wait(timeout=5), warned
@@ -276,19 +276,54 @@ def run_child(config: dict[str, Any], deadline: float, warn_at: float) -> tuple[
         now = time.time()
         if not warned and now >= warn_at:
             warned = True
-            emit(EventType.DEADLINE, action="SIGTERM", seconds_left=round(deadline - now))
-            _signal_group(proc, signal.SIGTERM)
-        elif warned and now >= deadline:
+            targets = warn_targets(proc.pid, config["launch"])
+            emit(EventType.DEADLINE, action="SIGTERM", seconds_left=round(deadline - now), pids=targets)
+            for pid in targets:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGTERM)
+        elif warned and not killed and now >= deadline:
+            killed = True
             emit(EventType.DEADLINE, action="SIGKILL")
-            _signal_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+            _kill_group(proc)
 
 
-def _signal_group(proc: subprocess.Popen[bytes], sig: int) -> None:
-    """Signal the child's whole process group (torchrun and its workers). Kaggle jobs run on Linux."""
+def child_pids(pid: int, proc_root: str = "/proc") -> list[int]:
+    """Direct children of pid, from /proc/<n>/stat (field 4 is the parent pid; the name in parentheses may
+    contain spaces, so parse after the last ')')."""
+    children = []
+    for entry in os.listdir(proc_root):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(posixpath.join(proc_root, entry, "stat"), encoding="utf-8") as fh:
+                fields = fh.read().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue  # the process ended while we looked
+        if len(fields) > 1 and fields[1] == str(pid):
+            children.append(int(entry))
+    return sorted(children)
+
+
+def warn_targets(pid: int, launch: str) -> list[int]:
+    """Who gets the early SIGTERM: the user's program processes only, each exactly once.
+
+    - plain python: the script's own process. Not the whole group: DataLoader workers killed by a signal make
+      the main process raise instead of saving.
+    - torchrun: its worker processes (one per GPU). Not the torchrun agent itself: it treats SIGTERM as fatal
+      (SignalException, exit 1) even when every worker then saves and exits cleanly (seen on Kaggle).
+    """
+    if launch == "torchrun":
+        return child_pids(pid) or [pid]
+    return [pid]
+
+
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    """Hard stop at the deadline: the whole process group (agent, workers, data loaders). Linux on Kaggle."""
     if sys.platform == "win32":  # only reachable in local tests on Windows
-        proc.send_signal(sig)
+        proc.kill()
     else:
-        os.killpg(proc.pid, sig)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
 
 
 # -- main ---------------------------------------------------------------------------------------------------------
