@@ -11,6 +11,11 @@ def test_defaults(tmp_path: Path) -> None:
     assert s.time_limit_s == KAGGLE_MAX_SESSION_S and s.warn_margin_s == 600 and s.internet is True
 
 
+def test_warn_margin_scales_with_short_limits(tmp_path: Path) -> None:
+    assert load_settings(tmp_path, {"time_limit_s": 600}).warn_margin_s == 100
+    assert load_settings(tmp_path, {"time_limit_s": 600, "warn_margin_s": 30}).warn_margin_s == 30
+
+
 def test_precedence_flag_over_env_over_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "kgpu.toml").write_text("time_limit_s = 3600\nwarn_margin_s = 120\n")
     assert load_settings(tmp_path).time_limit_s == 3600

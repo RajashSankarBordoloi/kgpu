@@ -1,0 +1,423 @@
+"""Command-line entry point: one function per command; all Kaggle work goes through runs.py / kaggle_client.py."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+import traceback
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+from kgpu import __version__
+from kgpu.config import Settings, load_settings, parse_duration
+from kgpu.dashboard import JsonReporter, PlainReporter, Reporter
+from kgpu.errors import EXIT_DETACHED, KgpuError, UsageError
+from kgpu.kaggle_client import TERMINAL_STATES, Kaggle
+from kgpu.packing import find_project_root
+from kgpu.protocol import EventType
+from kgpu.redact import redact
+
+EXAMPLES = """examples:
+  kgpu run train.py                 pack this project, run train.py on Kaggle's 2x T4, stream logs, fetch outputs
+  kgpu run train.py -- --epochs 5   arguments after -- go to your script
+  kgpu run prep.py --gpus 0         run on a free CPU session (no GPU quota used)
+  kgpu run train.py --detach        start it and return; follow later with `kgpu attach`
+  kgpu runs                         list this project's runs
+  kgpu stop                         cancel the latest run
+"""
+
+
+# -- helpers ------------------------------------------------------------------------------------------------------
+
+
+def _reporter(args: argparse.Namespace) -> Reporter:
+    return JsonReporter() if getattr(args, "json", False) else PlainReporter()
+
+
+def _connect(rep: Reporter) -> Kaggle:
+    from kgpu.auth import load_credentials
+
+    rep.info("checking Kaggle login")
+    return Kaggle(load_credentials())
+
+
+def _project(args: argparse.Namespace, overrides: dict[str, Any] | None = None) -> tuple[Path, Settings]:
+    root = find_project_root(Path.cwd())
+    return root, load_settings(root, overrides)
+
+
+def _fmt_hours(seconds: float) -> str:
+    return f"{seconds / 3600:.2f} h"
+
+
+def _detach_message(rep: Reporter, run_id: str) -> None:
+    rep.info(
+        f"detached. The job keeps running on Kaggle (quota in use). "
+        f"Watch: kgpu attach {run_id}   Cancel: kgpu stop {run_id}"
+    )
+
+
+# -- commands -----------------------------------------------------------------------------------------------------
+
+
+def cmd_login(args: argparse.Namespace) -> int:
+    from kgpu.auth import browser_login, load_credentials
+    from kgpu.errors import AuthError
+
+    rep = _reporter(args)
+    try:
+        creds = load_credentials()
+        rep.info(f"already logged in to Kaggle as {creds.username} ({creds.method.lower()})")
+    except AuthError:
+        rep.info("opening Kaggle's sign-in page (Kaggle's own login flow)")
+        creds = browser_login(no_browser=args.no_browser)
+        rep.info(f"logged in as {creds.username}")
+    rep.info("GPU sessions need a phone-verified Kaggle account (kaggle.com > Settings > Phone verification).")
+    return 0
+
+
+def cmd_quota(args: argparse.Namespace) -> int:
+    rep = _reporter(args)
+    q = _connect(rep).quota()
+    local = q.refresh_at.astimezone()
+    rep.result(
+        {
+            "gpu_used": _fmt_hours(q.used.total_seconds()),
+            "gpu_allowed": _fmt_hours(q.allowed.total_seconds()),
+            "gpu_left": _fmt_hours(q.remaining.total_seconds()),
+            "running_now": _fmt_hours(q.reserved.total_seconds()) if q.reserved.total_seconds() else None,
+            "resets": f"{local:%a %Y-%m-%d %H:%M} local ({q.refresh_at:%H:%M} UTC)",
+        }
+    )
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    rep = _reporter(args)
+    ok = True
+    rep.info(f"kgpu {__version__}, Python {sys.version.split()[0]}")
+    try:
+        kaggle = _connect(rep)
+        rep.info(f"login ok: {kaggle.username}")
+        q = kaggle.quota()
+        rep.info(
+            f"GPU quota left: {_fmt_hours(q.remaining.total_seconds())} of {_fmt_hours(q.allowed.total_seconds())}"
+        )
+    except KgpuError as exc:
+        ok = False
+        rep.warn(f"{exc.message}" + (f"  Next: {exc.hint}" if exc.hint else ""))
+    enc = (getattr(sys.stdout, "encoding", "") or "").lower()
+    if "utf" not in enc:
+        rep.warn(f"terminal encoding is {enc or 'unknown'}; kgpu will use plain characters")
+    rep.info("all checks passed" if ok else "some checks failed")
+    return 0 if ok else 1
+
+
+def _follow_to_end(kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings) -> int:
+    from kgpu import runs
+
+    try:
+        runs.follow(kaggle, store, record, rep.line, rep.event)
+    except KeyboardInterrupt:
+        _detach_message(rep, record.run_id)
+        return EXIT_DETACHED
+    runs.wait_terminal(kaggle, store, record)
+    runs.record_quota_after(kaggle, store, record)
+    pulled = runs.pull(kaggle, store, record, root, settings)
+    outputs = (
+        f"{pulled[0]} ({pulled[1]} files; {pulled[2]} unchanged project files skipped)" if pulled else "none saved"
+    )
+    used = (
+        _fmt_hours(record.quota_after_s - record.quota_before_s)
+        if record.quota_after_s is not None and record.quota_before_s is not None
+        else None
+    )
+    rep.result(
+        {
+            "run": record.run_id,
+            "state": record.state,
+            "exit_code": record.exit_code,
+            "failure": record.failure or None,
+            "gpu_quota_used": used,
+            "outputs": outputs,
+        }
+    )
+    if record.state == "COMPLETE" and record.exit_code in (0, None):
+        return 0
+    return 1
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    from kgpu import runs
+
+    rep = _reporter(args)
+    overrides: dict[str, Any] = {}
+    if args.time:
+        overrides["time_limit_s"] = parse_duration(args.time)
+    if args.no_internet:
+        overrides["internet"] = False
+    root, settings = _project(args, overrides)
+    entry = Path(args.path)
+    if not entry.is_file():
+        raise UsageError(f"{args.path} is not a file.", "Usage: kgpu run train.py [-- script args]")
+    kaggle = _connect(rep)
+    prepared = runs.prepare(kaggle, root, entry, list(args.script_args), args.gpus, settings)
+    rep.info(
+        f"project {root.name}: {len(prepared.bundle.files)} files, {prepared.bundle.raw_bytes / 1024:.0f} KB zipped"
+    )
+    rep.info(f"launch: {prepared.plan.reason}")
+    store = runs.RunStore(root, settings)
+    rep.info(f"pushing to {prepared.ref.url}")
+    record = runs.submit(kaggle, store, prepared, settings)
+    for warning in prepared.warnings:
+        rep.warn(warning)
+    rep.info(f"run {record.run_id}: version {record.version} queued")
+    if args.detach:
+        rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
+        return 0
+    return _follow_to_end(kaggle, store, record, rep, root, settings)
+
+
+def cmd_attach(args: argparse.Namespace) -> int:
+    from kgpu import runs
+
+    rep = _reporter(args)
+    root, settings = _project(args)
+    store = runs.RunStore(root, settings)
+    record = store.find(args.run)
+    kaggle = _connect(rep)
+    rep.info(f"attaching to run {record.run_id} ({record.notebook} v{record.version})")
+    return _follow_to_end(kaggle, store, record, rep, root, settings)
+
+
+def cmd_runs(args: argparse.Namespace) -> int:
+    from kgpu import runs
+
+    rep = _reporter(args)
+    root, settings = _project(args)
+    records = runs.RunStore(root, settings).all()
+    if not records:
+        rep.info("no runs in this project yet")
+    for r in records:
+        rep.result(
+            {"run": r.run_id, "state": r.state, "exit": r.exit_code, "entry": r.entry, "version": r.version}
+            if isinstance(rep, JsonReporter)
+            else {r.run_id: f"{r.state:<20} v{r.version:<4} {r.entry} (exit {r.exit_code})"}
+        )
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    from kgpu import runs
+
+    rep = _reporter(args)
+    root, settings = _project(args)
+    store = runs.RunStore(root, settings)
+    record = store.find(args.run)
+    if not record.finished:
+        runs.refresh_state(_connect(rep), store, record)
+    rep.result(
+        {
+            "run": record.run_id,
+            "state": record.state,
+            "failure": record.failure or None,
+            "exit_code": record.exit_code,
+            "notebook": f"{record.ref.url} (version {record.version})",
+            "session": record.session_id,
+            "launch": record.launch_reason,
+            "outputs": record.outputs_dir,
+        }
+    )
+    return 0
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    from kgpu import runs
+
+    rep = _reporter(args)
+    root, settings = _project(args)
+    store = runs.RunStore(root, settings)
+    record = store.find(args.run)
+    kaggle = _connect(rep)
+    for line in kaggle.stream_logs(record.ref, record.version):
+        rep.line(line)
+    return 0
+
+
+def cmd_pull(args: argparse.Namespace) -> int:
+    from kgpu import runs
+
+    rep = _reporter(args)
+    root, settings = _project(args)
+    store = runs.RunStore(root, settings)
+    record = store.find(args.run)
+    kaggle = _connect(rep)
+    pulled = runs.pull(kaggle, store, record, root, settings)
+    if pulled is None:
+        rep.info(f"run {record.run_id} saved no outputs")
+        return 0
+    dest, written, skipped = pulled
+    rep.result({"outputs": str(dest), "files": written, "unchanged_project_files_skipped": skipped})
+    return 0
+
+
+def _discover_session(kaggle: Kaggle, record: Any, store: Any, wait_s: float) -> int | None:
+    """Read the run's log from the start until its session event (the only source of a batch session id)."""
+    from kgpu import runs
+    from kgpu.events import parse_event
+
+    deadline = time.monotonic() + wait_s
+    for chunk in kaggle.stream_logs(record.ref, record.version):
+        for text in chunk.text.split("\n"):
+            event = parse_event(text)
+            if event and event.type == EventType.SESSION and event.data.get("session_id"):
+                record.session_id = int(event.data["session_id"])
+                record.note("session", session_id=record.session_id)
+                store.save(record)
+                return int(record.session_id)
+        if time.monotonic() > deadline:
+            break
+    runs.refresh_state(kaggle, store, record)
+    return int(record.session_id) if record.session_id is not None else None
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    from kgpu import runs
+
+    rep = _reporter(args)
+    root, settings = _project(args)
+    store = runs.RunStore(root, settings)
+    record = store.find(args.run)
+    kaggle = _connect(rep)
+    runs.refresh_state(kaggle, store, record)
+    if record.finished:
+        rep.info(f"run {record.run_id} already ended ({record.state})")
+        return 0
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise UsageError("Refusing to cancel without confirmation.", "Pass --yes to cancel non-interactively.")
+        answer = input(f"Cancel run {record.run_id} on Kaggle? Work not yet saved by the job is lost. [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            rep.info("not cancelled")
+            return 0
+    session_id = record.session_id or _discover_session(kaggle, record, store, wait_s=180)
+    if session_id is None:
+        raise UsageError("The run has not started yet, so Kaggle cannot cancel it yet.", "Try again in a minute.")
+    kaggle.cancel(session_id)
+    record.note("cancel_requested", session_id=session_id)
+    store.save(record)
+    rep.info(f"cancel requested for session {session_id}; Kaggle confirms within about 20 s")
+    for _ in range(12):
+        runs.refresh_state(kaggle, store, record)
+        if record.state in TERMINAL_STATES:
+            break
+        time.sleep(5)
+    runs.record_quota_after(kaggle, store, record)
+    rep.result({"run": record.run_id, "state": record.state})
+    return 0
+
+
+def _issues_url() -> str:
+    """The issue tracker from the installed package's metadata (single source: pyproject.toml)."""
+    from importlib import metadata
+
+    try:
+        for entry in metadata.metadata("kgpu").get_all("Project-URL") or []:
+            label, _, url = entry.partition(",")
+            if label.strip().lower() == "issues":
+                return str(url).strip()
+    except metadata.PackageNotFoundError:
+        pass
+    return "the project's issue tracker"
+
+
+# -- parser -------------------------------------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", help="machine-readable output, one JSON object per line")
+    common.add_argument("--debug", action="store_true", help="show full error details")
+
+    p = argparse.ArgumentParser(
+        prog="kgpu",
+        description="Run your Python training code on Kaggle's free GPUs from the terminal.",
+        epilog=EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--version", action="version", version=f"kgpu {__version__}")
+    sub = p.add_subparsers(dest="command", metavar="COMMAND", required=True)
+
+    def add(name: str, func: Callable[[argparse.Namespace], int], help_text: str) -> argparse.ArgumentParser:
+        sp = sub.add_parser(name, parents=[common], help=help_text, description=help_text)
+        sp.set_defaults(func=func)
+        return sp
+
+    sp = add("login", cmd_login, "log in to Kaggle (uses Kaggle's own sign-in)")
+    sp.add_argument("--no-browser", action="store_true", help="print the sign-in URL instead of opening a browser")
+    add("doctor", cmd_doctor, "check login, quota and terminal setup")
+    add("quota", cmd_quota, "show this week's GPU quota")
+
+    sp = add("run", cmd_run, "run a script on Kaggle and stream its output")
+    sp.add_argument("path", help="the Python script to run (inside this project)")
+    sp.add_argument("--gpus", type=int, choices=(0, 1, 2), help="0 = CPU session, 1 or 2 (default: automatic)")
+    sp.add_argument("--time", help="Kaggle-side time limit, e.g. 2h or 45m (default 12h, Kaggle's maximum)")
+    sp.add_argument("--detach", action="store_true", help="start the run and return immediately")
+    sp.add_argument("--no-internet", action="store_true", help="run without internet access")
+
+    for name, func, text in (
+        ("attach", cmd_attach, "follow a running job (latest if RUN is omitted)"),
+        ("status", cmd_status, "show a run's state (latest if RUN is omitted)"),
+        ("logs", cmd_logs, "print a run's full log"),
+        ("pull", cmd_pull, "download a run's outputs again"),
+    ):
+        sp = add(name, func, text)
+        sp.add_argument("run", nargs="?", help="run id or unique prefix (default: latest)")
+    sp = add("stop", cmd_stop, "cancel a run on Kaggle")
+    sp.add_argument("run", nargs="?", help="run id or unique prefix (default: latest)")
+    sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    add("runs", cmd_runs, "list this project's runs")
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles default to a legacy code page
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="replace")
+    # Everything after the first "--" belongs to the user's script, untouched; kgpu parses only what comes before.
+    # (argparse REMAINDER would also swallow kgpu's own options written after the script path.)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    script_args: list[str] = []
+    if "--" in argv:
+        cut = argv.index("--")
+        argv, script_args = argv[:cut], argv[cut + 1 :]
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if script_args and args.command != "run":
+        parser.error("arguments after -- are only for `kgpu run`")
+    args.script_args = script_args
+    try:
+        return int(args.func(args))
+    except KgpuError as exc:
+        print(f"kgpu: error: {redact(exc.message)}", file=sys.stderr)
+        if exc.hint:
+            print(f"kgpu: next: {redact(exc.hint)}", file=sys.stderr)
+        if args.debug:
+            print(redact(traceback.format_exc()), file=sys.stderr)
+        return exc.exit_code
+    except KeyboardInterrupt:
+        print("kgpu: interrupted", file=sys.stderr)
+        return EXIT_DETACHED
+    except Exception as exc:
+        print(f"kgpu: unexpected error: {redact(f'{type(exc).__name__}: {exc}')}", file=sys.stderr)
+        print(f"kgpu: next: run again with --debug and report it at {_issues_url()}", file=sys.stderr)
+        if args.debug:
+            print(redact(traceback.format_exc()), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

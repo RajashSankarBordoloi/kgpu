@@ -402,10 +402,14 @@ class Kaggle:
     # -- outputs ----------------------------------------------------------------------------------------------
 
     def list_outputs(self, ref: KernelRef, version: int) -> list[str]:
-        """File names (relative paths) of one version's saved outputs. Follows all pages (500 per page)."""
+        """File names (relative paths) of one version's saved outputs."""
+        return [name for name, _url in self.list_output_urls(ref, version)]
+
+    def list_output_urls(self, ref: KernelRef, version: int) -> list[tuple[str, str]]:
+        """(file name, download URL) for every saved output. Follows all pages (500 per page)."""
         from kagglesdk.kernels.types.kernels_api_service import ApiListKernelSessionOutputRequest
 
-        names: list[str] = []
+        items: list[tuple[str, str]] = []
         token = ""
         while True:
             req = ApiListKernelSessionOutputRequest()
@@ -418,10 +422,10 @@ class Kaggle:
                 return self._kernels.list_kernel_session_output(req)
 
             r = self._call(page, retry=True)
-            names.extend(str(f.file_name) for f in (r.files or []))
+            items.extend((str(f.file_name), str(f.url)) for f in (r.files or []))
             token = r.next_page_token or ""
             if not token:
-                return names
+                return items
 
     def download_outputs_zip(self, session_id: int, dest: Path) -> Path:
         """Download all outputs of a session as one zip file (one request; far faster than file by file)."""

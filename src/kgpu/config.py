@@ -20,7 +20,8 @@ KAGGLE_MAX_SESSION_S = 12 * 3600  # Kaggle's documented limit for CPU and GPU se
 @dataclass(frozen=True)
 class Settings:
     time_limit_s: int = KAGGLE_MAX_SESSION_S  # Kaggle-side timeout; guards the weekly quota against a hung script
-    warn_margin_s: int = 600  # SIGTERM to the program this long before the time limit (12 h run: 10 min)
+    # SIGTERM to the program this long before the time limit, so it can save. Unset: derived from the limit.
+    warn_margin_s: int | None = None
     sample_interval_s: float = 2.0  # GPU sampling period (btop/k9s guidance; cheap in research measurements)
     internet: bool = True  # needed for pip installs and Hugging Face downloads; needs a phone-verified account
     install_requirements: bool = True  # pip install -r requirements.txt when the project has one
@@ -50,8 +51,16 @@ def _coerce(name: str, raw: Any, kind: type) -> Any:
 
 
 def _field_types() -> dict[str, type]:
-    types = {"int": int, "float": float, "bool": bool, "str": str, "str | None": str}
+    types = {"int": int, "float": float, "bool": bool, "str": str, "str | None": str, "int | None": int}
     return {f.name: types[str(f.type)] for f in fields(Settings)}
+
+
+MAX_WARN_MARGIN_S = 600  # 10 min is enough to write a checkpoint of a model that fits on a T4
+
+
+def default_warn_margin(time_limit_s: int) -> int:
+    """10 min for long runs, a sixth of the limit for short ones (a 10 min test run is warned at 8 m 20 s)."""
+    return min(MAX_WARN_MARGIN_S, time_limit_s // 6)
 
 
 def read_project_file(root: Path) -> dict[str, Any]:
@@ -85,7 +94,9 @@ def load_settings(root: Path, overrides: dict[str, Any] | None = None) -> Settin
     settings = replace(Settings(), **values)
     if not 60 <= settings.time_limit_s <= KAGGLE_MAX_SESSION_S:
         raise UsageError("time limit must be between 1 minute and 12 hours (Kaggle's maximum).")
-    if not 0 <= settings.warn_margin_s < settings.time_limit_s:
+    if settings.warn_margin_s is None:
+        settings = replace(settings, warn_margin_s=default_warn_margin(settings.time_limit_s))
+    if not 0 <= (settings.warn_margin_s or 0) < settings.time_limit_s:
         raise UsageError("warn margin must be shorter than the time limit.")
     return settings
 

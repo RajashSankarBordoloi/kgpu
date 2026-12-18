@@ -1,6 +1,5 @@
 import base64
 import io
-import json
 import zipfile
 from pathlib import Path
 
@@ -75,6 +74,9 @@ def _config(sha: str) -> dict[str, object]:
         "time_limit_s": 3600,
         "warn_margin_s": 60,
         "code": {"kind": "inline", "sha256": sha},
+        "requirements": True,  # JSON true/false/null must survive into the script (a live run caught this)
+        "mounts": [],
+        "docker": None,
     }
 
 
@@ -89,7 +91,9 @@ def test_rendered_script_compiles_and_carries_payload(tmp_path: Path) -> None:
     assert base64.b64decode(str(namespace["KGPU_PAYLOAD"])) == bundle.zip_bytes
     assert namespace["EVENT_PREFIX"] == "KGPU "
     assert set(namespace["KGPU_RUNTIME"]) == {"__init__.py", "protocol.py", "metrics.py"}  # type: ignore[arg-type]
-    assert json.loads(json.dumps(namespace["KGPU_CONFIG"]))["code"]["sha256"] == bundle.sha256
+    config = namespace["KGPU_CONFIG"]
+    assert isinstance(config, dict) and config["code"]["sha256"] == bundle.sha256
+    assert config["requirements"] is True and config["docker"] is None
 
 
 def test_inline_script_none_when_too_big(tmp_path: Path) -> None:

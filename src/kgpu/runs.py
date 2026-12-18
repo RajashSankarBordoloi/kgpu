@@ -1,0 +1,376 @@
+"""The run lifecycle: prepare -> submit -> follow -> finish (pull outputs). No terminal output here.
+
+Each run has a record at <project>/.kgpu/runs/<run id>.json (written atomically: temp file, fsync, replace) and
+a full log at <run id>.log, appended as lines arrive. The record keeps every state change with its time, so a
+run can be traced and debugged afterwards, and re-attached after the client crashed or the user detached.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import secrets
+import tempfile
+import time
+import zipfile
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from kgpu import __version__
+from kgpu.config import Settings
+from kgpu.errors import QuotaError, UsageError
+from kgpu.events import Event, parse_event
+from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, PushSpec
+from kgpu.launch import LaunchPlan, plan_launch
+from kgpu.packing import Bundle, build_bundle, inline_script, notebook_slug
+from kgpu.protocol import EventType, JobPaths
+
+RECORD_SCHEMA = 1
+STATUS_POLL_S = 5.0
+
+
+def now_utc() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def new_run_id() -> str:
+    """Sortable, unique and readable: 20261218-201530-a3f9."""
+    return datetime.now(UTC).strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+@dataclass
+class RunRecord:
+    run_id: str
+    notebook: str  # owner/slug
+    version: int
+    entry: str
+    args: list[str]
+    gpu: bool
+    launch: str
+    nproc: int
+    launch_reason: str
+    time_limit_s: int
+    bundle_sha256: str
+    bundle_files: dict[str, str]  # path -> sha256, to skip unchanged code when downloading outputs
+    client_version: str = __version__
+    schema: int = RECORD_SCHEMA
+    state: str = "PUSHED"
+    failure: str = ""
+    session_id: int | None = None
+    exit_code: int | None = None
+    deadline_signal_sent: bool = False
+    quota_before_s: float | None = None
+    quota_after_s: float | None = None
+    outputs_dir: str | None = None
+    history: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def ref(self) -> KernelRef:
+        owner, slug = self.notebook.split("/", 1)
+        return KernelRef(owner, slug)
+
+    @property
+    def finished(self) -> bool:
+        return self.state in TERMINAL_STATES
+
+    def note(self, what: str, **details: Any) -> None:
+        self.history.append({"at": now_utc(), "what": what, **details})
+
+
+class RunStore:
+    """Run records of one project."""
+
+    def __init__(self, root: Path, settings: Settings) -> None:
+        self.dir = root / settings.state_dir / "runs"
+
+    def record_path(self, run_id: str) -> Path:
+        return self.dir / f"{run_id}.json"
+
+    def log_path(self, run_id: str) -> Path:
+        return self.dir / f"{run_id}.log"
+
+    def save(self, record: RunRecord) -> None:
+        atomic_write_text(self.record_path(record.run_id), json.dumps(asdict(record), indent=1, sort_keys=True))
+
+    def all(self) -> list[RunRecord]:
+        if not self.dir.is_dir():
+            return []
+        return [self._read(p) for p in sorted(self.dir.glob("*.json"))]
+
+    def _read(self, path: Path) -> RunRecord:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("schema") != RECORD_SCHEMA:
+            raise UsageError(f"{path} was written by an incompatible kgpu version.")
+        return RunRecord(**data)
+
+    def find(self, key: str | None) -> RunRecord:
+        """By run id, unique id prefix, or None for the most recent run."""
+        runs = self.all()
+        if not runs:
+            raise UsageError("No runs in this project yet.", "Start one with `kgpu run train.py`.")
+        if key is None:
+            return runs[-1]
+        matches = [r for r in runs if r.run_id == key] or [r for r in runs if r.run_id.startswith(key)]
+        if len(matches) != 1:
+            hint = "`kgpu runs` lists them." if not matches else "Use more of the run id."
+            raise UsageError(f"{'No run' if not matches else 'Several runs'} match {key!r}.", hint)
+        return matches[0]
+
+
+@dataclass(frozen=True)
+class Prepared:
+    root: Path
+    bundle: Bundle
+    plan: LaunchPlan
+    entry: str
+    args: list[str]
+    script: str
+    ref: KernelRef
+    run_id: str
+    warnings: list[str]
+
+
+def prepare(kaggle: Kaggle, root: Path, entry: Path, args: list[str], gpus: int | None, settings: Settings) -> Prepared:
+    """Pack the project and build the job script. Nothing is sent yet."""
+    entry = entry.resolve()
+    try:
+        rel = entry.relative_to(root).as_posix()
+    except ValueError:
+        raise UsageError(f"{entry} is outside the project folder {root}.") from None
+    bundle = build_bundle(root)
+    if rel not in bundle.files:
+        raise UsageError(f"{rel} is not part of the files kgpu sends (is it git-ignored?).")
+    plan = plan_launch(root, bundle.files, gpus)
+    run_id = new_run_id()
+    config = {
+        "run_id": run_id,
+        "client_version": __version__,
+        "entry": rel,
+        "args": args,
+        "launch": plan.launch,
+        "nproc": plan.nproc,
+        "time_limit_s": settings.time_limit_s,
+        "warn_margin_s": settings.warn_margin_s,
+        "sample_s": settings.sample_interval_s,
+        "requirements": settings.install_requirements,
+        "code": {"kind": "inline", "sha256": bundle.sha256},
+        "mounts": [],
+    }
+    script = inline_script(config, bundle)
+    if script is None:
+        raise UsageError(
+            f"The zipped project is {bundle.raw_bytes / 1e6:.2f} MB, over what fits in one Kaggle script (~0.75 MB).",
+            "Move data and model files out of the project folder (or git-ignore them). Larger code bundles are "
+            "planned to be uploaded as a dataset automatically.",
+        )
+    slug = settings.notebook or notebook_slug(root.name)
+    return Prepared(root, bundle, plan, rel, args, script, KernelRef(kaggle.username, slug), run_id, [])
+
+
+def check_quota(kaggle: Kaggle, prepared: Prepared, settings: Settings) -> float | None:
+    """Refuse a GPU run that cannot do useful work; warn when the time limit exceeds what is left."""
+    if not prepared.plan.gpu:
+        return None
+    quota = kaggle.quota()
+    left = quota.remaining.total_seconds()
+    if left < settings.min_quota_s:
+        raise QuotaError(
+            f"Only {left / 60:.0f} min of GPU quota left this week.",
+            f"It resets {quota.refresh_at:%a %Y-%m-%d %H:%M} UTC. CPU runs (--gpus 0) cost no GPU quota.",
+        )
+    if settings.time_limit_s > left:
+        prepared.warnings.append(
+            f"Time limit {settings.time_limit_s / 3600:.1f} h is more than the {left / 3600:.1f} h of GPU quota left."
+        )
+    return quota.used.total_seconds()
+
+
+def submit(kaggle: Kaggle, store: RunStore, prepared: Prepared, settings: Settings) -> RunRecord:
+    quota_used = check_quota(kaggle, prepared, settings)
+    version = kaggle.push(
+        PushSpec(
+            ref=prepared.ref,
+            code=prepared.script,
+            gpu=prepared.plan.gpu,
+            internet=settings.internet,
+            timeout_s=settings.time_limit_s,
+        )
+    )
+    record = RunRecord(
+        run_id=prepared.run_id,
+        notebook=str(prepared.ref),
+        version=version,
+        entry=prepared.entry,
+        args=prepared.args,
+        gpu=prepared.plan.gpu,
+        launch=prepared.plan.launch,
+        nproc=prepared.plan.nproc,
+        launch_reason=prepared.plan.reason,
+        time_limit_s=settings.time_limit_s,
+        bundle_sha256=prepared.bundle.sha256,
+        bundle_files=prepared.bundle.file_hashes,
+        quota_before_s=quota_used,
+    )
+    record.note("pushed", version=version)
+    store.save(record)
+    return record
+
+
+def _apply_event(record: RunRecord, event: Event) -> bool:
+    """Update the record from a job event. True if the record changed."""
+    if event.type == EventType.SESSION and event.data.get("session_id"):
+        record.session_id = int(event.data["session_id"])
+        record.state = "RUNNING"
+        record.note("session", session_id=record.session_id, gpus=event.data.get("gpus"))
+        return True
+    if event.type == EventType.DEADLINE:
+        record.deadline_signal_sent = True
+        record.note("deadline", action=event.data.get("action"))
+        return True
+    if event.type == EventType.DONE:
+        record.exit_code = int(event.data.get("exit", 1))
+        record.note("done", exit=record.exit_code, seconds=event.data.get("seconds"))
+        return True
+    if event.type == EventType.ERROR:
+        record.note("bootstrap_error", message=event.data.get("message"))
+        return True
+    return False
+
+
+def follow(
+    kaggle: Kaggle,
+    store: RunStore,
+    record: RunRecord,
+    on_line: Callable[[LogLine], None],
+    on_event: Callable[[Event], None],
+) -> None:
+    """Stream the run's log until it ends; persist every line; keep the record current.
+
+    Lines after the `done` event come from Kaggle's own post-processing (notebook-to-HTML conversion and its
+    warnings), not from the user's program: they are saved to the log file but not shown.
+    """
+    program_done = False
+    with store.log_path(record.run_id).open("w", encoding="utf-8") as log:
+        for chunk in kaggle.stream_logs(record.ref, record.version):
+            for text in chunk.text.split("\n"):
+                line = LogLine(chunk.index, chunk.stream, text, chunk.time)
+                log.write(f"[{line.stream}] {text}\n")
+                event = parse_event(text)
+                if event is None:
+                    if not program_done:
+                        on_line(line)
+                    continue
+                program_done = program_done or event.type == EventType.DONE
+                if _apply_event(record, event):
+                    store.save(record)
+                on_event(event)
+            log.flush()
+
+
+def wait_terminal(kaggle: Kaggle, store: RunStore, record: RunRecord, timeout_s: float = 600) -> None:
+    """After the log ends, Kaggle's status catches up within seconds; poll until it is final."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        state, failure = kaggle.status(record.ref, record.version)
+        if state != record.state:
+            record.state, record.failure = state, failure
+            record.note("state", state=state, failure=failure or None)
+            store.save(record)
+        if state in TERMINAL_STATES or time.monotonic() > deadline:
+            return
+        time.sleep(STATUS_POLL_S)
+
+
+def refresh_state(kaggle: Kaggle, store: RunStore, record: RunRecord) -> RunRecord:
+    state, failure = kaggle.status(record.ref, record.version)
+    if state != record.state:
+        record.state, record.failure = state, failure
+        record.note("state", state=state, failure=failure or None)
+        store.save(record)
+    return record
+
+
+def record_quota_after(kaggle: Kaggle, store: RunStore, record: RunRecord) -> None:
+    if record.gpu:
+        record.quota_after_s = kaggle.quota().used.total_seconds()
+        store.save(record)
+
+
+def _session_id_for_outputs(kaggle: Kaggle, record: RunRecord) -> int | None:
+    if record.session_id:
+        return record.session_id
+    # The job may have failed before announcing itself; output URLs carry the id too: .../kf/<session id>/...
+    for _name, url in kaggle.list_output_urls(record.ref, record.version):
+        part = url.split("/kf/", 1)[-1].split("/", 1)[0]
+        if part.isdigit():
+            return int(part)
+    return None
+
+
+def pull(
+    kaggle: Kaggle, store: RunStore, record: RunRecord, root: Path, settings: Settings
+) -> tuple[Path, int, int] | None:
+    """Download outputs into <outputs_dir>/<run id>/. -> (dir, files written, unchanged code skipped), or None
+    when the session saved nothing (e.g. it failed before writing anything)."""
+    session_id = _session_id_for_outputs(kaggle, record)
+    if session_id is None:
+        record.note("pulled", files=0, skipped_unchanged=0, reason="no saved outputs")
+        store.save(record)
+        return None
+    dest = root / settings.outputs_dir / record.run_id
+    zpath = kaggle.download_outputs_zip(session_id, store.dir / f"{record.run_id}.zip")
+    written = skipped = 0
+    try:
+        with zipfile.ZipFile(zpath) as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                target = (dest / info.filename).resolve()
+                if dest.resolve() not in target.parents:
+                    continue  # never write outside the destination
+                data = zf.read(info)
+                if record.bundle_files.get(info.filename) == hashlib.sha256(data).hexdigest():
+                    skipped += 1  # the job's copy of an unchanged project file
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                written += 1
+    finally:
+        zpath.unlink(missing_ok=True)
+    log = store.log_path(record.run_id)
+    if log.is_file():
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "kgpu.log").write_text(log.read_text(encoding="utf-8"), encoding="utf-8")
+    record.outputs_dir = str(dest)
+    record.note("pulled", files=written, skipped_unchanged=skipped)
+    store.save(record)
+    return dest, written, skipped
+
+
+def manifest_in(dest: Path) -> dict[str, Any] | None:
+    path = dest / JobPaths.MANIFEST
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def iter_active(store: RunStore) -> Iterator[RunRecord]:
+    return (r for r in store.all() if not r.finished)

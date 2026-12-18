@@ -1,0 +1,64 @@
+from pathlib import Path
+
+import pytest
+
+from kgpu.errors import UsageError
+from kgpu.events import parse_event
+from kgpu.launch import plan_launch
+
+
+def plan(tmp_path: Path, code: str, gpus: int | None = None) -> tuple[bool, str, int]:
+    (tmp_path / "train.py").write_text(code)
+    p = plan_launch(tmp_path, ("train.py",), gpus)
+    return p.gpu, p.launch, p.nproc
+
+
+def test_plain_script_single_process(tmp_path: Path) -> None:
+    assert plan(tmp_path, "import torch\n") == (True, "python", 1)
+
+
+def test_ddp_script_uses_torchrun(tmp_path: Path) -> None:
+    assert plan(tmp_path, "import torch.distributed as dist\ndist.init_process_group('nccl')\n") == (
+        True,
+        "torchrun",
+        2,
+    )
+
+
+def test_hf_trainer_uses_torchrun(tmp_path: Path) -> None:
+    code = "from transformers import Trainer\ntrainer = Trainer(model=m, args=a)\n"
+    assert plan(tmp_path, code) == (True, "torchrun", 2)
+
+
+def test_trainer_without_transformers_is_not_hf(tmp_path: Path) -> None:
+    assert plan(tmp_path, "trainer = Trainer(x)\n") == (True, "python", 1)
+
+
+def test_lightning_runs_plain(tmp_path: Path) -> None:
+    assert plan(tmp_path, "import lightning as L\nL.Trainer(devices=2)\n") == (True, "python", 1)
+
+
+def test_gpus_zero_is_cpu(tmp_path: Path) -> None:
+    assert plan(tmp_path, "x = 1\n", 0) == (False, "python", 1)
+
+
+def test_gpus_one_overrides_ddp(tmp_path: Path) -> None:
+    assert plan(tmp_path, "dist.init_process_group('nccl')\n", 1) == (True, "python", 1)
+
+
+def test_gpus_two_on_plain_code_does_not_duplicate_it(tmp_path: Path) -> None:
+    assert plan(tmp_path, "print(1)\n", 2) == (True, "python", 1)
+
+
+def test_bad_gpus(tmp_path: Path) -> None:
+    with pytest.raises(UsageError):
+        plan(tmp_path, "", 3)
+
+
+def test_parse_event() -> None:
+    e = parse_event('KGPU {"v":1,"type":"done","t":1.0,"exit":0}')
+    assert e is not None and e.type == "done" and e.data["exit"] == 0
+    assert parse_event("epoch 1 loss 0.3") is None
+    assert parse_event("KGPU not json") is None
+    assert parse_event('KGPU {"type":"done"}') is None  # no schema version
+    assert parse_event('KGPU {"v":9,"type":"newthing","t":1}') is not None  # newer schema still readable
