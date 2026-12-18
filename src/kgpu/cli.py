@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import logging
+import os
 import sys
 import time
 import traceback
@@ -12,7 +14,7 @@ from typing import Any
 
 from kgpu import __version__
 from kgpu.config import Settings, load_settings, parse_duration
-from kgpu.dashboard import JsonReporter, PlainReporter, Reporter
+from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter
 from kgpu.errors import EXIT_DETACHED, KgpuError, UsageError
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle
 from kgpu.packing import find_project_root
@@ -33,7 +35,10 @@ EXAMPLES = """examples:
 
 
 def _reporter(args: argparse.Namespace) -> Reporter:
-    return JsonReporter() if getattr(args, "json", False) else PlainReporter()
+    if getattr(args, "json", False):
+        return JsonReporter()
+    live_ok = sys.stdout.isatty() and os.environ.get("TERM") != "dumb" and not getattr(args, "plain", False)
+    return RichReporter() if live_ok else PlainReporter()
 
 
 def _connect(rep: Reporter) -> Kaggle:
@@ -121,8 +126,11 @@ def _follow_to_end(kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root:
     try:
         runs.follow(kaggle, store, record, rep.line, rep.event)
     except KeyboardInterrupt:
+        rep.close()
         _detach_message(rep, record.run_id)
         return EXIT_DETACHED
+    finally:
+        rep.close()
     runs.wait_terminal(kaggle, store, record)
     runs.record_quota_after(kaggle, store, record)
     pulled = runs.pull(kaggle, store, record, root, settings)
@@ -319,6 +327,20 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+class _RedactingFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
+
+
+def _enable_debug_logging() -> None:
+    """Library logs (HTTP requests from urllib3, kgpu's own) on stderr, with tokens scrubbed."""
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(_RedactingFormatter("debug: %(asctime)s %(name)s: %(message)s", "%H:%M:%S"))
+    root = logging.getLogger()
+    root.handlers[:] = [handler]
+    root.setLevel(logging.DEBUG)
+
+
 def _issues_url() -> str:
     """The issue tracker from the installed package's metadata (single source: pyproject.toml)."""
     from importlib import metadata
@@ -339,7 +361,8 @@ def _issues_url() -> str:
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="machine-readable output, one JSON object per line")
-    common.add_argument("--debug", action="store_true", help="show full error details")
+    common.add_argument("--plain", action="store_true", help="plain text lines instead of the live view")
+    common.add_argument("--debug", action="store_true", help="show network calls and full error details")
 
     p = argparse.ArgumentParser(
         prog="kgpu",
@@ -399,6 +422,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if script_args and args.command != "run":
         parser.error("arguments after -- are only for `kgpu run`")
     args.script_args = script_args
+    if args.debug:
+        _enable_debug_logging()
     try:
         return int(args.func(args))
     except KgpuError as exc:

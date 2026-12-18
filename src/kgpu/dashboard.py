@@ -1,5 +1,5 @@
-"""How a run is shown: plain lines (any terminal, pipes, CI) or JSON lines (scripts). The Rich live view builds
-on the same Reporter interface.
+"""How a run is shown: a live panel in a terminal (Rich), plain lines (pipes, CI, --plain, TERM=dumb) or JSON
+lines (--json, for scripts). All three implement the same Reporter interface.
 
 Program output goes to stdout; kgpu's own messages go to stderr (clig.dev), so either can be piped on its own.
 """
@@ -48,6 +48,7 @@ class Reporter(Protocol):
     def line(self, line: LogLine) -> None: ...
     def event(self, event: Event) -> None: ...
     def result(self, data: dict[str, Any]) -> None: ...
+    def close(self) -> None: ...
 
 
 def _gpu_summary(gpus: list[dict[str, Any]]) -> str:
@@ -107,6 +108,9 @@ class PlainReporter:
             if value is not None:
                 print(f"{key}: {value}", file=self.out, flush=True)
 
+    def close(self) -> None:
+        pass
+
 
 class JsonReporter:
     """One JSON object per line on stdout: {"kind": "info"|"warn"|"log"|"event"|"result", ...}."""
@@ -131,3 +135,164 @@ class JsonReporter:
 
     def result(self, data: dict[str, Any]) -> None:
         self._emit({"kind": "result", **data})
+
+    def close(self) -> None:
+        pass
+
+
+# -- live view ----------------------------------------------------------------------------------------------------
+
+IDLE_GPU_UTIL = 2.0  # % at or below which a GPU counts as idle
+BUSY_GPU_UTIL = 30.0  # % at or above which a GPU counts as busy
+IDLE_SAMPLES = 5  # consecutive samples (about 10 s) before pointing out an idle second GPU
+
+
+class RichReporter:
+    """Program output scrolls above a live panel: GPUs (use, memory, power vs cap, clock vs max, temperature and
+    what limits the clock), host CPU/RAM, the latest metric, elapsed time."""
+
+    def __init__(self) -> None:
+        from rich.console import Console
+
+        self.console = Console(highlight=False)
+        self.err = Console(stderr=True, highlight=False)
+        self._live: Any = None
+        self._static: dict[int, dict[str, Any]] = {}
+        self._sample: dict[str, Any] = {}
+        self._metric = ""
+        self._status = "waiting for Kaggle to start the session"
+        self._started: float | None = None
+        self._idle_streak = 0
+
+    # Reporter interface
+    def info(self, message: str) -> None:
+        self._print(f"[dim]kgpu:[/dim] {_escape(redact(message))}", stderr=True)
+
+    def warn(self, message: str) -> None:
+        self._print(f"[yellow]kgpu: warning:[/yellow] {_escape(redact(message))}", stderr=True)
+
+    def line(self, line: LogLine) -> None:
+        from rich.text import Text
+
+        target = self._live.console if self._live else (self.err if line.stream == "stderr" else self.console)
+        target.print(Text(line.text, style="red" if line.stream == "stderr" else ""), soft_wrap=True)
+
+    def event(self, event: Event) -> None:
+        d = event.data
+        if event.type == EventType.SESSION:
+            self._static = {int(g["index"]): g for g in d.get("gpus") or [] if "index" in g}
+            self._status = f"running (session {d.get('session_id')})"
+            self._started = time.monotonic()
+            self._start_live()
+        elif event.type == EventType.PHASE and d.get("name") == "install":
+            self._status = "installing requirements.txt"
+        elif event.type == EventType.START:
+            self._status = "running your program"
+            self.info("started: " + " ".join(str(c) for c in d.get("cmd", [])))
+        elif event.type == EventType.SAMPLE:
+            self._sample = d
+            self._track_idle(d.get("gpus") or [])
+        elif event.type == EventType.METRIC:
+            values = "  ".join(f"{k} {v:.4g}" for k, v in (d.get("values") or {}).items())
+            self._metric = f"step {d.get('step')}  {values}" if d.get("step") is not None else values
+        elif event.type == EventType.DEADLINE:
+            self.warn(f"time limit near: sent {d.get('action')} to your program")
+        elif event.type == EventType.ERROR:
+            self.warn(f"job setup failed: {d.get('message')}")
+        elif event.type == EventType.DONE:
+            self._status = f"program exited with code {d.get('exit')}; collecting outputs"
+            self.close()
+            self.info(f"program exited with code {d.get('exit')} after {d.get('seconds')} s")
+
+    def result(self, data: dict[str, Any]) -> None:
+        self.close()
+        for key, value in data.items():
+            if value is not None:
+                self.console.print(f"[bold]{key}:[/bold] {_escape(str(value))}")
+
+    def close(self) -> None:
+        if self._live is not None:
+            self._live.stop()
+            self._live = None
+
+    # internals
+    def _print(self, markup: str, stderr: bool) -> None:
+        (self._live.console if self._live else (self.err if stderr else self.console)).print(markup)
+
+    def _start_live(self) -> None:
+        from rich.live import Live
+
+        if self._live is None:
+            self._live = Live(console=self.console, get_renderable=self._render, refresh_per_second=2, transient=True)
+            self._live.start()
+
+    def _track_idle(self, gpus: list[dict[str, Any]]) -> None:
+        utils = [g.get("util") or 0.0 for g in gpus]
+        lopsided = len(utils) == 2 and max(utils) >= BUSY_GPU_UTIL and min(utils) <= IDLE_GPU_UTIL
+        self._idle_streak = self._idle_streak + 1 if lopsided else 0
+
+    def _render(self) -> Any:
+        from rich.console import Group
+        from rich.table import Table
+        from rich.text import Text
+
+        elapsed = ""
+        if self._started is not None:
+            secs = int(time.monotonic() - self._started)
+            elapsed = f"  {secs // 3600}:{secs // 60 % 60:02d}:{secs % 60:02d}"
+        parts: list[Any] = [Text.assemble(("● ", "green"), (self._status, "bold"), (elapsed, "dim"))]
+        gpus = self._sample.get("gpus") or []
+        if gpus:
+            table = Table(box=None, pad_edge=False, header_style="dim")
+            for col in ("GPU", "use", "memory", "power", "clock", "temp", "limited by"):
+                table.add_column(col, justify="left" if col in ("GPU", "limited by") else "right")
+            for g in gpus:
+                static = self._static.get(int(g.get("index", -1)), {})
+                table.add_row(
+                    f"{g.get('index')} {static.get('name', '')}".strip(),
+                    _bar(g.get("util")),
+                    _ratio(g.get("mem_used_mib"), static.get("mem_total_mib"), 1024, "GiB"),
+                    _ratio(g.get("power_w"), g.get("power_limit_w"), 1, "W"),
+                    _ratio(g.get("clk_mhz"), static.get("clk_max_mhz"), 1, "MHz"),
+                    f"{g.get('temp_c') or 0:.0f}°C",
+                    throttle_words(g.get("throttle")) or "-",
+                )
+            parts.append(table)
+        host = []
+        if self._sample.get("cpu") is not None:
+            host.append(f"CPU {self._sample['cpu']:.0f}%")
+        if self._sample.get("ram_used_mib") is not None:
+            host.append(_ratio(self._sample["ram_used_mib"], self._sample.get("ram_total_mib"), 1024, "GiB RAM"))
+        if host:
+            parts.append(Text("  ".join(host), style="dim"))
+        if self._metric:
+            parts.append(Text(self._metric, style="cyan"))
+        if self._idle_streak >= IDLE_SAMPLES:
+            parts.append(
+                Text(
+                    "One GPU is idle: the program uses a single GPU. DistributedDataParallel would use both.", "yellow"
+                )
+            )
+        parts.append(Text("Ctrl-C detaches (the job keeps running)   kgpu stop cancels it", style="dim"))
+        return Group(*parts)
+
+
+def _escape(text: str) -> str:
+    from rich.markup import escape
+
+    return escape(text)
+
+
+def _bar(util: float | None, width: int = 10) -> str:
+    pct = max(0.0, min(100.0, util or 0.0))
+    filled = round(pct / 100 * width)
+    return "█" * filled + "░" * (width - filled) + f" {pct:3.0f}%"
+
+
+def _ratio(used: float | None, total: float | None, scale: float, unit: str) -> str:
+    if used is None:
+        return "-"
+    fmt = ".1f" if scale > 1 else ".0f"
+    if total:
+        return f"{used / scale:{fmt}}/{total / scale:{fmt}} {unit}"
+    return f"{used / scale:{fmt}} {unit}"
