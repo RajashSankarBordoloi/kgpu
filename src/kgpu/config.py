@@ -31,6 +31,7 @@ class Settings:
     state_dir: str = ".kgpu"  # run records for this project
     notebook: str | None = None  # Kaggle notebook slug; default kgpu-<project folder name>
     min_quota_s: int = 600  # refuse a GPU run when less than this remains (nothing useful fits)
+    lint: bool = True  # warn before a GPU run about bf16, DataParallel and missing mixed precision (kgpu/lint.py)
     data: tuple[str, ...] = ()  # --data inputs: folders, owner/dataset, competition:<slug>, model:<...>
 
 

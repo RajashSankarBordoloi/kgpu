@@ -199,6 +199,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"project {root.name}: {len(prepared.bundle.files)} files, {prepared.bundle.raw_bytes / 1024:.0f} KB zipped"
     )
     rep.info(f"launch: {prepared.plan.reason}")
+    if prepared.plan.gpu and settings.lint:
+        from kgpu.lint import lint
+
+        for finding in lint(root, list(prepared.bundle.files)):
+            rep.warn(f"{finding}  (set lint = false in kgpu.toml to hide)")
     if prepared.inputs or prepared.bundle.raw_bytes > INLINE_HINT_BYTES:
         runs.check_quota(kaggle, prepared, settings)  # before any upload: a refused run should not upload first
     prepared = runs.stage(kaggle, prepared, settings, rep.info)
