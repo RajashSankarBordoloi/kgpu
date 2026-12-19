@@ -325,6 +325,11 @@ def smoke_verdict(record: RunRecord, log_text: str) -> tuple[bool, str]:
         if record.time_limit_reached:
             return True, f"ran{after} without an error until the smoke time limit stopped it"
         return True, f"finished on CPU without an error{after}"
+    if record.deadline_signal_sent and "Traceback (most recent call last)" not in log_text:
+        return True, (
+            f"ran{after} without an error until the smoke time limit stopped it (it did not finish: "
+            "give it longer with --time if you want to see it end)"
+        )
     hit = next((e for e in GPU_ONLY_ERRORS if e in log_text), None)
     if hit:
         return True, (

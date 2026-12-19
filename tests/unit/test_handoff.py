@@ -376,6 +376,10 @@ def test_smoke_verdict() -> None:
     gpu_only = "Traceback ...\nAssertionError: Torch not compiled with CUDA enabled\n"
     ok, why = smoke_verdict(_record(state="ERROR", exit_code=1), gpu_only)
     assert ok and "first GPU-only step" in why
+    stopped = _record(state="ERROR", exit_code=-15, deadline_signal_sent=True)
+    ok, why = smoke_verdict(stopped, "downloading...\n")
+    assert ok and "did not finish" in why
+    assert not smoke_verdict(stopped, "Traceback (most recent call last):\nKeyError: 'x'\n")[0]
     ok, why = smoke_verdict(_record(state="ERROR", exit_code=1), "ModuleNotFoundError: No module named 'foo'")
     assert not ok and "would also stop" in why
 

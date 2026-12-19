@@ -1,0 +1,52 @@
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from kgpu import cli
+from kgpu.config import Settings, load_settings, settings_template
+from kgpu.launch import plan_launch
+from kgpu.lint import lint
+
+
+def test_settings_template_lists_every_setting_and_loads_when_uncommented(tmp_path: Path) -> None:
+    text = settings_template()
+    uncommented = "\n".join(line[2:] for line in text.splitlines() if " = " in line and line.startswith("# "))
+    values = tomllib.loads(uncommented)
+    assert set(values) == set(Settings.__dataclass_fields__)
+    (tmp_path / "kgpu.toml").write_text(uncommented)
+    loaded = load_settings(tmp_path)
+    assert loaded.time_limit_s == Settings().time_limit_s and loaded.warn_margin_s == 300
+
+
+def _init(folder: Path) -> None:
+    args = cli.build_parser().parse_args(["init", str(folder), "--plain"])
+    assert cli.cmd_init(args) == 0
+
+
+def test_init_writes_once_and_keeps_existing_files(tmp_path: Path) -> None:
+    (tmp_path / ".gitignore").write_text("__pycache__/")
+    _init(tmp_path)
+    assert (tmp_path / "train.py").is_file() and (tmp_path / "kgpu.toml").is_file()
+    assert (tmp_path / ".gitignore").read_text() == (
+        "__pycache__/\n# kgpu: run records and downloaded outputs\n.kgpu/\noutputs/\n"
+    )
+    (tmp_path / "train.py").write_text("mine")
+    _init(tmp_path)
+    assert (tmp_path / "train.py").read_text() == "mine"
+    assert (tmp_path / ".gitignore").read_text().count(".kgpu/") == 1
+
+
+def test_template_is_fast_by_kgpus_own_rules(tmp_path: Path) -> None:
+    _init(tmp_path)
+    source = (tmp_path / "train.py").read_text()
+    compile(source, "train.py", "exec")
+    assert lint(tmp_path, ["train.py"]) == []
+    assert plan_launch(tmp_path, ("train.py",), None).launch == "torchrun"
+
+
+def test_init_needs_a_folder(tmp_path: Path) -> None:
+    from kgpu.errors import UsageError
+
+    with pytest.raises(UsageError):
+        _init(tmp_path / "missing")

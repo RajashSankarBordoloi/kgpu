@@ -531,6 +531,39 @@ def cmd_clean(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_init(args: argparse.Namespace) -> int:
+    from importlib import resources
+
+    from kgpu.config import Settings, settings_template
+
+    rep = _reporter(args)
+    root = Path(args.folder).resolve()
+    if not root.is_dir():
+        raise UsageError(f"{args.folder} is not a folder.")
+    defaults = Settings()
+    written = []
+    template = resources.files("kgpu").joinpath("templates", "train.py").read_text(encoding="utf-8")
+    for name, text in (("kgpu.toml", settings_template()), ("train.py", template)):
+        path = root / name
+        if path.exists():
+            rep.info(f"kept your {name} (already there)")
+            continue
+        path.write_text(text, encoding="utf-8", newline="\n")
+        written.append(name)
+    gitignore = root / ".gitignore"
+    present = gitignore.read_text(encoding="utf-8").splitlines() if gitignore.is_file() else []
+    missing = [
+        f"{d}/" for d in (defaults.state_dir, defaults.outputs_dir) if f"{d}/" not in present and d not in present
+    ]
+    if missing:
+        with gitignore.open("a", encoding="utf-8", newline="\n") as fh:
+            lead = "\n" if present and present[-1].strip() else ""
+            fh.write(lead + "# kgpu: run records and downloaded outputs\n" + "\n".join(missing) + "\n")
+        written.append(".gitignore")
+    rep.result({"wrote": ", ".join(written) or "nothing", "next": "kgpu run train.py --smoke, then kgpu run train.py"})
+    return 0
+
+
 def _discover_session(kaggle: Kaggle, record: Any, store: Any, wait_s: float) -> int | None:
     """Read the run's log from the start until its session event (the only source of a batch session id)."""
     from kgpu import runs
@@ -692,6 +725,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("run", nargs="?", help="run id or unique prefix (default: latest)")
     sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     add("runs", cmd_runs, "list this project's runs")
+    sp = add("init", cmd_init, "write a commented kgpu.toml and a fast, checkpointing train.py template")
+    sp.add_argument("folder", nargs="?", default=".", help="project folder (default: the current one)")
     sp = add("clean", cmd_clean, "delete this project's notebook and uploaded datasets from Kaggle (asks first)")
     sp.add_argument("--all", action="store_true", help="every kgpu-... notebook and dataset in the account")
     sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")

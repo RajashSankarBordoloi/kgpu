@@ -74,6 +74,7 @@ strict = true
 warn_unreachable = true
 packages = ["kgpu"]
 mypy_path = "src"
+exclude = ["src/kgpu/templates/"]  # user-facing example code shipped as data (needs torch/torchvision)
 
 [[tool.mypy.overrides]]
 module = ["kaggle.*", "kagglesdk.*", "websocket.*"]

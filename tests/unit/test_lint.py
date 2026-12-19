@@ -55,3 +55,19 @@ def test_notebook_findings_name_the_cell(tmp_path: Path) -> None:
     ]
     files = _project(tmp_path, {"nb.ipynb": json.dumps({"cells": cells})})
     assert [str(f).split(":")[0] for f in lint(tmp_path, files)] == ["nb.ipynb (cell 3)", "nb.ipynb"]
+
+
+def test_docstrings_are_prose_but_config_strings_count(tmp_path: Path) -> None:
+    files = _project(
+        tmp_path,
+        {
+            "m.py": (
+                '"""Module notes: bf16 is slow on T4."""\n'
+                "def f():\n"
+                "    '''bfloat16 talk'''\n"
+                "    return 1\n"
+                'model = load(torch_dtype="bfloat16")\n'
+            )
+        },
+    )
+    assert [f.line for f in lint(tmp_path, files)] == [5]

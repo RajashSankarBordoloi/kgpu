@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -19,22 +19,34 @@ from kgpu.errors import UsageError
 KAGGLE_MAX_SESSION_S = 12 * 3600  # Kaggle's documented limit for CPU and GPU sessions
 
 
+def _setting(default: Any, doc: str, example: Any = None) -> Any:
+    """A setting with its one-line description (and, when it has no default, an example value): shown in the
+    kgpu.toml that `kgpu init` writes."""
+    return field(default=default, metadata={"doc": doc, "example": example})
+
+
 @dataclass(frozen=True)
 class Settings:
-    time_limit_s: int = KAGGLE_MAX_SESSION_S  # Kaggle-side timeout; guards the weekly quota against a hung script
-    # SIGTERM to the program this long before the time limit, so it can save. Unset: derived from the limit.
-    warn_margin_s: int | None = None
-    sample_interval_s: float = 2.0  # GPU sampling period (btop/k9s guidance; cheap in research measurements)
-    internet: bool = True  # needed for pip installs and Hugging Face downloads; needs a phone-verified account
-    install_requirements: bool = True  # pip install -r requirements.txt when the project has one
-    outputs_dir: str = "outputs"  # downloaded results: <project>/<outputs_dir>/<run id>/
-    state_dir: str = ".kgpu"  # run records for this project
-    notebook: str | None = None  # Kaggle notebook slug; default kgpu-<project folder name>
-    min_quota_s: int = 600  # refuse a GPU run when less than this remains (nothing useful fits)
-    lint: bool = True  # warn before a GPU run about bf16, DataParallel and missing mixed precision (kgpu/lint.py)
-    data: tuple[str, ...] = ()  # --data inputs: folders, owner/dataset, competition:<slug>, model:<...>
-    pull: tuple[str, ...] = ()  # output files to download (glob patterns); empty = all
-    exclude: tuple[str, ...] = ()  # output files not to download (glob patterns)
+    # Reasons for defaults that are not obvious: sample_interval_s follows btop/k9s practice and cost little in the
+    # research measurements; min_quota_s is about the shortest run that does useful work after start-up.
+    time_limit_s: int = _setting(KAGGLE_MAX_SESSION_S, "seconds before Kaggle stops the run (at most 43200, 12 h); "
+                                 "guards the weekly quota against a hung script")  # fmt: skip
+    warn_margin_s: int | None = _setting(None, "seconds before the time limit that the program gets SIGTERM so it "
+                                         "can save; unset: a sixth of the limit, at most 600", 300)  # fmt: skip
+    sample_interval_s: float = _setting(2.0, "seconds between GPU/CPU samples for the dashboard")
+    internet: bool = _setting(True, "internet in the job (pip installs, Hugging Face downloads); needs a "
+                              "phone-verified Kaggle account")  # fmt: skip
+    install_requirements: bool = _setting(True, "pip install -r requirements.txt when the project has one")
+    outputs_dir: str = _setting("outputs", "where results are downloaded: <project>/<outputs_dir>/<run id>/")
+    state_dir: str = _setting(".kgpu", "this project's run records and upload cache")
+    notebook: str | None = _setting(None, "Kaggle notebook name; unset: kgpu-<project folder name>", "kgpu-my-model")
+    min_quota_s: int = _setting(600, "refuse a GPU run when less GPU quota than this (seconds) is left")
+    lint: bool = _setting(True, "warn before a GPU run about bf16, nn.DataParallel and missing mixed precision")
+    data: tuple[str, ...] = _setting((), "inputs, like --data: local folders, owner/dataset, competition:<slug>, "
+                                     "model:<owner>/<model>/<framework>/<variation>[/<version>]")  # fmt: skip
+    pull: tuple[str, ...] = _setting((), 'output files to download, like --pull (glob patterns, e.g. "*.pt"); '
+                                     "empty: all")  # fmt: skip
+    exclude: tuple[str, ...] = _setting((), "output files not to download, like --exclude (glob patterns)")
 
 
 _ENV_PREFIX = "KGPU_"
@@ -120,6 +132,29 @@ def load_settings(root: Path, overrides: dict[str, Any] | None = None) -> Settin
     if not 0 <= (settings.warn_margin_s or 0) < settings.time_limit_s:
         raise UsageError("warn margin must be shorter than the time limit.")
     return settings
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    if isinstance(value, tuple):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    return repr(value)
+
+
+def settings_template() -> str:
+    """A kgpu.toml listing every setting, commented out at its default, with its description (`kgpu init`)."""
+    lines = [
+        "# kgpu settings for this project. All optional: uncomment a line to change a default.",
+        "# Precedence: command-line flags > KGPU_* environment variables > this file > defaults.",
+    ]
+    for f in fields(Settings):
+        lines += ["", f"# {f.metadata['doc']}"]
+        value = f.default if f.default is not None else f.metadata["example"]
+        lines.append(f"# {f.name} = {_toml_value(value)}")
+    return "\n".join(lines) + "\n"
 
 
 def parse_duration(text: str) -> int:

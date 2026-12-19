@@ -44,16 +44,36 @@ class Finding:
         return f"{self.file}{where}: {self.message}"
 
 
+_STATEMENT_START = {tokenize.NEWLINE, tokenize.NL, tokenize.INDENT, tokenize.DEDENT}
+
+
+def _blank(lines: list[str], start: tuple[int, int], end: tuple[int, int]) -> None:
+    for row in range(start[0], end[0] + 1):
+        line = lines[row - 1]
+        left = start[1] if row == start[0] else 0
+        right = end[1] if row == end[0] else len(line)
+        lines[row - 1] = line[:left] + " " * (right - left) + line[right:]
+
+
 def code_lines(source: str) -> list[str]:
-    """The source with comments blanked out (string contents kept: "bf16" in a config string counts)."""
+    """The source with comments and docstrings (strings standing alone as a statement) blanked out. Other strings
+    are kept: "bfloat16" in torch_dtype="bfloat16" counts, prose about it does not."""
     lines = source.splitlines()
     try:
-        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
-            if tok.type == tokenize.COMMENT:
-                row, col = tok.start
-                lines[row - 1] = lines[row - 1][:col]
+        tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
     except (tokenize.TokenError, IndentationError, SyntaxError):
-        pass  # not valid Python: check it as plain text
+        return lines  # not valid Python: check it as plain text
+    previous = tokenize.NEWLINE
+    for i, tok in enumerate(tokens):
+        if tok.type == tokenize.COMMENT:
+            _blank(lines, tok.start, (tok.start[0], len(lines[tok.start[0] - 1])))
+            continue
+        if tok.type == tokenize.STRING and previous in _STATEMENT_START:
+            following = next((t.type for t in tokens[i + 1 :] if t.type != tokenize.COMMENT), tokenize.NEWLINE)
+            if following in (tokenize.NEWLINE, tokenize.ENDMARKER):
+                _blank(lines, tok.start, tok.end)
+        if tok.type not in (tokenize.NL, tokenize.COMMENT):
+            previous = tok.type
     return lines
 
 
