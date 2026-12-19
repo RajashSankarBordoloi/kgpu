@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to kgpu are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- `kgpu run`: packs the project, runs it on a Kaggle 2x T4 GPU session (or a free CPU session with `--gpus 0`),
+  streams output with a live GPU dashboard and your `kgpu.log()` metrics, and downloads the outputs. The launch
+  mode is chosen from the code: torchrun on both GPUs for DistributedDataParallel, the Hugging Face Trainer and
+  Accelerate; python for Lightning and everything else; IPython for notebooks.
+- Runs past Kaggle's 12-hour limit with `--chain`, resuming from `kgpu.Checkpointer` checkpoints; the job starts
+  the next run itself.
+- `--data` for local folders (uploaded once as private datasets), Kaggle datasets, competitions and models.
+- `--smoke` checks a script on a free CPU session before it spends GPU time.
+- `--parallel` runs variants side by side, waiting for a free GPU session when needed.
+- `--pull` / `--exclude` choose which outputs to download; `--secret` passes Kaggle Secrets.
+- Live diagnoses: an idle second GPU, input-bound training, full GPU memory, the T4 power cap; warnings before a
+  GPU run about bf16, `nn.DataParallel` and missing mixed precision.
+- Quota checks before each GPU run and the GPU time each run used.
+- `kgpu shell`: an interactive terminal on a Kaggle machine, with file transfer.
+- `kgpu init`: a commented `kgpu.toml` and a fast, checkpointing training template.
+- `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
+- `--json` and `--plain` output for scripts and logs.
+
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/commits/main

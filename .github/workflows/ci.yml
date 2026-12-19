@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - run: uv run --group dev --python 3.13 ruff check .
+      - run: uv run --group dev --python 3.13 ruff format --check .
+      - run: uv run --group dev --python 3.13 mypy
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      # PyPI's torch is CPU-only on Windows and macOS (small); on Linux it pulls CUDA, so the checkpoint tests,
+      # which need torch, run on those two and skip on Linux.
+      - run: uv run --group dev ${{ matrix.os != 'ubuntu-latest' && '--group torch' || '' }} --python ${{ matrix.python }} pytest tests/unit

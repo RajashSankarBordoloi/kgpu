@@ -14,3 +14,6 @@ dist/
 # kgpu's own per-project state and downloaded outputs (when running kgpu inside this repo)
 .kgpu/
 outputs/
+
+# No lock file: CI resolves dependencies fresh, as users install them, so breakage in a new release shows up
+uv.lock
