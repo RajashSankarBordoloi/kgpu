@@ -120,6 +120,21 @@ def track(diagnoser: Diagnoser, event: Event) -> None:
         diagnoser.running = False
 
 
+def as_shown(text: str) -> str | None:
+    """A log line as a terminal would leave it on screen, or None if nothing of it stays there. Progress bars (tqdm
+    and the like) redraw themselves with carriage returns, and Kaggle's log puts many redraws in one line: only the
+    last one stays visible. A line that ends by moving the cursor up is a redraw of a second, nested bar (an
+    evaluation loop inside training), which the next redraw overwrites. Each line of a multi-line text is treated
+    this way."""
+    shown = []
+    for line in text.split("\n"):
+        if line.endswith("\x1b[A"):
+            continue
+        parts = [part for part in line.split("\r") if part]
+        shown.append(parts[-1] if parts else "")
+    return "\n".join(shown) if shown else None
+
+
 class PlainReporter:
     """`prefix` marks every line with its run when several are followed at once (--parallel)."""
 
@@ -141,7 +156,9 @@ class PlainReporter:
         self._print(f"kgpu: warning: {redact(message)}", self.err)
 
     def line(self, line: LogLine) -> None:
-        self._print(line.text, self.out if line.stream != "stderr" else self.err)
+        text = as_shown(line.text)
+        if text is not None:
+            self._print(text, self.out if line.stream != "stderr" else self.err)
 
     def event(self, event: Event) -> None:
         d = event.data
@@ -282,7 +299,11 @@ class RichReporter:
         from rich.text import Text
 
         target = self._live.console if self._live else (self.err if line.stream == "stderr" else self.console)
-        target.print(Text(line.text, style="red" if line.stream == "stderr" else ""), soft_wrap=True)
+        text = as_shown(line.text)
+        if text is None:
+            return
+        # from_ansi applies the program's colours and drops cursor movements, which would break the live panel
+        target.print(Text.from_ansi(text, style="red" if line.stream == "stderr" else ""), soft_wrap=True)
 
     def event(self, event: Event) -> None:
         d = event.data

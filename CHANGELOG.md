@@ -6,6 +6,13 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Progress bars (tqdm, the Hugging Face Trainer) no longer fill the screen: kgpu shows a program's output as a
+  terminal would, with each bar's last state only. Bars redrawn in place, nested bars and colour codes no longer
+  turn into walls of text, and the live view applies the program's colours instead of passing raw codes to the
+  terminal. `--json` and the saved log keep the output as the program wrote it.
+
 ## [0.2.1] - 2026-12-19
 
 ### Fixed

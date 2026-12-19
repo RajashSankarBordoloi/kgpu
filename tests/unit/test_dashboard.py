@@ -184,3 +184,62 @@ def test_last_metrics_stay_on_screen_when_the_panel_closes() -> None:
     out = err.getvalue()
     assert "last metrics (step 300): loss 0.4816, learning_rate 2.5e-06, eval_loss 0.4622, eval_accuracy 0.9112" in out
     assert out.index("last metrics") < out.index("program exited")
+
+
+BAR = "\rTraining:  10%|#         | 31/313\rTraining:  50%|#####     | 157/313\rTraining: 100%|##########| 313/313\r"
+
+
+def test_plain_output_shows_a_progress_bar_as_a_terminal_would() -> None:
+    out, err = io.StringIO(), io.StringIO()
+    rep = PlainReporter(out=out, err=err)
+    rep.line(LogLine(index=0, stream="stderr", text=BAR, time=None))
+    assert err.getvalue() == "Training: 100%|##########| 313/313\n"
+
+
+def test_live_view_shows_a_progress_bar_as_a_terminal_would() -> None:
+    rep = RichReporter()
+    err = io.StringIO()
+    rep.err = Console(file=err, width=200, color_system=None)
+    rep.line(LogLine(index=0, stream="stderr", text=BAR, time=None))
+    assert err.getvalue() == "Training: 100%|##########| 313/313\n"
+
+
+def test_json_output_keeps_the_line_as_the_program_wrote_it() -> None:
+    out = io.StringIO()
+    rep = JsonReporter(out=out)
+    rep.line(LogLine(index=0, stream="stderr", text=BAR, time=None))
+    assert json.loads(out.getvalue())["text"] == BAR
+
+
+NESTED = "  5%|#         | 2/40 [00:00<00:02, 14.94it/s]\x1b[A"  # a second tqdm bar: redrawn in place, then erased
+
+
+def test_plain_output_skips_redraws_of_a_nested_progress_bar() -> None:
+    out, err = io.StringIO(), io.StringIO()
+    rep = PlainReporter(out=out, err=err)
+    rep.line(LogLine(index=0, stream="stderr", text=NESTED, time=None))
+    assert err.getvalue() == ""
+
+
+def test_live_view_skips_redraws_of_a_nested_progress_bar() -> None:
+    rep = RichReporter()
+    err = io.StringIO()
+    rep.err = Console(file=err, width=200, color_system=None)
+    rep.line(LogLine(index=0, stream="stderr", text=NESTED, time=None))
+    assert err.getvalue() == ""
+
+
+def test_live_view_applies_colour_codes_instead_of_passing_them_through() -> None:
+    rep = RichReporter()
+    out = io.StringIO()
+    rep.console = Console(file=out, width=200, color_system=None)
+    rep.line(LogLine(index=0, stream="stdout", text="\x1b[1mLOAD REPORT\x1b[0m from: distilbert", time=None))
+    assert out.getvalue() == "LOAD REPORT from: distilbert\n"
+
+
+def test_a_chunk_of_several_lines_keeps_every_line() -> None:
+    out, err = io.StringIO(), io.StringIO()
+    rep = PlainReporter(out=out, err=err)
+    text = "epoch 1\nTraining:  50%|#####\rTraining: 100%|##########\n" + NESTED + "\nepoch 2"
+    rep.line(LogLine(index=0, stream="stdout", text=text, time=None))
+    assert out.getvalue() == "epoch 1\nTraining: 100%|##########\nepoch 2\n"
