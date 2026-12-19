@@ -6,6 +6,10 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-19
+
+First release.
+
 ### Added
 
 - `kgpu run`: packs the project, runs it on a Kaggle 2x T4 GPU session (or a free CPU session with `--gpus 0`),
@@ -20,10 +24,12 @@ All notable changes to kgpu are recorded here. The format follows
 - `--pull` / `--exclude` choose which outputs to download; `--secret` passes Kaggle Secrets.
 - Live diagnoses: an idle second GPU, input-bound training, full GPU memory, the T4 power cap; warnings before a
   GPU run about bf16, `nn.DataParallel` and missing mixed precision.
-- Quota checks before each GPU run and the GPU time each run used.
+- Quota checks before each GPU run and the GPU time each run used; a run waiting for a Kaggle machine is
+  followed through the queue (queue time uses no quota).
 - `kgpu shell`: an interactive terminal on a Kaggle machine, with file transfer.
 - `kgpu init`: a commented `kgpu.toml` and a fast, checkpointing training template.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/commits/main
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/RajashSankarBordoloi/kgpu/releases/tag/v0.1.0
