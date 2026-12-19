@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import time
 from collections import deque
 from typing import Any, Protocol, TextIO
@@ -33,6 +34,7 @@ THROTTLE_REASONS = {
     0x400: "reliability",
 }
 
+_print_lock = threading.Lock()  # --parallel: several runs' reporters print from their own threads
 PLAIN_SAMPLE_EVERY_S = 30.0  # plain mode prints one GPU summary line this often (live view shows every sample)
 
 
@@ -109,20 +111,27 @@ def track(diagnoser: Diagnoser, event: Event) -> None:
 
 
 class PlainReporter:
-    def __init__(self, out: TextIO | None = None, err: TextIO | None = None) -> None:
+    """`prefix` marks every line with its run when several are followed at once (--parallel)."""
+
+    def __init__(self, out: TextIO | None = None, err: TextIO | None = None, prefix: str = "") -> None:
         self.out = out or sys.stdout
         self.err = err or sys.stderr
+        self.prefix = prefix
         self._last_sample = 0.0
         self._diagnoser = Diagnoser()
 
+    def _print(self, text: str, stream: TextIO) -> None:
+        with _print_lock:
+            print(self.prefix + text, file=stream, flush=True)
+
     def info(self, message: str) -> None:
-        print(f"kgpu: {redact(message)}", file=self.err, flush=True)
+        self._print(f"kgpu: {redact(message)}", self.err)
 
     def warn(self, message: str) -> None:
-        print(f"kgpu: warning: {redact(message)}", file=self.err, flush=True)
+        self._print(f"kgpu: warning: {redact(message)}", self.err)
 
     def line(self, line: LogLine) -> None:
-        print(line.text, file=self.out if line.stream != "stderr" else self.err, flush=True)
+        self._print(line.text, self.out if line.stream != "stderr" else self.err)
 
     def event(self, event: Event) -> None:
         d = event.data
@@ -157,21 +166,24 @@ class PlainReporter:
     def result(self, data: dict[str, Any]) -> None:
         for key, value in data.items():
             if value is not None:
-                print(f"{key}: {value}", file=self.out, flush=True)
+                self._print(f"{key}: {value}", self.out)
 
     def close(self) -> None:
         pass
 
 
 class JsonReporter:
-    """One JSON object per line on stdout: {"kind": "info"|"warn"|"log"|"event"|"result", ...}."""
+    """One JSON object per line on stdout: {"kind": "info"|"warn"|"log"|"event"|"alert"|"result", ...}.
+    `tags` are added to every record (--parallel: which run it belongs to)."""
 
-    def __init__(self, out: TextIO | None = None) -> None:
+    def __init__(self, out: TextIO | None = None, tags: dict[str, Any] | None = None) -> None:
         self.out = out or sys.stdout
+        self.tags = tags or {}
         self._diagnoser = Diagnoser()
 
     def _emit(self, record: dict[str, Any]) -> None:
-        print(redact(json.dumps(record, default=str)), file=self.out, flush=True)
+        with _print_lock:
+            print(redact(json.dumps({**record, **self.tags}, default=str)), file=self.out, flush=True)
 
     def info(self, message: str) -> None:
         self._emit({"kind": "info", "message": message})

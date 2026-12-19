@@ -25,7 +25,7 @@ from typing import Any
 
 from kgpu import __version__
 from kgpu.config import Settings
-from kgpu.errors import QuotaError, UsageError
+from kgpu.errors import GpuSlotsBusyError, QuotaError, UsageError
 from kgpu.events import Event, parse_event
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, PushSpec
@@ -359,8 +359,9 @@ def next_link(prepared: Prepared, previous: RunRecord, checkpoints: dict[str, st
     return replace(prepared, script=script, run_id=run_id, warnings=[], config=config)
 
 
-def check_quota(kaggle: Kaggle, prepared: Prepared, settings: Settings) -> float | None:
-    """Refuse a GPU run that cannot do useful work; warn when the time limit exceeds what is left."""
+def check_quota(kaggle: Kaggle, prepared: Prepared, settings: Settings, runs: int = 1) -> float | None:
+    """Refuse a GPU run that cannot do useful work; warn when the time limit (times `runs` run side by side)
+    exceeds what is left."""
     if not prepared.plan.gpu:
         return None
     quota = kaggle.quota()
@@ -370,11 +371,46 @@ def check_quota(kaggle: Kaggle, prepared: Prepared, settings: Settings) -> float
             f"Only {left / 60:.0f} min of GPU quota left this week.",
             f"It resets {quota.refresh_at:%a %Y-%m-%d %H:%M} UTC. CPU runs (--gpus 0) cost no GPU quota.",
         )
-    if settings.time_limit_s > left:
-        prepared.warnings.append(
-            f"Time limit {settings.time_limit_s / 3600:.1f} h is more than the {left / 3600:.1f} h of GPU quota left."
+    if settings.time_limit_s * runs > left:
+        what = (
+            f"{runs} runs x {settings.time_limit_s / 3600:.1f} h"
+            if runs > 1
+            else (f"Time limit {settings.time_limit_s / 3600:.1f} h")
         )
+        prepared.warnings.append(f"{what} is more than the {left / 3600:.1f} h of GPU quota left.")
     return quota.used.total_seconds()
+
+
+GPU_SLOT_POLL_S = 30.0  # how often a waiting --parallel run asks Kaggle again for a free GPU session
+
+
+def variant(prepared: Prepared, extra_args: list[str]) -> Prepared:
+    """One run of a --parallel set: the staged run with its own id and extra script arguments."""
+    run_id = new_run_id()
+    args = [*prepared.args, *extra_args]
+    config = {**prepared.config, "run_id": run_id, "args": args}
+    return replace(prepared, run_id=run_id, args=args, config=config, script=_script(config, prepared.bundle))
+
+
+def submit_when_free(
+    kaggle: Kaggle,
+    store: RunStore,
+    prepared: Prepared,
+    settings: Settings,
+    on_wait: Callable[[], None],
+    poll_s: float = GPU_SLOT_POLL_S,
+) -> RunRecord:
+    """Submit, and while Kaggle answers that both GPU sessions are in use, wait and ask again: Kaggle refuses
+    a third GPU session outright instead of queueing it (research 02)."""
+    waited = False
+    while True:
+        try:
+            return submit(kaggle, store, prepared, settings)
+        except GpuSlotsBusyError:
+            if not waited:
+                on_wait()
+                waited = True
+            time.sleep(poll_s)
 
 
 def submit(

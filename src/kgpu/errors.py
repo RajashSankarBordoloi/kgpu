@@ -48,6 +48,10 @@ class KaggleRefusedError(KgpuError):
         self.status = status  # HTTP status, when the refusal came as one
 
 
+class GpuSlotsBusyError(KaggleRefusedError):
+    """Kaggle already runs the account's maximum of GPU batch sessions (2); it refuses, it does not queue."""
+
+
 class NetworkError(KgpuError):
     """Kaggle could not be reached after retrying."""
 

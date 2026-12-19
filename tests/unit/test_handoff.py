@@ -378,3 +378,48 @@ def test_smoke_verdict() -> None:
     assert ok and "first GPU-only step" in why
     ok, why = smoke_verdict(_record(state="ERROR", exit_code=1), "ModuleNotFoundError: No module named 'foo'")
     assert not ok and "would also stop" in why
+
+
+def test_parallel_variants_and_waiting_for_a_gpu_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from kgpu import runs
+    from kgpu.config import Settings
+    from kgpu.errors import GpuSlotsBusyError
+
+    (tmp_path / "train.py").write_text("print('hi')\n")
+    settings = Settings(notebook="kgpu-demo")
+    prepared = runs.prepare(_Login(), tmp_path, tmp_path / "train.py", ["--epochs", "2"], 0, settings)  # type: ignore[arg-type]
+    prepared = runs.stage(_Login(), prepared, settings, lambda _m: None)  # type: ignore[arg-type]
+    a, b = runs.variant(prepared, ["--lr", "1e-3"]), runs.variant(prepared, ["--lr", "3e-4"])
+    assert a.run_id != b.run_id != prepared.run_id
+    assert _config_of(a.script)["args"] == ["--epochs", "2", "--lr", "1e-3"] and a.args == _config_of(a.script)["args"]
+    assert _config_of(b.script)["run_id"] == b.run_id and prepared.config["args"] == ["--epochs", "2"]
+
+    calls: list[str] = []
+
+    def fake_submit(kaggle: Any, store: Any, prep: Any, s: Any) -> str:
+        calls.append("try")
+        if len(calls) < 3:
+            raise GpuSlotsBusyError("busy")
+        return "record"
+
+    monkeypatch.setattr(runs, "submit", fake_submit)
+    waits: list[int] = []
+    assert runs.submit_when_free(None, None, a, settings, lambda: waits.append(1), poll_s=0) == "record"  # type: ignore[arg-type]
+    assert calls == ["try"] * 3 and waits == [1]  # told once, asked again until a session was free
+
+
+def test_parallel_argument_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kgpu import cli
+    from kgpu.errors import UsageError
+
+    (tmp_path / "train.py").write_text("print(1)\n")
+    monkeypatch.chdir(tmp_path)
+    for argv, words in (
+        (["run", "train.py", "--parallel", "--lr 1"], "two or more"),
+        (["run", "train.py", "--parallel", "a", "--parallel", "b", "--chain", "2"], "--chain"),
+        (["run", "train.py", "--parallel", "a", "--parallel", "b", "--smoke"], "--smoke"),
+    ):
+        args = cli.build_parser().parse_args(argv)
+        args.script_args = []
+        with pytest.raises(UsageError, match=words):
+            cli.cmd_run(args)

@@ -25,11 +25,12 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from kgpu.auth import Credentials
-from kgpu.errors import KaggleRefusedError, NetworkError, UsageError
+from kgpu.errors import GpuSlotsBusyError, KaggleRefusedError, NetworkError, UsageError
 from kgpu.redact import redact
 
 T = TypeVar("T")
 
+GPU_SLOTS_FULL = "Maximum batch GPU session count"  # Kaggle's refusal of a 3rd GPU session (research 02, raw/g2)
 CONNECT_TIMEOUT_S = 15.0
 READ_TIMEOUT_S = 90.0
 LOG_WAIT_FOR_URL_S = 120  # server-side wait for a queued session's log URL (API caps it at 170 s)
@@ -307,6 +308,11 @@ class Kaggle:
                 return after
             raise
         if r.error:
+            if GPU_SLOTS_FULL in str(r.error):
+                raise GpuSlotsBusyError(
+                    "Kaggle is already running 2 GPU sessions for this account, its maximum.",
+                    "Wait for one to end (`kgpu runs` lists yours), or stop one with `kgpu stop`.",
+                )
             raise KaggleRefusedError(f"Kaggle did not accept the push: {redact(r.error)}")
         invalid = [
             *(r.invalid_dataset_sources or []),

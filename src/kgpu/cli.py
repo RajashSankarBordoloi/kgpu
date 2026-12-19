@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import shlex
 import sys
+import threading
 import time
 import traceback
 from collections.abc import Callable, Sequence
@@ -33,6 +35,7 @@ EXAMPLES = """examples:
   kgpu run train.py --chain 3       past 12 h: each run resumes from the last kgpu.Checkpointer checkpoint
   kgpu run train.py --data ./data   upload ./data once (private dataset); the job reads it at $KGPU_DATA
   kgpu run train.py --pull "*.pt"   download only the .pt outputs (and kgpu's own small files)
+  kgpu run train.py --parallel "--lr 1e-3" --parallel "--lr 3e-4"   two runs side by side
   kgpu runs                         list this project's runs
   kgpu stop                         cancel the latest run
 """
@@ -144,9 +147,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _follow_to_end(
-    kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings
+    kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings, own_quota: bool = True
 ) -> tuple[int, Path | None]:
-    """Stream until the run ends, then fetch its outputs. -> (exit code for kgpu, local outputs folder or None)."""
+    """Stream until the run ends, then fetch its outputs. -> (exit code for kgpu, local outputs folder or None).
+    own_quota=False leaves out the run's GPU quota figure (runs side by side share the counter; see --parallel)."""
     from kgpu import runs
 
     try:
@@ -165,7 +169,7 @@ def _follow_to_end(
     )
     used = (
         _fmt_hours(record.quota_after_s - record.quota_before_s)
-        if record.quota_after_s is not None and record.quota_before_s is not None
+        if own_quota and record.quota_after_s is not None and record.quota_before_s is not None
         else None
     )
     rep.result(
@@ -201,6 +205,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         raise UsageError(f"{args.path} is not a file.", "Usage: kgpu run train.py [-- script args]")
     if args.chain < 1:
         raise UsageError("--chain must be at least 1.")
+    if args.parallel and (args.chain > 1 or args.smoke):
+        raise UsageError(
+            "--parallel cannot be combined with --chain or --smoke.",
+            "A chain's hand-off briefly needs both of Kaggle's GPU sessions.",
+        )
+    if args.parallel and len(args.parallel) < 2:
+        raise UsageError(
+            '--parallel needs two or more argument sets, e.g. --parallel "--lr 1e-3" --parallel "--lr 3e-4"'
+        )
     if args.smoke:
         if args.chain > 1 or args.detach:
             raise UsageError("--smoke is a quick attached check; leave out --chain and --detach.")
@@ -221,10 +234,13 @@ def cmd_run(args: argparse.Namespace) -> int:
 
         for finding in lint(root, list(prepared.bundle.files)):
             rep.warn(f"{finding}  (set lint = false in kgpu.toml to hide)")
-    if prepared.inputs or prepared.bundle.raw_bytes > INLINE_HINT_BYTES:
-        runs.check_quota(kaggle, prepared, settings)  # before any upload: a refused run should not upload first
+    count = len(args.parallel or [None])
+    if prepared.inputs or prepared.bundle.raw_bytes > INLINE_HINT_BYTES or count > 1:
+        runs.check_quota(kaggle, prepared, settings, count)  # before any upload: a refused run should not upload
     prepared = runs.stage(kaggle, prepared, settings, rep.info)
     store = runs.RunStore(root, settings)
+    if args.parallel:
+        return _run_parallel(args, kaggle, store, prepared, rep, root, settings)
     if prepared.plan.gpu and not store.all():
         rep.info("tip: `kgpu run --smoke` checks a script on a free CPU session before it spends GPU time")
     rep.info(f"pushing to {prepared.ref.url}" + (f" (chain of up to {args.chain} runs)" if args.chain > 1 else ""))
@@ -247,6 +263,74 @@ def cmd_run(args: argparse.Namespace) -> int:
             rep.info("CPU sessions use a CPU-only PyTorch build; GPU-specific problems show only on a GPU run.")
         return 0 if ok else 1
     return _follow_chain(kaggle, store, record, rep, root, settings, prepared)
+
+
+def _run_parallel(
+    args: argparse.Namespace, kaggle: Kaggle, store: Any, prepared: Any, rep: Reporter, root: Path, settings: Settings
+) -> int:
+    """Run the same code once per --parallel argument set, side by side. Each run is followed in its own thread
+    and labelled [1], [2], ... (the live panel shows one run, so plain lines are used). Kaggle runs at most two
+    GPU sessions per account and refuses a third, so a third run waits here until a session ends."""
+    from kgpu import runs
+    from kgpu.auth import load_credentials
+
+    for warning in prepared.warnings:
+        rep.warn(warning)
+    variants = [runs.variant(prepared, shlex.split(text)) for text in args.parallel]
+    records: list[Any] = []
+    results: dict[int, int] = {}
+    threads: list[threading.Thread] = []
+
+    def follow(index: int, record: Any) -> None:
+        tag = f"[{index}] "
+        own: Reporter = JsonReporter(tags={"parallel": index}) if args.json else PlainReporter(prefix=tag)
+        try:  # one Kaggle client per thread: nothing shared between the followers
+            code, _dest = _follow_to_end(Kaggle(load_credentials()), store, record, own, root, settings, False)
+        except KgpuError as exc:
+            own.warn(f"{exc.message}" + (f" ({exc.hint})" if exc.hint else ""))
+            code = 1
+        results[index] = code
+
+    try:
+        for index, (text, variant) in enumerate(zip(args.parallel, variants, strict=True), start=1):
+
+            def waiting(index: int = index) -> None:
+                rep.info(f"[{index}] waiting for a free GPU session (Kaggle allows 2 at once); asking every "
+                         f"{runs.GPU_SLOT_POLL_S:.0f} s")  # fmt: skip
+
+            record = runs.submit_when_free(kaggle, store, variant, settings, waiting)
+            records.append(record)
+            rep.info(f"[{index}] run {record.run_id}: version {record.version} queued (args: {text})")
+            if not args.detach:
+                thread = threading.Thread(target=follow, args=(index, record), daemon=True)
+                thread.start()
+                threads.append(thread)
+        if args.detach:
+            rep.result({f"run_{i}": r.run_id for i, r in enumerate(records, start=1)})
+            return 0
+        while any(t.is_alive() for t in threads):
+            for thread in threads:
+                thread.join(timeout=0.5)
+    except KeyboardInterrupt:
+        rep.close()
+        started = " ".join(r.run_id for r in records)
+        rep.info(f"detached. Started runs keep running on Kaggle: {started or 'none'}")
+        if len(records) < len(variants):
+            rep.info(f"{len(variants) - len(records)} run(s) were not started")
+        return EXIT_DETACHED
+    befores = [r.quota_before_s for r in records if r.quota_before_s is not None]
+    afters = [store.find(r.run_id).quota_after_s for r in records]
+    known = [a for a in afters if a is not None]
+    total = _fmt_hours(max(known) - min(befores)) if befores and known and len(known) == len(afters) else None
+    summary: dict[str, Any] = {}
+    for index, record in enumerate(records, start=1):
+        final = store.find(record.run_id)
+        summary[f"[{index}]"] = (
+            f"{final.run_id}  {final.state}  exit {final.exit_code}  args: {args.parallel[index - 1]}"
+        )
+    summary["parallel_gpu_quota_used"] = total
+    rep.result(summary)
+    return 0 if all(code == 0 for code in results.values()) and len(results) == len(variants) else 1
 
 
 def _follow_chain(
@@ -528,6 +612,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp.add_argument("--no-internet", action="store_true", help="run without internet access")
     _add_output_options(sp)
+    sp.add_argument(
+        "--parallel",
+        action="append",
+        metavar="ARGS",
+        help='run once per ARGS side by side, e.g. --parallel "--lr 1e-3" --parallel "--lr 3e-4" (each is added '
+        "after the script arguments; Kaggle runs 2 GPU sessions at once, more wait for a free one)",
+    )
     sp.add_argument(
         "--smoke",
         action="store_true",
