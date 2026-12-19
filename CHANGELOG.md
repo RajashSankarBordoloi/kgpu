@@ -6,6 +6,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 
 - Projects that list their dependencies in `pyproject.toml` (uv, Poetry 2, Hatch, PDM) work as they are: the job
@@ -77,6 +79,7 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/RajashSankarBordoloi/kgpu/releases/tag/v0.1.0
