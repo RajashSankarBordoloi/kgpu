@@ -7,6 +7,7 @@ Program output goes to stdout; kgpu's own messages go to stderr (clig.dev), so e
 from __future__ import annotations
 
 import json
+import math
 import sys
 import threading
 import time
@@ -192,7 +193,7 @@ class JsonReporter:
 
     def _emit(self, record: dict[str, Any]) -> None:
         with _print_lock:
-            print(redact(json.dumps({**record, **self.tags}, default=str)), file=self.out, flush=True)
+            print(redact(json.dumps(_json_safe({**record, **self.tags}), default=str)), file=self.out, flush=True)
 
     def info(self, message: str) -> None:
         self._emit({"kind": "info", "message": message})
@@ -217,6 +218,17 @@ class JsonReporter:
         pass
 
 
+def _json_safe(value: Any) -> Any:
+    """Non-finite floats as null: JSON (RFC 8259) has no Infinity or NaN, so strict parsers reject them."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
 # -- live view ----------------------------------------------------------------------------------------------------
 
 SPARK = "▁▂▃▄▅▆▇█"
@@ -225,12 +237,16 @@ SPARK_METRICS = 3  # metrics shown at once (the first ones the program logs)
 
 
 def sparkline(values: list[float]) -> str:
-    """Values scaled between their own min and max, one block character each."""
-    if not values:
-        return ""
-    low, high = min(values), max(values)
+    """Values scaled between their own min and max, one block character each. A non-finite value (fp16 training
+    logs grad_norm=inf while its loss scaler settles) leaves a gap."""
+    finite = [v for v in values if math.isfinite(v)]
+    if not finite:
+        return " " * len(values)
+    low, high = min(finite), max(finite)
     span = high - low
-    return "".join(SPARK[round((v - low) / span * (len(SPARK) - 1)) if span else 0] for v in values)
+    return "".join(
+        (SPARK[round((v - low) / span * (len(SPARK) - 1)) if span else 0] if math.isfinite(v) else " ") for v in values
+    )
 
 
 class RichReporter:
@@ -251,6 +267,8 @@ class RichReporter:
         self._started: float | None = None
         self._diagnoser = Diagnoser()
         self._diagnoses: list[Any] = []
+        self._render_error: str | None = None  # the first panel failure, reported once when the panel closes
+        self._render_error_reported = False
 
     # Reporter interface
     def info(self, message: str) -> None:
@@ -309,6 +327,9 @@ class RichReporter:
         if self._live is not None:
             self._live.stop()
             self._live = None
+        if self._render_error and not self._render_error_reported:
+            self._render_error_reported = True
+            self.warn(f"{self._render_error}; --plain shows the run without the live view")
 
     # internals
     def _print(self, markup: str, stderr: bool) -> None:
@@ -322,15 +343,39 @@ class RichReporter:
             self._live.start()
 
     def _render(self) -> Any:
+        """The panel, or if drawing it fails, a status line saying so: a display bug must not end `kgpu run`
+        (it would stop following the run and skip downloading its outputs)."""
         from rich.console import Group
-        from rich.table import Table
+        from rich.text import Text
+
+        try:
+            return self._panel()
+        except Exception as exc:
+            if self._render_error is None:
+                self._render_error = f"live view failed ({type(exc).__name__}: {exc}); the run continues"
+            return Group(self._header(), Text(self._render_error, style="yellow"), self._footer())
+
+    def _header(self) -> Any:
         from rich.text import Text
 
         elapsed = ""
         if self._started is not None:
             secs = int(time.monotonic() - self._started)
             elapsed = f"  {secs // 3600}:{secs // 60 % 60:02d}:{secs % 60:02d}"
-        parts: list[Any] = [Text.assemble(("● ", "green"), (self._status, "bold"), (elapsed, "dim"))]
+        return Text.assemble(("● ", "green"), (self._status, "bold"), (elapsed, "dim"))
+
+    @staticmethod
+    def _footer() -> Any:
+        from rich.text import Text
+
+        return Text("Ctrl-C detaches (the job keeps running)   kgpu stop cancels it", style="dim")
+
+    def _panel(self) -> Any:
+        from rich.console import Group
+        from rich.table import Table
+        from rich.text import Text
+
+        parts: list[Any] = [self._header()]
         gpus = self._sample.get("gpus") or []
         if gpus:
             table = Table(box=None, pad_edge=False, header_style="dim")
@@ -363,7 +408,7 @@ class RichReporter:
                 parts.append(Text(f"{key:<{width}}  {sparkline(list(values))}  {values[-1]:.4g}", style="cyan"))
         for found in self._diagnoses:
             parts.append(Text(found.message, style="yellow" if found.level == "warn" else "dim"))
-        parts.append(Text("Ctrl-C detaches (the job keeps running)   kgpu stop cancels it", style="dim"))
+        parts.append(self._footer())
         return Group(*parts)
 
 

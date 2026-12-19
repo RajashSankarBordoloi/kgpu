@@ -6,6 +6,14 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The live view no longer ends `kgpu run` when a metric is infinite or NaN. Mixed-precision training logs
+  `grad_norm=inf` while its loss scaler settles (the Hugging Face example does this at step 25); the metric's
+  chart now leaves a gap. If drawing the live view ever fails again, it falls back to a status line and the run
+  is still followed to the end and its outputs downloaded.
+- `--json` output is valid JSON for infinite and NaN metrics: they are written as `null`.
+
 ## [0.1.1] - 2026-12-19
 
 ### Fixed
