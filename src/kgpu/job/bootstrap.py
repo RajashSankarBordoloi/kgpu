@@ -30,13 +30,15 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import zipfile
 from typing import Any
 
 try:  # names from kgpu/protocol.py, which the client prepends to this script
-    EVENT_PREFIX, SCHEMA_VERSION, EventType, Env, JobPaths  # noqa: B018
+    EVENT_PREFIX, SCHEMA_VERSION, EventType, Env, JobPaths, KaggleJobApi  # noqa: B018
 except NameError:  # pragma: no cover - imported as a module (tests, type checking)
-    from kgpu.protocol import EVENT_PREFIX, SCHEMA_VERSION, Env, EventType, JobPaths
+    from kgpu.protocol import EVENT_PREFIX, SCHEMA_VERSION, Env, EventType, JobPaths, KaggleJobApi
 
 WORK_DIR = JobPaths.WORK_DIR
 INPUT_DIR = JobPaths.INPUT_DIR
@@ -254,12 +256,22 @@ def child_command(config: dict[str, Any]) -> list[str]:
     return [sys.executable, entry, *config["args"]]
 
 
+MAX_COOPERATIVE_LEAD_S = 60.0
+
+
+def program_deadline(deadline: float, warn_at: float) -> float:
+    """The "stop by" time given to the program (KGPU_DEADLINE): a little before the fallback SIGTERM at warn_at, so a
+    program that watches it (kgpu.Checkpointer does) has saved and exited before any signal arrives. Without the
+    lead the two coincide, and a SIGTERM landing while Python shuts down kills it (exit -15; seen on Kaggle)."""
+    return warn_at - min(MAX_COOPERATIVE_LEAD_S, (deadline - warn_at) / 3)
+
+
 def run_child(config: dict[str, Any], deadline: float, warn_at: float) -> tuple[int, bool]:
     """Run the user's command; SIGTERM its processes at warn_at, SIGKILL the group at deadline. -> (exit, warned)."""
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONPATH"] = os.pathsep.join(p for p in (RUNTIME_DIR, WORK_DIR, env.get("PYTHONPATH", "")) if p)
-    env[Env.DEADLINE] = str(int(warn_at))
+    env[Env.DEADLINE] = str(int(program_deadline(deadline, warn_at)))
     env[Env.RUN_ID] = config["run_id"]
     env[Env.OUTPUT_DIR] = WORK_DIR
     for key, value in config.get("env", {}).items():
@@ -326,6 +338,78 @@ def _kill_group(proc: subprocess.Popen[bytes]) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
 
 
+# -- chained runs ---------------------------------------------------------------------------------------------------
+
+
+_PREVIOUS_ZIP = "/tmp/kgpu_previous_outputs.zip"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None  # handled by hand: the Kaggle token must not travel to the storage host
+
+
+def _download(url: str, dest: str, token: str | None, body: bytes | None, attempts: int = 5) -> None:
+    opener = urllib.request.build_opener(_NoRedirect)
+    for attempt in range(attempts):
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST" if body is not None else "GET")
+        try:
+            with opener.open(req, timeout=120) as resp, open(dest, "wb") as fh:
+                while chunk := resp.read(1 << 20):
+                    fh.write(chunk)
+            return
+        except urllib.error.HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308) and exc.headers.get("Location"):
+                url, token, body = exc.headers["Location"], None, None  # signed storage URL: plain GET
+                continue
+            if exc.code < 500 and exc.code != 429:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            pass
+        time.sleep(min(30, 2**attempt))
+    raise RuntimeError(f"could not download {url.split('?')[0]} after {attempts} attempts")
+
+
+def job_token() -> str | None:
+    """The session's own Kaggle token: KAGGLE_API_V1_TOKEN names a file that holds it. Never printed."""
+    path = os.environ.get(KaggleJobApi.TOKEN_ENV)
+    if not path or not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        return fh.read().strip() or None
+
+
+def fetch_resume(resume: dict[str, Any]) -> list[str]:
+    """Fetch the previous chained run's outputs with the job's own Kaggle token, keep only the checkpoint files
+    the client listed, and verify each SHA-256 against what the client downloaded. Mismatch -> stop the run."""
+    token = job_token()
+    if not token:
+        raise RuntimeError(f"no Kaggle token in this session ({KaggleJobApi.TOKEN_ENV}); cannot fetch the checkpoint")
+    zpath = _PREVIOUS_ZIP
+    body = json.dumps({"kernelSessionId": int(resume["session_id"])}).encode()
+    _download(f"{KaggleJobApi.BASE_URL}/{KaggleJobApi.OUTPUT_ZIP}", zpath, token, body)
+    wanted: dict[str, str] = resume["files"]
+    fetched = []
+    with zipfile.ZipFile(zpath) as zf:
+        names = set(zf.namelist())
+        for rel, sha in wanted.items():
+            if rel not in names:
+                raise RuntimeError(f"previous run's outputs lack {rel}")
+            data = zf.read(rel)
+            if hashlib.sha256(data).hexdigest() != sha:
+                raise RuntimeError(f"{rel} differs from the copy the client verified (SHA-256 mismatch)")
+            target = posixpath.join(JobPaths.RESUME_DIR, rel)
+            os.makedirs(posixpath.dirname(target), exist_ok=True)
+            with open(target, "wb") as fh:
+                fh.write(data)
+            fetched.append(rel)
+    os.unlink(zpath)
+    return fetched
+
+
 # -- main ---------------------------------------------------------------------------------------------------------
 
 
@@ -341,7 +425,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str]) ->
         env=identity_env(),
     )
     exit_code = 1
-    warned = False
+    warned = reached = False
     sampler = Sampler(config.get("sample_s", 2.0), has_gpu=bool(static))
     files: list[str] = []
     try:
@@ -351,6 +435,10 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str]) ->
         if mounts:
             config.setdefault("env", {})[Env.DATA] = next(iter(mounts.values()))
         emit(EventType.UNPACKED, files=len(files), mounts=mounts)
+        if config.get("resume"):
+            fetched = fetch_resume(config["resume"])
+            config.setdefault("env", {})[Env.RESUME_DIR] = JobPaths.RESUME_DIR
+            emit(EventType.RESUMED, from_session=config["resume"]["session_id"], files=fetched)
         sampler.start()
         if config.get("requirements") and os.path.isfile(posixpath.join(WORK_DIR, "requirements.txt")):
             t = time.time()
@@ -365,6 +453,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str]) ->
         warn_at = deadline - float(config["warn_margin_s"])
         emit(EventType.PHASE, name="run", deadline=round(deadline), warn_at=round(warn_at))
         exit_code, warned = run_child(config, deadline, warn_at)
+        reached = warned or time.time() >= program_deadline(deadline, warn_at)  # stopped for the time limit
     except Exception as exc:  # report bootstrap failures as an event, then fail the session
         emit(EventType.ERROR, message=f"{type(exc).__name__}: {exc}")
         exit_code = 1
@@ -388,10 +477,18 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str]) ->
             "ended": time.time(),
             "exit_code": exit_code,
             "deadline_signal_sent": warned,
+            "time_limit_reached": reached,
+            "resumed_from": (config.get("resume") or {}).get("session_id"),
         }
         with open(posixpath.join(WORK_DIR, JobPaths.MANIFEST), "w", encoding="utf-8") as fh:
             json.dump(manifest, fh, indent=1)
-        emit(EventType.DONE, exit=exit_code, deadline_signal_sent=warned, seconds=round(time.time() - started, 1))
+        emit(
+            EventType.DONE,
+            exit=exit_code,
+            deadline_signal_sent=warned,
+            time_limit_reached=reached,
+            seconds=round(time.time() - started, 1),
+        )
     return exit_code
 
 

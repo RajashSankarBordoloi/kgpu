@@ -50,3 +50,8 @@ def test_child_pids_parses_proc_stat(tmp_path: Path) -> None:
 
 def test_warn_targets_plain_python_is_only_the_script() -> None:
     assert bootstrap.warn_targets(4242, "python") == [4242]
+
+
+def test_program_deadline_comes_before_the_fallback_signal() -> None:
+    assert bootstrap.program_deadline(deadline=1000.0, warn_at=970.0) == 960.0  # short run: a third of the margin
+    assert bootstrap.program_deadline(deadline=10_000.0, warn_at=9_400.0) == 9_340.0  # long run: at most 60 s

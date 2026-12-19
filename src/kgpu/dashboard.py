@@ -34,6 +34,14 @@ THROTTLE_REASONS = {
 PLAIN_SAMPLE_EVERY_S = 30.0  # plain mode prints one GPU summary line this often (live view shows every sample)
 
 
+def _exit_words(code: Any) -> str:
+    """Exit codes as words; negative codes mean the process was ended by a signal (Python's subprocess)."""
+    if isinstance(code, int) and code < 0:
+        names = {9: "SIGKILL", 15: "SIGTERM"}
+        return f"was ended by {names.get(-code, f'signal {-code}')}"
+    return f"exited with code {code}"
+
+
 def throttle_words(mask: str | int | None) -> str:
     try:
         value = int(mask, 16) if isinstance(mask, str) else int(mask or 0)
@@ -101,7 +109,7 @@ class PlainReporter:
         elif event.type == EventType.ERROR:
             self.warn(f"job setup failed: {d.get('message')}")
         elif event.type == EventType.DONE:
-            self.info(f"program exited with code {d.get('exit')} after {d.get('seconds')} s")
+            self.info(f"program {_exit_words(d.get('exit'))} after {d.get('seconds')} s")
 
     def result(self, data: dict[str, Any]) -> None:
         for key, value in data.items():
@@ -200,9 +208,9 @@ class RichReporter:
         elif event.type == EventType.ERROR:
             self.warn(f"job setup failed: {d.get('message')}")
         elif event.type == EventType.DONE:
-            self._status = f"program exited with code {d.get('exit')}; collecting outputs"
+            self._status = f"program {_exit_words(d.get('exit'))}; collecting outputs"
             self.close()
-            self.info(f"program exited with code {d.get('exit')} after {d.get('seconds')} s")
+            self.info(f"program {_exit_words(d.get('exit'))} after {d.get('seconds')} s")
 
     def result(self, data: dict[str, Any]) -> None:
         self.close()

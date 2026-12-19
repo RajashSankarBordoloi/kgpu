@@ -49,6 +49,11 @@ dev = [
     "ruff>=0.17",
     "mypy>=2.5",
 ]
+# Tests of kgpu.Checkpointer need PyTorch (CPU build is enough); they are skipped without it.
+torch = [
+    "torch>=2.4",
+    "numpy>=1.26",
+]
 
 [tool.hatch.version]
 path = "src/kgpu/__init__.py"

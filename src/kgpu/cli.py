@@ -120,7 +120,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
-def _follow_to_end(kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings) -> int:
+def _follow_to_end(
+    kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings
+) -> tuple[int, Path | None]:
+    """Stream until the run ends, then fetch its outputs. -> (exit code for kgpu, local outputs folder or None)."""
     from kgpu import runs
 
     try:
@@ -128,7 +131,7 @@ def _follow_to_end(kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root:
     except KeyboardInterrupt:
         rep.close()
         _detach_message(rep, record.run_id)
-        return EXIT_DETACHED
+        return EXIT_DETACHED, None
     finally:
         rep.close()
     runs.wait_terminal(kaggle, store, record)
@@ -152,9 +155,10 @@ def _follow_to_end(kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root:
             "outputs": outputs,
         }
     )
+    dest = pulled[0] if pulled else None
     if record.state == "COMPLETE" and record.exit_code in (0, None):
-        return 0
-    return 1
+        return 0, dest
+    return 1, dest
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -176,16 +180,35 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"project {root.name}: {len(prepared.bundle.files)} files, {prepared.bundle.raw_bytes / 1024:.0f} KB zipped"
     )
     rep.info(f"launch: {prepared.plan.reason}")
+    if args.chain < 1:
+        raise UsageError("--chain must be at least 1.")
+    if args.chain > 1 and args.detach:
+        raise UsageError(
+            "--chain needs kgpu to stay attached to start each next run.",
+            "Leave out --detach (Ctrl-C still detaches; `kgpu attach` resumes watching, not chaining).",
+        )
     store = runs.RunStore(root, settings)
-    rep.info(f"pushing to {prepared.ref.url}")
-    record = runs.submit(kaggle, store, prepared, settings)
-    for warning in prepared.warnings:
-        rep.warn(warning)
-    rep.info(f"run {record.run_id}: version {record.version} queued")
-    if args.detach:
-        rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
-        return 0
-    return _follow_to_end(kaggle, store, record, rep, root, settings)
+    parent = None
+    for link in range(1, args.chain + 1):
+        rep.info(f"pushing to {prepared.ref.url}" + (f" (chain run {link}/{args.chain})" if args.chain > 1 else ""))
+        record = runs.submit(kaggle, store, prepared, settings, parent)
+        for warning in prepared.warnings:
+            rep.warn(warning)
+        rep.info(f"run {record.run_id}: version {record.version} queued")
+        if args.detach:
+            rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
+            return 0
+        code, dest = _follow_to_end(kaggle, store, record, rep, root, settings)
+        if code != 0 or link == args.chain or not record.time_limit_reached:
+            return code  # failed, detached, finished on its own, or the chain is used up
+        checkpoints = runs.checkpoint_files(dest) if dest else {}
+        if not checkpoints:
+            rep.warn("the run stopped at its time limit without a checkpoint in checkpoints/; ending the chain")
+            rep.info("Save one with kgpu.Checkpointer (see `kgpu run --help`) so the next run can resume.")
+            return 1
+        rep.info(f"time limit reached; next run resumes from {next(iter(checkpoints))} (SHA-256 checked in the job)")
+        prepared, parent = runs.next_link(prepared, record, checkpoints), record
+    return 0
 
 
 def cmd_attach(args: argparse.Namespace) -> int:
@@ -197,7 +220,7 @@ def cmd_attach(args: argparse.Namespace) -> int:
     record = store.find(args.run)
     kaggle = _connect(rep)
     rep.info(f"attaching to run {record.run_id} ({record.notebook} v{record.version})")
-    return _follow_to_end(kaggle, store, record, rep, root, settings)
+    return _follow_to_end(kaggle, store, record, rep, root, settings)[0]
 
 
 def cmd_runs(args: argparse.Namespace) -> int:
@@ -388,6 +411,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--gpus", type=int, choices=(0, 1, 2), help="0 = CPU session, 1 or 2 (default: automatic)")
     sp.add_argument("--time", help="Kaggle-side time limit, e.g. 2h or 45m (default 12h, Kaggle's maximum)")
     sp.add_argument("--detach", action="store_true", help="start the run and return immediately")
+    sp.add_argument(
+        "--chain",
+        type=int,
+        default=1,
+        metavar="N",
+        help="up to N runs in a row: when a run stops at its time limit, the next resumes from its checkpoint",
+    )
     sp.add_argument("--no-internet", action="store_true", help="run without internet access")
 
     for name, func, text in (

@@ -16,7 +16,7 @@ import tempfile
 import time
 import zipfile
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -79,9 +79,12 @@ class RunRecord:
     session_id: int | None = None
     exit_code: int | None = None
     deadline_signal_sent: bool = False
+    time_limit_reached: bool = False  # the program ran until its time limit (a chain continues only then)
     quota_before_s: float | None = None
     quota_after_s: float | None = None
     outputs_dir: str | None = None
+    chain_parent: str | None = None  # run id this run resumed from
+    chain_index: int = 1  # position in its chain (1 = first)
     history: list[dict[str, Any]] = field(default_factory=list)
 
     @property
@@ -148,6 +151,7 @@ class Prepared:
     ref: KernelRef
     run_id: str
     warnings: list[str]
+    config: dict[str, Any]  # what the job receives (also the basis for the next run of a chain)
 
 
 def prepare(kaggle: Kaggle, root: Path, entry: Path, args: list[str], gpus: int | None, settings: Settings) -> Prepared:
@@ -176,6 +180,12 @@ def prepare(kaggle: Kaggle, root: Path, entry: Path, args: list[str], gpus: int 
         "code": {"kind": "inline", "sha256": bundle.sha256},
         "mounts": [],
     }
+    script = _script(config, bundle)
+    slug = settings.notebook or notebook_slug(root.name)
+    return Prepared(root, bundle, plan, rel, args, script, KernelRef(kaggle.username, slug), run_id, [], config)
+
+
+def _script(config: dict[str, Any], bundle: Bundle) -> str:
     script = inline_script(config, bundle)
     if script is None:
         raise UsageError(
@@ -183,8 +193,25 @@ def prepare(kaggle: Kaggle, root: Path, entry: Path, args: list[str], gpus: int 
             "Move data and model files out of the project folder (or git-ignore them). Larger code bundles are "
             "planned to be uploaded as a dataset automatically.",
         )
-    slug = settings.notebook or notebook_slug(root.name)
-    return Prepared(root, bundle, plan, rel, args, script, KernelRef(kaggle.username, slug), run_id, [])
+    return script
+
+
+def checkpoint_files(outputs: Path) -> dict[str, str]:
+    """The newest checkpoint a run saved (kgpu.Checkpointer layout), as {path in outputs: sha256}."""
+    from kgpu.ckpt import CHECKPOINT_DIRNAME, Checkpointer
+
+    newest = Checkpointer._list(outputs / CHECKPOINT_DIRNAME)[-1:]
+    return {f"{CHECKPOINT_DIRNAME}/{p.name}": hashlib.sha256(p.read_bytes()).hexdigest() for p in newest}
+
+
+def next_link(prepared: Prepared, previous: RunRecord, checkpoints: dict[str, str]) -> Prepared:
+    """The next run of a chain: the same code bundle and settings, resuming from the previous run's checkpoint."""
+    if previous.session_id is None:
+        raise UsageError("The previous run has no session id, so its checkpoint cannot be fetched.")
+    run_id = new_run_id()
+    config = {**prepared.config, "run_id": run_id, "resume": {"session_id": previous.session_id, "files": checkpoints}}
+    script = _script(config, prepared.bundle)
+    return replace(prepared, script=script, run_id=run_id, warnings=[], config=config)
 
 
 def check_quota(kaggle: Kaggle, prepared: Prepared, settings: Settings) -> float | None:
@@ -205,7 +232,9 @@ def check_quota(kaggle: Kaggle, prepared: Prepared, settings: Settings) -> float
     return quota.used.total_seconds()
 
 
-def submit(kaggle: Kaggle, store: RunStore, prepared: Prepared, settings: Settings) -> RunRecord:
+def submit(
+    kaggle: Kaggle, store: RunStore, prepared: Prepared, settings: Settings, parent: RunRecord | None = None
+) -> RunRecord:
     quota_used = check_quota(kaggle, prepared, settings)
     version = kaggle.push(
         PushSpec(
@@ -230,6 +259,8 @@ def submit(kaggle: Kaggle, store: RunStore, prepared: Prepared, settings: Settin
         bundle_sha256=prepared.bundle.sha256,
         bundle_files=prepared.bundle.file_hashes,
         quota_before_s=quota_used,
+        chain_parent=parent.run_id if parent else None,
+        chain_index=parent.chain_index + 1 if parent else 1,
     )
     record.note("pushed", version=version)
     store.save(record)
@@ -249,7 +280,12 @@ def _apply_event(record: RunRecord, event: Event) -> bool:
         return True
     if event.type == EventType.DONE:
         record.exit_code = int(event.data.get("exit", 1))
+        record.deadline_signal_sent = record.deadline_signal_sent or bool(event.data.get("deadline_signal_sent"))
+        record.time_limit_reached = bool(event.data.get("time_limit_reached", record.deadline_signal_sent))
         record.note("done", exit=record.exit_code, seconds=event.data.get("seconds"))
+        return True
+    if event.type == EventType.RESUMED:
+        record.note("resumed", from_session=event.data.get("from_session"), files=event.data.get("files"))
         return True
     if event.type == EventType.ERROR:
         record.note("bootstrap_error", message=event.data.get("message"))

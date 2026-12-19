@@ -40,7 +40,7 @@ EXCLUDED_DIRS = frozenset(
 SECRET_PATTERNS = ("kaggle.json", "access_token", "access_token.txt", ".env", ".env.*", "*.pem", "*.key", "id_rsa*")
 EXCLUDED_FILE_PATTERNS = ("*.pyc", "*.pyo", ".DS_Store", "Thumbs.db", *SECRET_PATTERNS)
 
-RUNTIME_MODULES = ("protocol.py", "metrics.py")  # shipped verbatim so `import kgpu` works inside the job
+RUNTIME_MODULES = ("__init__.py", "protocol.py", "metrics.py", "ckpt.py")  # shipped verbatim: `import kgpu` in jobs
 
 
 @dataclass(frozen=True)
@@ -137,11 +137,7 @@ def utf16_units(text: str) -> int:
 
 def runtime_sources() -> dict[str, str]:
     pkg = resources.files("kgpu")
-    files = {name: (pkg / name).read_text(encoding="utf-8") for name in RUNTIME_MODULES}
-    files["__init__.py"] = (
-        '"""kgpu runtime helpers inside a Kaggle job."""\n\nfrom kgpu.metrics import log\n\n__all__ = ["log"]\n'
-    )
-    return files
+    return {name: (pkg / name).read_text(encoding="utf-8") for name in RUNTIME_MODULES}
 
 
 def render_job_script(config: dict[str, Any], payload_b64: str) -> str:
