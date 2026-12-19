@@ -6,6 +6,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-20
+
 ### Fixed
 
 - `kgpu stop` on a run still waiting in Kaggle's queue no longer fails with "Kaggle refused the request (HTTP 400)"
@@ -101,7 +103,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.1.1...v0.2.0
