@@ -33,6 +33,8 @@ class Settings:
     min_quota_s: int = 600  # refuse a GPU run when less than this remains (nothing useful fits)
     lint: bool = True  # warn before a GPU run about bf16, DataParallel and missing mixed precision (kgpu/lint.py)
     data: tuple[str, ...] = ()  # --data inputs: folders, owner/dataset, competition:<slug>, model:<...>
+    pull: tuple[str, ...] = ()  # output files to download (glob patterns); empty = all
+    exclude: tuple[str, ...] = ()  # output files not to download (glob patterns)
 
 
 _ENV_PREFIX = "KGPU_"

@@ -730,6 +730,8 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             "resumed_from": (config.get("resume") or {}).get("session_id"),
             "chain": {k: v for k, v in (config.get("chain") or {}).items() if k != "push"} or None,
         }
+        outputs = output_sizes()
+        manifest["outputs"] = outputs
         with open(posixpath.join(WORK_DIR, JobPaths.MANIFEST), "w", encoding="utf-8") as fh:
             json.dump(manifest, fh, indent=1)
         emit(
@@ -738,8 +740,22 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             deadline_signal_sent=warned,
             time_limit_reached=reached,
             seconds=round(time.time() - started, 1),
+            output_files=len(outputs) + 1,  # and the manifest itself
+            output_bytes=sum(outputs.values()),
         )
     return exit_code
+
+
+def output_sizes(root: str = WORK_DIR) -> dict[str, int]:
+    """Every file the session will save, relative path -> bytes. Kaggle's output listing has no sizes (and its
+    download URLs answer HEAD with 404), so this is how the client learns what a download will cost."""
+    sizes: dict[str, int] = {}
+    for folder, _dirs, names in os.walk(root):
+        for name in names:
+            path = os.path.join(folder, name)
+            with contextlib.suppress(OSError):
+                sizes[os.path.relpath(path, root).replace(os.sep, "/")] = os.path.getsize(path)
+    return sizes
 
 
 if __name__ == "__main__":

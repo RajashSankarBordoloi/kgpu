@@ -8,16 +8,19 @@ run can be traced and debugged afterwards, and re-attached after the client cras
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import time
 import zipfile
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from kgpu import __version__
@@ -93,7 +96,9 @@ class RunRecord:
     handoff: dict[str, Any] | None = None  # the job's `handoff` event: how it pushed the next run, or why not
     image: str | None = None  # Kaggle image digest the session ran on
     smoke: bool = False  # a --smoke check (free CPU, short time limit)
-    log_read: bool = False  # the whole log of the ended session has been read (no more events to come)
+    log_read: bool = False
+    output_files: int | None = None  # what the session saved, from its `done` event
+    output_bytes: int | None = None  # the whole log of the ended session has been read (no more events to come)
     history: list[dict[str, Any]] = field(default_factory=list)
 
     @property
@@ -151,6 +156,8 @@ class RunStore:
             handoff=None,
             image=None,
             log_read=False,
+            output_files=None,
+            output_bytes=None,
             history=[],
         )
         child.note("pushed", version=child.version, by_run=parent.run_id)
@@ -422,6 +429,8 @@ def _apply_event(record: RunRecord, event: Event) -> bool:
         record.exit_code = int(event.data.get("exit", 1))
         record.deadline_signal_sent = record.deadline_signal_sent or bool(event.data.get("deadline_signal_sent"))
         record.time_limit_reached = bool(event.data.get("time_limit_reached", record.deadline_signal_sent))
+        if isinstance(event.data.get("output_bytes"), int):
+            record.output_files, record.output_bytes = int(event.data["output_files"]), event.data["output_bytes"]
         record.note("done", exit=record.exit_code, seconds=event.data.get("seconds"))
         return True
     if event.type == EventType.RESUMED:
@@ -531,36 +540,88 @@ def _session_id_for_outputs(kaggle: Kaggle, record: RunRecord) -> int | None:
     return None
 
 
+PER_FILE_MAX = 100  # a --pull/--exclude selection up to this many files is fetched file by file (~0.7 s each,
+#                    8 at a time) instead of as the whole-output zip; above it the zip is faster
+DOWNLOAD_THREADS = 8
+
+
+def wanted(name: str, pull: tuple[str, ...], exclude: tuple[str, ...]) -> bool:
+    """Whether an output file passes --pull / --exclude. A pattern without "/" also matches the bare file name
+    anywhere ("*.pt"); one with "/" matches the whole path ("checkpoints/*"). kgpu's own files always pass."""
+
+    def hit(patterns: tuple[str, ...]) -> bool:
+        base = name.rsplit("/", 1)[-1]
+        return any(fnmatch.fnmatchcase(name if "/" in p else base, p) for p in patterns)
+
+    if name in JobPaths.KGPU_FILES:
+        return True
+    return (not pull or hit(pull)) and not hit(exclude)
+
+
+def _safe(name: str) -> bool:
+    path = PurePosixPath(name)
+    return bool(name) and not path.is_absolute() and ".." not in path.parts and "\\" not in name
+
+
+def _keep(record: RunRecord, dest: Path, name: str, data: bytes) -> bool | None:
+    """Write one output file. -> True written, False skipped (an unchanged project file), None unsafe name."""
+    target = (dest / name).resolve()
+    if dest.resolve() not in target.parents:
+        return None  # never write outside the destination
+    if record.bundle_files.get(name) == hashlib.sha256(data).hexdigest():
+        return False  # the job's copy of an unchanged project file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return True
+
+
 def pull(
-    kaggle: Kaggle, store: RunStore, record: RunRecord, root: Path, settings: Settings
+    kaggle: Kaggle,
+    store: RunStore,
+    record: RunRecord,
+    root: Path,
+    settings: Settings,
+    info: Callable[[str], None] | None = None,
 ) -> tuple[Path, int, int] | None:
-    """Download outputs into <outputs_dir>/<run id>/. -> (dir, files written, unchanged code skipped), or None
-    when the session saved nothing (e.g. it failed before writing anything)."""
+    """Download outputs (all, or those settings.pull / settings.exclude select) into <outputs_dir>/<run id>/.
+    -> (dir, files written, unchanged code skipped), or None when the session saved nothing."""
     session_id = _session_id_for_outputs(kaggle, record)
     if session_id is None:
         record.note("pulled", files=0, skipped_unchanged=0, reason="no saved outputs")
         store.save(record)
         return None
     dest = root / settings.outputs_dir / record.run_id
-    zpath = kaggle.download_outputs_zip(session_id, store.dir / f"{record.run_id}.zip")
+    say = info or (lambda _m: None)
+    if record.output_bytes is not None:
+        say(f"outputs: {record.output_files} files, {_megabytes(record.output_bytes)}")
     written = skipped = 0
-    try:
-        with zipfile.ZipFile(zpath) as zf:
-            for info in zf.infolist():
-                if info.is_dir():
-                    continue
-                target = (dest / info.filename).resolve()
-                if dest.resolve() not in target.parents:
-                    continue  # never write outside the destination
-                data = zf.read(info)
-                if record.bundle_files.get(info.filename) == hashlib.sha256(data).hexdigest():
-                    skipped += 1  # the job's copy of an unchanged project file
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
-                written += 1
-    finally:
-        zpath.unlink(missing_ok=True)
+    selected: list[tuple[str, str]] | None = None
+    if settings.pull or settings.exclude:
+        listed = kaggle.list_output_urls(record.ref, record.version)
+        selected = [(n, u) for n, u in listed if _safe(n) and wanted(n, settings.pull, settings.exclude)]
+        say(f"downloading {len(selected)} of {len(listed)} files (--pull / --exclude)")
+    if selected is not None and len(selected) <= PER_FILE_MAX:
+        staging = store.dir / f"{record.run_id}.files"
+        try:
+            with ThreadPoolExecutor(DOWNLOAD_THREADS) as pool:
+                list(pool.map(lambda item: kaggle.download_url(item[1], staging / item[0]), selected))
+            for name, _url in selected:
+                kept = _keep(record, dest, name, (staging / name).read_bytes())
+                written, skipped = written + (kept is True), skipped + (kept is False)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+    else:
+        names = None if selected is None else {n for n, _u in selected}
+        zpath = kaggle.download_outputs_zip(session_id, store.dir / f"{record.run_id}.zip")
+        try:
+            with zipfile.ZipFile(zpath) as zf:
+                for member in zf.infolist():
+                    if member.is_dir() or (names is not None and member.filename not in names):
+                        continue
+                    kept = _keep(record, dest, member.filename, zf.read(member))
+                    written, skipped = written + (kept is True), skipped + (kept is False)
+        finally:
+            zpath.unlink(missing_ok=True)
     log = store.log_path(record.run_id)
     if log.is_file():
         dest.mkdir(parents=True, exist_ok=True)
@@ -569,6 +630,10 @@ def pull(
     record.note("pulled", files=written, skipped_unchanged=skipped)
     store.save(record)
     return dest, written, skipped
+
+
+def _megabytes(n: int) -> str:
+    return f"{n / 1e9:.2f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB"
 
 
 def manifest_in(dest: Path) -> dict[str, Any] | None:

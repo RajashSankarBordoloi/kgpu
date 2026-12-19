@@ -59,6 +59,7 @@ class JobPaths:
     RUNTIME_DIR = "/tmp/kgpu_runtime"  # the shipped `kgpu` helpers; not saved
     MANIFEST = "kgpu_manifest.json"  # provenance record written at the end of every run
     METRICS = "metrics.jsonl"  # one JSON object per kgpu.log() call
+    KGPU_FILES = (MANIFEST, METRICS)  # always downloaded, whatever --pull / --exclude say
     RESUME_DIR = "/tmp/kgpu_resume"  # the previous chained run's checkpoints, fetched at start; not saved
 
 

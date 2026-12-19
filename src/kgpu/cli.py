@@ -32,6 +32,7 @@ EXAMPLES = """examples:
   kgpu run train.py --detach        start it and return; follow later with `kgpu attach`
   kgpu run train.py --chain 3       past 12 h: each run resumes from the last kgpu.Checkpointer checkpoint
   kgpu run train.py --data ./data   upload ./data once (private dataset); the job reads it at $KGPU_DATA
+  kgpu run train.py --pull "*.pt"   download only the .pt outputs (and kgpu's own small files)
   kgpu runs                         list this project's runs
   kgpu stop                         cancel the latest run
 """
@@ -56,7 +57,23 @@ def _connect(rep: Reporter) -> Kaggle:
 
 def _project(args: argparse.Namespace, overrides: dict[str, Any] | None = None) -> tuple[Path, Settings]:
     root = find_project_root(Path.cwd())
+    overrides = dict(overrides or {})
+    for key in ("pull", "exclude"):  # --pull / --exclude: comma-separated glob patterns, repeatable
+        given = getattr(args, key, None)
+        if given:
+            overrides[key] = [p.strip() for chunk in given for p in chunk.split(",") if p.strip()]
     return root, load_settings(root, overrides)
+
+
+def _add_output_options(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument(
+        "--pull",
+        action="append",
+        metavar="GLOBS",
+        help='download only these output files, e.g. "*.pt,metrics.csv" (comma-separated, repeatable; '
+        'a pattern without "/" matches the file name anywhere)',
+    )
+    sp.add_argument("--exclude", action="append", metavar="GLOBS", help="do not download these output files")
 
 
 def _fmt_hours(seconds: float) -> str:
@@ -142,7 +159,7 @@ def _follow_to_end(
         rep.close()
     runs.wait_terminal(kaggle, store, record)
     runs.record_quota_after(kaggle, store, record)
-    pulled = runs.pull(kaggle, store, record, root, settings)
+    pulled = runs.pull(kaggle, store, record, root, settings, rep.info)
     outputs = (
         f"{pulled[0]} ({pulled[1]} files; {pulled[2]} unchanged project files skipped)" if pulled else "none saved"
     )
@@ -374,7 +391,7 @@ def cmd_pull(args: argparse.Namespace) -> int:
     kaggle = _connect(rep)
     if args.run is None:
         record = runs.latest_link(kaggle, store, record)
-    pulled = runs.pull(kaggle, store, record, root, settings)
+    pulled = runs.pull(kaggle, store, record, root, settings, rep.info)
     if pulled is None:
         rep.info(f"run {record.run_id} saved no outputs")
         return 0
@@ -510,6 +527,7 @@ def build_parser() -> argparse.ArgumentParser:
         "from the checkpoint (works with --detach; needs internet in the job)",
     )
     sp.add_argument("--no-internet", action="store_true", help="run without internet access")
+    _add_output_options(sp)
     sp.add_argument(
         "--smoke",
         action="store_true",
@@ -533,6 +551,8 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         sp = add(name, func, text)
         sp.add_argument("run", nargs="?", help="run id or unique prefix (default: latest)")
+        if name in ("attach", "pull"):
+            _add_output_options(sp)
     sp = add("stop", cmd_stop, "cancel a run on Kaggle")
     sp.add_argument("run", nargs="?", help="run id or unique prefix (default: latest)")
     sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")

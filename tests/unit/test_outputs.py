@@ -1,0 +1,117 @@
+import hashlib
+import io
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from kgpu import runs
+from kgpu.config import Settings
+from kgpu.job import bootstrap
+from kgpu.kaggle_client import KernelRef
+
+FILES = {
+    "kgpu_manifest.json": b"{}",
+    "metrics.jsonl": b"",
+    "model.pt": b"weights",
+    "checkpoints/ckpt-000000010.pt": b"c10",
+    "samples/a.png": b"png",
+    "train.py": b"print(1)",  # the job's copy of the project file: skipped when unchanged
+}
+
+
+def test_wanted_patterns() -> None:
+    names = list(FILES)
+    keep = [n for n in names if runs.wanted(n, ("*.pt",), ())]
+    assert keep == ["kgpu_manifest.json", "metrics.jsonl", "model.pt", "checkpoints/ckpt-000000010.pt"]
+    keep = [n for n in names if runs.wanted(n, ("checkpoints/*",), ())]
+    assert keep == ["kgpu_manifest.json", "metrics.jsonl", "checkpoints/ckpt-000000010.pt"]
+    keep = [n for n in names if runs.wanted(n, (), ("*.png", "checkpoints/*", "*.jsonl"))]
+    assert keep == ["kgpu_manifest.json", "metrics.jsonl", "model.pt", "train.py"]  # kgpu's own files stay
+
+
+def test_unsafe_names_are_refused() -> None:
+    assert runs._safe("a/b.txt")
+    assert not any(runs._safe(n) for n in ("../x", "/etc/x", "a/../../x", "a\\..\\x", ""))
+
+
+class FakeKaggle:
+    def __init__(self) -> None:
+        self.fetched: list[str] = []
+        self.zips = 0
+
+    def list_output_urls(self, ref: KernelRef, version: int) -> list[tuple[str, str]]:
+        return [(name, f"https://x/kf/77/{name}") for name in FILES]
+
+    def download_url(self, url: str, dest: Path) -> None:
+        name = url.split("/kf/77/", 1)[1]
+        self.fetched.append(name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(FILES[name])
+
+    def download_outputs_zip(self, session_id: int, dest: Path) -> Path:
+        self.zips += 1
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for name, data in FILES.items():
+                zf.writestr(name, data)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(buf.getvalue())
+        return dest
+
+
+def _setup(tmp_path: Path, **settings: object) -> tuple[runs.RunStore, runs.RunRecord, Settings]:
+    s = Settings(**settings)  # type: ignore[arg-type]
+    store = runs.RunStore(tmp_path, s)
+    record = runs.RunRecord(
+        run_id="r1",
+        notebook="alice/nb",
+        version=1,
+        gpu=False,
+        entry="train.py",
+        args=[],
+        launch="python",
+        nproc=1,
+        launch_reason="",
+        time_limit_s=600,
+        bundle_sha256="",
+        session_id=77,
+        bundle_files={"train.py": hashlib.sha256(b"print(1)").hexdigest()},
+        output_files=6,
+        output_bytes=24,
+    )
+    return store, record, s
+
+
+def test_pull_selection_goes_file_by_file(tmp_path: Path) -> None:
+    store, record, settings = _setup(tmp_path, pull=("*.pt",), exclude=("checkpoints/*",))
+    kaggle, said = FakeKaggle(), []
+    dest, written, skipped = runs.pull(kaggle, store, record, tmp_path, settings, said.append)  # type: ignore[arg-type, misc]
+    assert kaggle.zips == 0 and sorted(kaggle.fetched) == ["kgpu_manifest.json", "metrics.jsonl", "model.pt"]
+    assert (dest / "model.pt").read_bytes() == b"weights" and written == 3 and skipped == 0
+    assert said[0] == "outputs: 6 files, 0.0 MB" and "3 of 6" in said[1]
+    assert not (store.dir / "r1.files").exists()  # staging cleaned up
+
+
+def test_pull_big_selection_uses_the_zip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runs, "PER_FILE_MAX", 2)
+    store, record, settings = _setup(tmp_path, exclude=("*.png",))
+    kaggle = FakeKaggle()
+    dest, written, skipped = runs.pull(kaggle, store, record, tmp_path, settings)  # type: ignore[arg-type, misc]
+    assert kaggle.zips == 1 and kaggle.fetched == []
+    assert not (dest / "samples").exists() and (dest / "checkpoints/ckpt-000000010.pt").is_file()
+    assert (written, skipped) == (4, 1)
+
+
+def test_pull_everything_is_one_zip(tmp_path: Path) -> None:
+    store, record, settings = _setup(tmp_path)
+    kaggle = FakeKaggle()
+    _dest, written, skipped = runs.pull(kaggle, store, record, tmp_path, settings)  # type: ignore[arg-type, misc]
+    assert kaggle.zips == 1 and (written, skipped) == (5, 1)
+
+
+def test_output_sizes(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "a.bin").write_bytes(b"12345")
+    (tmp_path / "sub" / "b.txt").write_bytes(b"xy")
+    assert bootstrap.output_sizes(str(tmp_path)) == {"a.bin": 5, "sub/b.txt": 2}

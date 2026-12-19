@@ -456,6 +456,30 @@ class Kaggle:
         partial.replace(dest)
         return dest
 
+    @staticmethod
+    def download_url(url: str, dest: Path) -> None:
+        """Download one output file from the URL Kaggle listed for it. The URL carries its own access, so no
+        Kaggle token is sent with it."""
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        partial = dest.with_name(dest.name + ".part")
+        for attempt in range(RETRY_ATTEMPTS):
+            try:
+                with requests.get(url, stream=True, timeout=(CONNECT_TIMEOUT_S, READ_TIMEOUT_S)) as resp:
+                    if resp.status_code == 200:
+                        with partial.open("wb") as fh:
+                            for chunk in resp.iter_content(chunk_size=1 << 20):
+                                fh.write(chunk)
+                        partial.replace(dest)
+                        return
+                    if resp.status_code < 500 and resp.status_code not in (408, 429):
+                        raise KaggleRefusedError(
+                            f"Kaggle refused the download of {dest.name} (HTTP {resp.status_code})."
+                        )
+            except (requests.ConnectionError, requests.Timeout):
+                pass
+            time.sleep(backoff_delay(attempt))
+        raise NetworkError(f"Could not download {dest.name}.", "Check your internet connection, then run it again.")
+
     # -- datasets ---------------------------------------------------------------------------------------------
 
     @property
