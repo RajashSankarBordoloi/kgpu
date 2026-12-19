@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -83,3 +84,30 @@ def test_notebook_script_keeps_code_cells_in_order() -> None:
     assert script == "# --- cell 2 ---\n!pip --version\nx = 1\n\n# --- cell 4 ---\n%time print(x)\n"
     command = bootstrap.child_command({"entry": "nb.ipynb", "args": ["--a"], "launch": "ipython", "nproc": 1})
     assert command[1:3] == ["-m", "IPython"] and command[-3:] == [bootstrap.NOTEBOOK_SCRIPT, "--", "--a"]
+
+
+def test_secrets_reach_only_the_environment(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import types
+
+    class Client:
+        def get_secret(self, name: str) -> str:
+            if name == "HF_TOKEN":
+                return "hf_secretvalue123"
+            raise KeyError(name)
+
+    monkeypatch.setitem(sys.modules, "kaggle_secrets", types.SimpleNamespace(UserSecretsClient=Client))
+    found = bootstrap.load_secrets(["HF_TOKEN", "WANDB_API_KEY"])
+    assert found == {"HF_TOKEN": "hf_secretvalue123"}
+    out = capsys.readouterr().out
+    assert '"loaded":["HF_TOKEN"]' in out and '"missing":["WANDB_API_KEY"]' in out
+    assert "hf_secretvalue123" not in out  # names only in the log
+    assert bootstrap.load_secrets([]) == {}
+
+
+def test_secrets_missing_outside_kaggle(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setitem(sys.modules, "kaggle_secrets", None)  # import fails, as outside Kaggle's image
+    assert bootstrap.load_secrets(["HF_TOKEN"]) == {}
+    out = capsys.readouterr().out
+    assert '"missing":["HF_TOKEN"]' in out and '"client_error":' in out

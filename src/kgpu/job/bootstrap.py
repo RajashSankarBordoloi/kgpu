@@ -330,7 +330,32 @@ def program_deadline(deadline: float, warn_at: float) -> float:
     return warn_at - min(MAX_COOPERATIVE_LEAD_S, (deadline - warn_at) / 3)
 
 
-def run_child(config: dict[str, Any], deadline: float, warn_at: float) -> tuple[int, bool]:
+def load_secrets(names: list[str]) -> dict[str, str]:
+    """Read Kaggle Secrets attached to this notebook (Add-ons > Secrets in its editor), through Kaggle's own client.
+    Only names are reported; the values go to the program's environment and nowhere else."""
+    if not names:
+        return {}
+    found: dict[str, str] = {}
+    missing: list[str] = []
+    try:
+        from kaggle_secrets import UserSecretsClient  # type: ignore[import-not-found]  # Kaggle's image only
+
+        client = UserSecretsClient()
+    except Exception as exc:
+        emit(EventType.SECRETS, loaded=[], missing=list(names), client_error=f"{type(exc).__name__}: {exc}"[:200])
+        return {}
+    for name in names:
+        try:
+            found[name] = client.get_secret(name)
+        except Exception:
+            missing.append(name)
+    emit(EventType.SECRETS, loaded=sorted(found), missing=missing)
+    return found
+
+
+def run_child(
+    config: dict[str, Any], deadline: float, warn_at: float, secrets: dict[str, str] | None = None
+) -> tuple[int, bool]:
     """Run the user's command; SIGTERM its processes at warn_at, SIGKILL the group at deadline. -> (exit, warned)."""
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
@@ -340,6 +365,7 @@ def run_child(config: dict[str, Any], deadline: float, warn_at: float) -> tuple[
     env[Env.OUTPUT_DIR] = WORK_DIR
     for key, value in config.get("env", {}).items():
         env[key] = value
+    env.update(secrets or {})  # kept out of config: config is written into the script and the next chained run
     cmd = child_command(config)
     emit(EventType.START, cmd=cmd, cwd=WORK_DIR)
     proc = subprocess.Popen(cmd, cwd=WORK_DIR, env=env, start_new_session=True)
@@ -697,7 +723,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
         deadline = started + limit - 30  # Kaggle's clock started a little before this script did
         warn_at = deadline - float(config["warn_margin_s"])
         emit(EventType.PHASE, name="run", deadline=round(deadline), warn_at=round(warn_at))
-        exit_code, warned = run_child(config, deadline, warn_at)
+        exit_code, warned = run_child(config, deadline, warn_at, load_secrets(config.get("secrets", [])))
         reached = warned or time.time() >= program_deadline(deadline, warn_at)  # stopped for the time limit
         handed = handoff(original, exit_code, reached, script_path)
         if handed is not None:

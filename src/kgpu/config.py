@@ -47,6 +47,8 @@ class Settings:
     pull: tuple[str, ...] = _setting((), 'output files to download, like --pull (glob patterns, e.g. "*.pt"); '
                                      "empty: all")  # fmt: skip
     exclude: tuple[str, ...] = _setting((), "output files not to download, like --exclude (glob patterns)")
+    secrets: tuple[str, ...] = _setting((), "names of Kaggle Secrets (e.g. HF_TOKEN) to pass to the program as "
+                                        "environment variables; attach each to the notebook on kaggle.com")  # fmt: skip
     shell_idle_s: int = _setting(1200, "kgpu shell stops its session after this many seconds without input (an "
                                  "open session uses quota)")  # fmt: skip
 

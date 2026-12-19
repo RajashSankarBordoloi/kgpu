@@ -213,6 +213,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         overrides["internet"] = False
     if args.data:
         overrides["data"] = list(args.data)
+    if args.secret:
+        overrides["secrets"] = list(args.secret)
     root, settings = _project(args, overrides)
     entry = Path(args.path)
     if not entry.is_file():
@@ -739,6 +741,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp.add_argument("--no-internet", action="store_true", help="run without internet access")
     _add_output_options(sp)
+    sp.add_argument(
+        "--secret",
+        action="append",
+        metavar="NAME",
+        help="a Kaggle Secret to pass to the program as an environment variable (repeatable; attach it to the "
+        "notebook once on kaggle.com: Edit, Add-ons > Secrets)",
+    )
     sp.add_argument(
         "--parallel",
         action="append",

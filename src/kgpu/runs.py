@@ -263,6 +263,8 @@ def prepare(
     }
     if smoke:
         config["env"] = {Env.SMOKE: "1"}
+    if settings.secrets:
+        config["secrets"] = list(settings.secrets)  # names only: the job reads the values from Kaggle itself
     ref = KernelRef(kaggle.username, settings.notebook or notebook_slug(root.name))
     if chain > 1:
         if not settings.internet:

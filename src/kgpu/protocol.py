@@ -38,6 +38,8 @@ class EventType:
     # The job pushed the next run of its chain itself. ok, index, total; when ok: run_id, version, files;
     # otherwise reason (the chain stops here unless the attached client starts the next run instead)
     HANDOFF = "handoff"
+    # loaded, missing: names only (values never leave the job's memory); client_error if Kaggle's client failed
+    SECRETS = "secrets"
     DONE = "done"  # exit, deadline_signal_sent, time_limit_reached (ran into KGPU_DEADLINE), seconds
 
 

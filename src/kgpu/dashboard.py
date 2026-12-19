@@ -76,7 +76,7 @@ def _gpu_summary(gpus: list[dict[str, Any]]) -> str:
 
 
 def chain_notices(event: Event) -> list[tuple[str, str]]:
-    """What a chained run's events mean for the user, as (level "info" | "warn", message); shared by reporters."""
+    """What chain and secrets events mean for the user, as (level "info" | "warn", message); shared by reporters."""
     d = event.data
     if event.type == EventType.PHASE and d.get("name") == "wait_previous":
         return [("info", f"waiting for the previous run (version {d.get('version')}) to end before resuming")]
@@ -91,6 +91,14 @@ def chain_notices(event: Event) -> list[tuple[str, str]]:
                     "if resuming misbehaves, compare `packages` in the two runs' kgpu_manifest.json",
                 )
             )
+        return notes
+    if event.type == EventType.SECRETS:
+        notes = [("info", f"secrets: {', '.join(d['loaded'])}")] if d.get("loaded") else []
+        if d.get("client_error"):
+            notes.append(("warn", f"Kaggle's secrets client did not load ({d['client_error']}); secrets not set"))
+        elif d.get("missing"):
+            notes.append(("warn", f"secrets not found: {', '.join(d['missing'])}. Attach them once to this notebook "
+                                  "on kaggle.com: open the notebook, Edit, Add-ons > Secrets"))  # fmt: skip
         return notes
     if event.type == EventType.HANDOFF:
         where = f"chain run {d.get('index')}/{d.get('total')}"
