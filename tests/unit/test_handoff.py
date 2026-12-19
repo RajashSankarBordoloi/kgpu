@@ -304,11 +304,14 @@ class _Login:
 def test_prepare_and_client_side_next_link(tmp_path: Path) -> None:
     from kgpu.config import Settings
     from kgpu.errors import UsageError
-    from kgpu.runs import next_link, prepare
+    from kgpu.runs import next_link, prepare, stage
 
     (tmp_path / "train.py").write_text("print('hi')\n")
     settings = Settings(time_limit_s=3600, notebook="kgpu-demo")
     prepared = prepare(_Login(), tmp_path, tmp_path / "train.py", [], 0, settings, chain=3)  # type: ignore[arg-type]
+    assert prepared.script == "" and "push" not in prepared.config["chain"]  # offline until staged
+    prepared = stage(_Login(), prepared, settings, lambda _m: None)  # type: ignore[arg-type]
+    assert not (tmp_path / ".kgpu").exists()  # nothing to upload, nothing cached
     chain = prepared.config["chain"]
     assert chain["index"] == 1 and chain["total"] == 3 and chain["min_quota_s"] == settings.min_quota_s
     assert chain["push"]["slug"] == NOTEBOOK and chain["push"]["sessionTimeoutSeconds"] == 3600

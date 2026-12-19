@@ -455,3 +455,131 @@ class Kaggle:
                 fh.write(chunk)
         partial.replace(dest)
         return dest
+
+    # -- datasets ---------------------------------------------------------------------------------------------
+
+    @property
+    def _datasets(self) -> Any:
+        return self._sdk.datasets.dataset_api_client
+
+    def dataset_status(self, ref: str) -> str | None:
+        """Processing state of a dataset's newest version (READY, ...), or None if there is no such dataset."""
+        from kagglesdk.datasets.types.dataset_api_service import ApiGetDatasetStatusRequest
+
+        req = ApiGetDatasetStatusRequest()
+        req.owner_slug, req.dataset_slug = ref.split("/", 1)
+        try:
+            r = self._call(lambda: self._datasets.get_dataset_status(req), retry=True)
+        except KaggleRefusedError as exc:
+            if exc.status in (403, 404):
+                return None  # a private dataset that does not exist answers 403 or 404
+            raise
+        return str(getattr(r.status, "name", r.status))
+
+    def dataset_version(self, ref: str) -> int | None:
+        from kagglesdk.datasets.types.dataset_api_service import ApiGetDatasetRequest
+
+        req = ApiGetDatasetRequest()
+        req.owner_slug, req.dataset_slug = ref.split("/", 1)
+        r = self._call(lambda: self._datasets.get_dataset(req), retry=True)
+        return int(r.current_version_number) if r.current_version_number else None
+
+    def upload_blob(self, path: Path, on_bytes: Callable[[int], None] | None = None) -> str:
+        """Upload one file for a dataset; returns the token that names it in a create request.
+
+        Kaggle hands out a Google Cloud Storage resumable-upload URL (StartBlobUpload). The file goes there with a
+        plain PUT and timeouts (the official uploader has none). After a failure the URL is asked how much arrived
+        (PUT with `Content-Range: bytes */<size>`: 308 + Range header) and the upload resumes from there; a URL
+        that expired (404) is replaced by a fresh one.
+        """
+        from kagglesdk.blobs.types.blob_api_service import ApiBlobType, ApiStartBlobUploadRequest
+
+        size = path.stat().st_size
+        req = ApiStartBlobUploadRequest()
+        req.type = ApiBlobType.DATASET
+        req.name = path.name
+        req.content_length = size
+        req.last_modified_epoch_seconds = int(path.stat().st_mtime)
+        start = self._call(lambda: self._sdk.blobs.blob_api_client.start_blob_upload(req), retry=True)
+        url, token = str(start.create_url), str(start.token)
+        sent = 0
+        for attempt in range(RETRY_ATTEMPTS):
+            try:
+                if attempt:
+                    received = _bytes_received(url, size)
+                    if received is None:  # the upload URL expired: start over with a new one
+                        start = self._call(lambda: self._sdk.blobs.blob_api_client.start_blob_upload(req), retry=True)
+                        url, token, received = str(start.create_url), str(start.token), 0
+                    sent = received
+                if sent >= size and attempt:
+                    return token
+                headers = {"Content-Range": f"bytes {sent}-{size - 1}/{size}"} if sent else {}
+                with path.open("rb") as fh:
+                    fh.seek(sent)
+                    # requests treats a zero length as unknown and would switch to chunked encoding: send b""
+                    body: Any = _ProgressReader(fh, size - sent, on_bytes) if size > sent else b""
+                    resp = requests.put(url, data=body, headers=headers, timeout=(CONNECT_TIMEOUT_S, 300))
+                if resp.status_code in (200, 201):
+                    return token
+                if resp.status_code < 500 and resp.status_code not in (308, 408, 429):
+                    raise KaggleRefusedError(f"Kaggle's storage refused {path.name} (HTTP {resp.status_code}).")
+            except (requests.ConnectionError, requests.Timeout):
+                pass
+            time.sleep(backoff_delay(attempt))
+        raise NetworkError(f"Could not upload {path.name}.", "Check your internet connection, then run it again.")
+
+    def create_dataset(self, ref: str, title: str, files: list[Any], notes: str) -> None:
+        """Create a private dataset, or a new version when it exists, from uploaded files (ApiDatasetNewFile)."""
+        from kagglesdk.datasets.types.dataset_api_service import (
+            ApiCreateDatasetRequest,
+            ApiCreateDatasetVersionRequest,
+            ApiCreateDatasetVersionRequestBody,
+        )
+
+        owner, slug = ref.split("/", 1)
+        if self.dataset_status(ref) is None:
+            req = ApiCreateDatasetRequest()
+            req.owner_slug, req.slug, req.title = owner, slug, title
+            req.license_name = "unknown"
+            req.is_private = True
+            req.files = files
+            r = self._call(lambda: self._datasets.create_dataset(req), retry=False)
+        else:
+            body = ApiCreateDatasetVersionRequestBody()
+            body.version_notes = notes
+            body.files = files
+            vreq = ApiCreateDatasetVersionRequest()
+            vreq.owner_slug, vreq.dataset_slug, vreq.body = owner, slug, body
+            r = self._call(lambda: self._datasets.create_dataset_version(vreq), retry=False)
+        if r.error:
+            raise KaggleRefusedError(f"Kaggle did not accept dataset {ref}: {redact(r.error)}")
+
+
+class _ProgressReader:
+    """The rest of an open file as a request body: a known length (so requests sends Content-Length, which the
+    storage requires, instead of chunked encoding) and a callback per chunk for progress."""
+
+    def __init__(self, fh: Any, length: int, on_bytes: Callable[[int], None] | None) -> None:
+        self._fh, self._length, self._on_bytes = fh, length, on_bytes
+
+    def __len__(self) -> int:
+        return self._length
+
+    def __iter__(self) -> Iterator[bytes]:
+        while chunk := self._fh.read(1 << 20):
+            if self._on_bytes:
+                self._on_bytes(len(chunk))
+            yield chunk
+
+
+def _bytes_received(url: str, size: int) -> int | None:
+    """How much of a resumable upload arrived: size if done, the Range header's end + 1, 0; None if expired."""
+    resp = requests.put(url, headers={"Content-Length": "0", "Content-Range": f"bytes */{size}"}, timeout=60)
+    if resp.status_code in (200, 201):
+        return size
+    if resp.status_code == 404:
+        return None
+    if resp.status_code == 308:
+        ranges = resp.headers.get("Range", "")  # "bytes=0-1048575"
+        return int(ranges.rsplit("-", 1)[1]) + 1 if "-" in ranges else 0
+    raise NetworkError(f"Upload status check failed (HTTP {resp.status_code}).", "Run the command again.")

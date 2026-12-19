@@ -21,12 +21,15 @@ from kgpu.packing import find_project_root
 from kgpu.protocol import EventType, chain_continues
 from kgpu.redact import redact
 
+INLINE_HINT_BYTES = 512 * 1024  # a bundle this large may go up as a dataset: check quota before uploading it
+
 EXAMPLES = """examples:
   kgpu run train.py                 pack this project, run train.py on Kaggle's 2x T4, stream logs, fetch outputs
   kgpu run train.py -- --epochs 5   arguments after -- go to your script
   kgpu run prep.py --gpus 0         run on a free CPU session (no GPU quota used)
   kgpu run train.py --detach        start it and return; follow later with `kgpu attach`
   kgpu run train.py --chain 3       past 12 h: each run resumes from the last kgpu.Checkpointer checkpoint
+  kgpu run train.py --data ./data   upload ./data once (private dataset); the job reads it at $KGPU_DATA
   kgpu runs                         list this project's runs
   kgpu stop                         cancel the latest run
 """
@@ -171,6 +174,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         overrides["time_limit_s"] = parse_duration(args.time)
     if args.no_internet:
         overrides["internet"] = False
+    if args.data:
+        overrides["data"] = list(args.data)
     root, settings = _project(args, overrides)
     entry = Path(args.path)
     if not entry.is_file():
@@ -183,6 +188,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"project {root.name}: {len(prepared.bundle.files)} files, {prepared.bundle.raw_bytes / 1024:.0f} KB zipped"
     )
     rep.info(f"launch: {prepared.plan.reason}")
+    if prepared.inputs or prepared.bundle.raw_bytes > INLINE_HINT_BYTES:
+        runs.check_quota(kaggle, prepared, settings)  # before any upload: a refused run should not upload first
+    prepared = runs.stage(kaggle, prepared, settings, rep.info)
     store = runs.RunStore(root, settings)
     rep.info(f"pushing to {prepared.ref.url}" + (f" (chain of up to {args.chain} runs)" if args.chain > 1 else ""))
     record = runs.submit(kaggle, store, prepared, settings)
@@ -475,6 +483,14 @@ def build_parser() -> argparse.ArgumentParser:
         "from the checkpoint (works with --detach; needs internet in the job)",
     )
     sp.add_argument("--no-internet", action="store_true", help="run without internet access")
+    sp.add_argument(
+        "--data",
+        action="append",
+        metavar="INPUT",
+        help="input to mount (repeatable): a local folder (uploaded once as a private dataset, again only when it "
+        "changes), owner/dataset, competition:<slug>, or model:<owner>/<model>/<framework>/<variation>[/<version>]. "
+        "The job finds it via KGPU_DATA (first input) and KGPU_INPUTS (all, as JSON)",
+    )
 
     for name, func, text in (
         ("attach", cmd_attach, "follow a running job (latest if RUN is omitted)"),

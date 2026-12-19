@@ -48,6 +48,7 @@ class Env:
     DEADLINE = "KGPU_DEADLINE"  # unix time by which the program should checkpoint and exit (SIGTERM follows)
     OUTPUT_DIR = "KGPU_OUTPUT_DIR"  # where saved outputs go (also the working directory)
     DATA = "KGPU_DATA"  # mount path of the first --data input, if any
+    INPUTS = "KGPU_INPUTS"  # JSON {name: mount path} of every --data input
     RESUME_DIR = "KGPU_RESUME_DIR"  # outputs of the previous run in a chain, for kgpu.Checkpointer.load_latest
 
 

@@ -66,7 +66,8 @@ def find_project_root(start: Path) -> Path:
     return start
 
 
-def _excluded(rel: str) -> bool:
+def excluded(rel: str) -> bool:
+    """Never sent anywhere (code or data): caches, VCS folders, secrets."""
     parts = rel.split("/")
     if any(p in EXCLUDED_DIRS for p in parts[:-1]):
         return True
@@ -90,7 +91,8 @@ def _git_files(root: Path) -> list[str] | None:
     return [p for p in out.decode("utf-8", "replace").split("\0") if p and (root / p).is_file()]
 
 
-def collect_files(root: Path) -> list[str]:
+def collect_files(root: Path, skip: tuple[Path, ...] = ()) -> list[str]:
+    """Project files to send as code. `skip`: folders sent another way (--data uploads), left out here."""
     candidates = _git_files(root)
     if candidates is None:
         candidates = []
@@ -98,11 +100,16 @@ def collect_files(root: Path) -> list[str]:
             dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
             for name in filenames:
                 candidates.append(Path(dirpath, name).relative_to(root).as_posix())
-    return sorted(p for p in candidates if not _excluded(p))
+    skipped = tuple(
+        f"{d.resolve().relative_to(root.resolve()).as_posix()}/"
+        for d in skip
+        if d.resolve().is_relative_to(root.resolve())
+    )
+    return sorted(p for p in candidates if not excluded(p) and not p.startswith(skipped))
 
 
-def build_bundle(root: Path) -> Bundle:
-    files = collect_files(root)
+def build_bundle(root: Path, skip: tuple[Path, ...] = ()) -> Bundle:
+    files = collect_files(root, skip)
     if not files:
         raise UsageError(f"No files to send in {root}.")
     total = 0

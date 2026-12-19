@@ -2,6 +2,8 @@
 
 Precedence, highest first (clig.dev): command-line flags > KGPU_* environment variables > project file
 (kgpu.toml, or [tool.kgpu] in pyproject.toml) > built-in defaults. Every default lives here, with its reason.
+List settings (`data`) come from flags or the project file only: KGPU_DATA is the variable a job reads its input
+path from, so the same name must not also configure the client.
 """
 
 from __future__ import annotations
@@ -29,12 +31,18 @@ class Settings:
     state_dir: str = ".kgpu"  # run records for this project
     notebook: str | None = None  # Kaggle notebook slug; default kgpu-<project folder name>
     min_quota_s: int = 600  # refuse a GPU run when less than this remains (nothing useful fits)
+    data: tuple[str, ...] = ()  # --data inputs: folders, owner/dataset, competition:<slug>, model:<...>
 
 
 _ENV_PREFIX = "KGPU_"
 
 
 def _coerce(name: str, raw: Any, kind: type) -> Any:
+    if kind is tuple:
+        items = [raw] if isinstance(raw, str) else raw
+        if not isinstance(items, list | tuple) or not all(isinstance(x, str) for x in items):
+            raise UsageError(f"Setting {name!r} must be a list of strings, got {raw!r}.")
+        return tuple(items)
     try:
         if kind is bool:
             if isinstance(raw, bool):
@@ -51,7 +59,15 @@ def _coerce(name: str, raw: Any, kind: type) -> Any:
 
 
 def _field_types() -> dict[str, type]:
-    types = {"int": int, "float": float, "bool": bool, "str": str, "str | None": str, "int | None": int}
+    types = {
+        "int": int,
+        "float": float,
+        "bool": bool,
+        "str": str,
+        "str | None": str,
+        "int | None": int,
+        "tuple[str, ...]": tuple,
+    }
     return {f.name: types[str(f.type)] for f in fields(Settings)}
 
 
@@ -85,6 +101,8 @@ def load_settings(root: Path, overrides: dict[str, Any] | None = None) -> Settin
             raise UsageError(f"Unknown setting {key!r} in the project's kgpu settings.", f"Known: {', '.join(types)}")
         values[key] = _coerce(key, raw, types[key])
     for key, kind in types.items():
+        if kind is tuple:
+            continue  # see the module docstring
         raw = os.environ.get(_ENV_PREFIX + key.upper())
         if raw is not None:
             values[key] = _coerce(_ENV_PREFIX + key.upper(), raw, kind)

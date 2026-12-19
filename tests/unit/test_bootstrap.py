@@ -15,8 +15,19 @@ def test_session_id_from_container_name(monkeypatch: pytest.MonkeyPatch) -> None
 @pytest.mark.parametrize("layout", ["{slug}", "datasets/alice/{slug}"])
 def test_find_mounts_both_layouts_seen_on_kaggle(tmp_path: Path, layout: str) -> None:
     target = tmp_path / layout.format(slug="mydata")
-    target.mkdir(parents=True)
-    assert bootstrap.find_mounts(["mydata"], root=str(tmp_path)) == {"mydata": str(target)}
+    (target / "sub" / "mydata").mkdir(parents=True)  # a deeper folder of the same name must not win
+    spec = [{"name": "data", "path": ["mydata"]}, {"name": "gone", "path": ["missing"]}]
+    assert bootstrap.find_mounts(spec, root=str(tmp_path)) == {"data": str(target)}
+
+
+def test_find_mount_models_resolve_to_the_newest_version(tmp_path: Path) -> None:
+    variation = tmp_path / "models" / "keras" / "bert" / "keras" / "bert_tiny_en_uncased"
+    for version in ("2", "10"):
+        (variation / version).mkdir(parents=True)
+    parts = ["models", "keras", "bert", "keras", "bert_tiny_en_uncased"]
+    found = bootstrap.find_mount(parts, root=str(tmp_path))
+    assert found is not None and Path(found) == variation / "10"
+    assert Path(bootstrap.find_mount([*parts, "2"], root=str(tmp_path)) or "") == variation / "2"
 
 
 def test_child_command_modes() -> None:

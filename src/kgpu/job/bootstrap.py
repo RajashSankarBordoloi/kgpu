@@ -142,18 +142,37 @@ def package_versions(names: list[str]) -> dict[str, str]:
 # -- code and data ------------------------------------------------------------------------------------------------
 
 
-def find_mounts(names: list[str], root: str = INPUT_DIR) -> dict[str, str]:
-    """Map each dataset/notebook slug to where Kaggle mounted it. The layout under /kaggle/input changed between
-    runs during research (/kaggle/input/<slug> and /kaggle/input/datasets/<owner>/<slug>), so search for it."""
-    wanted = set(names)
-    found: dict[str, str] = {}
+MOUNT_SEARCH_DEPTH = 8  # models sit at models/<owner>/<model>/<framework>/<variation>/<version> (6 levels)
+
+
+def find_mount(parts: list[str], root: str = INPUT_DIR) -> str | None:
+    """Where Kaggle mounted an input: the shallowest folder whose path ends with `parts`. Paths are not stable
+    (research: /kaggle/input/<slug> and /kaggle/input/datasets/<owner>/<slug> for one dataset), so search. A model
+    named without a version resolves to its newest version folder."""
+    want = [p for p in parts if p]
+    best: str | None = None
+    best_depth = MOUNT_SEARCH_DEPTH + 1
     for here, dirs, _files in os.walk(root):
-        if here[len(root) :].count(os.sep) >= 4:
+        rel = [p for p in here[len(root) :].replace(os.sep, "/").split("/") if p]
+        if len(rel) >= MOUNT_SEARCH_DEPTH:
             dirs[:] = []
-            continue
-        for d in sorted(dirs):
-            if d in wanted and d not in found:
-                found[d] = os.path.join(here, d)
+        if want and rel[-len(want) :] == want and len(rel) < best_depth:
+            best, best_depth = here, len(rel)
+    if best is not None:
+        versions = [d for d in os.listdir(best) if d.isdigit() and os.path.isdir(posixpath.join(best, d))]
+        files = [f for f in os.listdir(best) if not os.path.isdir(posixpath.join(best, f))]
+        if versions and not files and len(versions) == len(os.listdir(best)):
+            best = posixpath.join(best, max(versions, key=int))
+    return best
+
+
+def find_mounts(specs: list[dict[str, Any]], root: str = INPUT_DIR) -> dict[str, str]:
+    """{name: mount path} for every input the client listed ({"name", "path": [parts]}) that was found."""
+    found = {}
+    for spec in specs:
+        path = find_mount(list(spec["path"]), root)
+        if path:
+            found[str(spec["name"])] = path
     return found
 
 
@@ -162,8 +181,8 @@ def unpack(config: dict[str, Any], payload: str) -> list[str]:
     if source["kind"] == "inline":
         blob = base64.b64decode(payload)
     else:  # a private dataset holding kgpu_code_<sha>.zip
-        mounts = find_mounts([source["slug"]])
-        path = posixpath.join(mounts.get(source["slug"], ""), source["file"])
+        mount = find_mount([source["slug"]])
+        path = posixpath.join(mount or "", source["file"])
         if not os.path.isfile(path):
             raise RuntimeError(f"code archive {source['file']} not found under {INPUT_DIR}")
         with open(path, "rb") as fh:
@@ -615,9 +634,14 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
     try:
         files = unpack(config, payload)
         install_runtime(runtime_files)
-        mounts = find_mounts([m for m in config.get("mounts", [])])
+        wanted = config.get("mounts", [])
+        mounts = find_mounts(wanted)
+        missing = [m["name"] for m in wanted if m["name"] not in mounts]
+        if missing:
+            raise RuntimeError(f"inputs not found under {INPUT_DIR}: {', '.join(missing)}")
         if mounts:
-            config.setdefault("env", {})[Env.DATA] = next(iter(mounts.values()))
+            config.setdefault("env", {})[Env.DATA] = mounts[wanted[0]["name"]]
+            config["env"][Env.INPUTS] = json.dumps(mounts, sort_keys=True)
         emit(EventType.UNPACKED, files=len(files), mounts=mounts)
         if config.get("resume"):
             fetched = fetch_resume(config["resume"])
@@ -669,6 +693,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             "exit_code": exit_code,
             "deadline_signal_sent": warned,
             "time_limit_reached": reached,
+            "inputs": config.get("inputs", []),  # what --data resolved to (dataset version, content SHA-256)
             "resumed_from": (config.get("resume") or {}).get("session_id"),
             "chain": {k: v for k, v in (config.get("chain") or {}).items() if k != "push"} or None,
         }

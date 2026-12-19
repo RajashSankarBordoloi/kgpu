@@ -24,9 +24,10 @@ from kgpu import __version__
 from kgpu.config import Settings
 from kgpu.errors import QuotaError, UsageError
 from kgpu.events import Event, parse_event
+from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, PushSpec
 from kgpu.launch import LaunchPlan, plan_launch
-from kgpu.packing import Bundle, build_bundle, inline_script, notebook_slug
+from kgpu.packing import Bundle, build_bundle, inline_script, notebook_slug, render_job_script
 from kgpu.protocol import CHECKPOINT_DIRNAME, EventType, JobPaths, KaggleJobApi, list_checkpoints, new_run_id
 
 RECORD_SCHEMA = 1
@@ -184,13 +185,27 @@ class Prepared:
     run_id: str
     warnings: list[str]
     config: dict[str, Any]  # what the job receives (also the basis for the next run of a chain)
+    inputs: tuple[Input, ...] = ()  # --data, resolved into sources by stage()
+    sources: dict[str, list[str]] = field(default_factory=dict)  # "dataset" | "competition" | "model" -> refs
 
 
 CHAIN_CONFIG_HEADROOM = 4096  # room for the resume details a chained job adds when it pushes its successor
 
 
-def push_spec(ref: KernelRef, code: str, gpu: bool, settings: Settings) -> PushSpec:
-    return PushSpec(ref=ref, code=code, gpu=gpu, internet=settings.internet, timeout_s=settings.time_limit_s)
+def push_spec(
+    ref: KernelRef, code: str, gpu: bool, settings: Settings, sources: dict[str, list[str]] | None = None
+) -> PushSpec:
+    sources = sources or {}
+    return PushSpec(
+        ref=ref,
+        code=code,
+        gpu=gpu,
+        internet=settings.internet,
+        timeout_s=settings.time_limit_s,
+        dataset_sources=list(sources.get("dataset", [])),
+        competition_sources=list(sources.get("competition", [])),
+        model_sources=list(sources.get("model", [])),
+    )
 
 
 def prepare(
@@ -202,13 +217,14 @@ def prepare(
     settings: Settings,
     chain: int = 1,
 ) -> Prepared:
-    """Pack the project and build the job script. Nothing is sent yet."""
+    """Pack the project and plan the launch. Offline: nothing is sent (see stage())."""
     entry = entry.resolve()
     try:
         rel = entry.relative_to(root).as_posix()
     except ValueError:
         raise UsageError(f"{entry} is outside the project folder {root}.") from None
-    bundle = build_bundle(root)
+    inputs = tuple(parse_input(text, root) for text in settings.data)
+    bundle = build_bundle(root, skip=tuple(Path(i.ref) for i in inputs if i.kind == "local"))
     if rel not in bundle.files:
         raise UsageError(f"{rel} is not part of the files kgpu sends (is it git-ignored?).")
     plan = plan_launch(root, bundle.files, gpus)
@@ -234,24 +250,50 @@ def prepare(
                 "--chain needs internet access in the job: each run fetches the previous run's checkpoint.",
                 "Leave out --no-internet (or set internet = true in kgpu.toml).",
             )
-        config["chain"] = {
-            "index": 1,
-            "total": chain,
-            "push": kaggle.save_fields(push_spec(ref, "", plan.gpu, settings)),
-            "min_quota_s": settings.min_quota_s,
+        config["chain"] = {"index": 1, "total": chain, "min_quota_s": settings.min_quota_s}
+    return Prepared(root, bundle, plan, rel, args, "", ref, run_id, [], config, inputs)
+
+
+def stage(
+    kaggle: Kaggle,
+    prepared: Prepared,
+    settings: Settings,
+    info: Callable[[str], None],
+    on_bytes: Callable[[int], None] | None = None,
+) -> Prepared:
+    """Upload what the run needs besides the script (changed --data folders; the code itself when it is too large
+    to inline) and build the job script."""
+    cache = HashCache(prepared.root / settings.state_dir / "inputs.json")
+    resolved = resolve(kaggle, list(prepared.inputs), prepared.root.name, cache, info, on_bytes)
+    config = {**prepared.config, "mounts": resolved.mounts, "inputs": resolved.provenance}
+    sources = {
+        "dataset": resolved.dataset_sources,
+        "competition": resolved.competition_sources,
+        "model": resolved.model_sources,
+    }
+    headroom = CHAIN_CONFIG_HEADROOM if config.get("chain") else 0
+    if inline_script(config, prepared.bundle, headroom) is None:
+        ref, name = upload_code(kaggle, prepared.bundle.zip_bytes, prepared.bundle.sha256, prepared.root.name,
+                                cache, info)  # fmt: skip
+        config["code"] = {
+            "kind": "dataset",
+            "slug": ref.split("/", 1)[1],
+            "file": name,
+            "sha256": prepared.bundle.sha256,
         }
-    script = _script(config, bundle)
-    return Prepared(root, bundle, plan, rel, args, script, ref, run_id, [], config)
+        sources["dataset"] = [*sources["dataset"], ref]
+    if config.get("chain"):
+        push = kaggle.save_fields(push_spec(prepared.ref, "", prepared.plan.gpu, settings, sources))
+        config["chain"] = {**config["chain"], "push": push}
+    return replace(prepared, script=_script(config, prepared.bundle), config=config, sources=sources)
 
 
 def _script(config: dict[str, Any], bundle: Bundle) -> str:
+    if config["code"]["kind"] != "inline":
+        return render_job_script(config, "")
     script = inline_script(config, bundle, CHAIN_CONFIG_HEADROOM if config.get("chain") else 0)
-    if script is None:
-        raise UsageError(
-            f"The zipped project is {bundle.raw_bytes / 1e6:.2f} MB, over what fits in one Kaggle script (~0.75 MB).",
-            "Move data and model files out of the project folder (or git-ignore them). Larger code bundles are "
-            "planned to be uploaded as a dataset automatically.",
-        )
+    if script is None:  # stage() moves a bundle this large to a dataset; reaching here is a bug
+        raise UsageError(f"The zipped project ({bundle.raw_bytes / 1e6:.2f} MB) does not fit in one Kaggle script.")
     return script
 
 
@@ -303,7 +345,9 @@ def submit(
     kaggle: Kaggle, store: RunStore, prepared: Prepared, settings: Settings, parent: RunRecord | None = None
 ) -> RunRecord:
     quota_used = check_quota(kaggle, prepared, settings)
-    spec = push_spec(prepared.ref, prepared.script, prepared.plan.gpu, settings)
+    if not prepared.script:
+        raise UsageError("internal: the run was not staged before submitting")  # stage() builds the script
+    spec = push_spec(prepared.ref, prepared.script, prepared.plan.gpu, settings, prepared.sources)
     if parent is not None and parent.image:
         spec = replace(spec, docker_image=parent.image)  # see protocol: requested, not guaranteed; compared in-job
     version = kaggle.push(spec)
