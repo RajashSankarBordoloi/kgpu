@@ -203,6 +203,12 @@ def test_chain_notices() -> None:
     changed = chain_notices(ev("resumed", from_session=1, files=["a"], image_from="x" * 20, image_to="y" * 20))
     assert [level for level, _ in changed] == ["info", "warn"]
     assert chain_notices(ev("sample")) == []
+    secrets = chain_notices(ev("secrets", loaded=["A"], missing=["B"], errors={"B": "RuntimeError: No user secrets"}))
+    assert secrets[0] == ("info", "secrets: A")
+    assert "secrets not found: B" in secrets[1][1] and "Add-ons > Secrets" in secrets[1][1]
+    assert secrets[2] == ("warn", "  B: Kaggle answered RuntimeError: No user secrets")
+    broken = chain_notices(ev("secrets", loaded=[], missing=["B"], client_error="ImportError: x"))
+    assert broken == [("warn", "Kaggle's secrets client did not load (ImportError: x); secrets not set")]
 
 
 def _record(**overrides: Any) -> Any:

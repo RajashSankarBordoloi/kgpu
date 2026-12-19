@@ -6,6 +6,12 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `--secret` now reads attached Kaggle Secrets. Kaggle points its secrets client at a host that refuses every
+  request, so 0.1.0 reported attached secrets as missing; kgpu now retries with the client's own default host.
+- A secret that is not found is reported with Kaggle's answer, instead of only its name.
+
 ## [0.1.0] - 2026-12-19
 
 First release.

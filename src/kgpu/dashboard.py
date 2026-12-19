@@ -99,6 +99,7 @@ def chain_notices(event: Event) -> list[tuple[str, str]]:
         elif d.get("missing"):
             notes.append(("warn", f"secrets not found: {', '.join(d['missing'])}. Attach them once to this notebook "
                                   "on kaggle.com: open the notebook, Edit, Add-ons > Secrets"))  # fmt: skip
+            notes.extend(("warn", f"  {name}: Kaggle answered {why}") for name, why in (d.get("errors") or {}).items())
         return notes
     if event.type == EventType.HANDOFF:
         where = f"chain run {d.get('index')}/{d.get('total')}"

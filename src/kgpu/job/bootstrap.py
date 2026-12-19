@@ -330,26 +330,52 @@ def program_deadline(deadline: float, warn_at: float) -> float:
     return warn_at - min(MAX_COOPERATIVE_LEAD_S, (deadline - warn_at) / 3)
 
 
+@contextlib.contextmanager
+def _env_without(name: str) -> Any:
+    """Hide one environment variable for the duration (restored afterwards, even on error)."""
+    saved = os.environ.pop(name, None)
+    try:
+        yield
+    finally:
+        if saved is not None:
+            os.environ[name] = saved
+
+
 def load_secrets(names: list[str]) -> dict[str, str]:
-    """Read Kaggle Secrets attached to this notebook (Add-ons > Secrets in its editor), through Kaggle's own client.
-    Only names are reported; the values go to the program's environment and nowhere else."""
+    """Read Kaggle Secrets attached to this notebook (Add-ons > Secrets in its editor), through Kaggle's own client:
+    first as the session configures it, then, if Kaggle overrides the client's host, with the client's own default
+    host (see KaggleJobApi.SECRETS_HOST_ENV). Only names and Kaggle's error messages are reported; the values go to
+    the program's environment and nowhere else."""
     if not names:
         return {}
-    found: dict[str, str] = {}
-    missing: list[str] = []
     try:
         from kaggle_secrets import UserSecretsClient  # type: ignore[import-not-found]  # Kaggle's image only
 
-        client = UserSecretsClient()
+        clients = [UserSecretsClient()]
+        if os.environ.get(KaggleJobApi.SECRETS_HOST_ENV):
+            with _env_without(KaggleJobApi.SECRETS_HOST_ENV):  # the client reads its host when created
+                clients.append(UserSecretsClient())
     except Exception as exc:
         emit(EventType.SECRETS, loaded=[], missing=list(names), client_error=f"{type(exc).__name__}: {exc}"[:200])
         return {}
+    found: dict[str, str] = {}
+    errors: dict[str, str] = {}
+    default_host: list[str] = []
     for name in names:
-        try:
-            found[name] = client.get_secret(name)
-        except Exception:
-            missing.append(name)
-    emit(EventType.SECRETS, loaded=sorted(found), missing=missing)
+        tried: list[str] = []
+        for attempt, client in enumerate(clients):
+            try:
+                found[name] = client.get_secret(name)
+            except Exception as exc:
+                tried.append(f"{type(exc).__name__}: {exc}"[:200])
+                continue
+            if attempt:
+                default_host.append(name)
+            break
+        if name not in found:
+            errors[name] = " | ".join(tried)
+    missing = [n for n in names if n not in found]
+    emit(EventType.SECRETS, loaded=sorted(found), missing=missing, errors=errors, default_host=default_host)
     return found
 
 

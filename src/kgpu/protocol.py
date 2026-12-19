@@ -38,7 +38,8 @@ class EventType:
     # The job pushed the next run of its chain itself. ok, index, total; when ok: run_id, version, files;
     # otherwise reason (the chain stops here unless the attached client starts the next run instead)
     HANDOFF = "handoff"
-    # loaded, missing: names only (values never leave the job's memory); client_error if Kaggle's client failed
+    # loaded, missing: names only (values never leave the job's memory); errors: {name: Kaggle's answer} for the
+    # missing; default_host: names read only after dropping Kaggle's host override; client_error if the client failed
     SECRETS = "secrets"
     DONE = "done"  # exit, deadline_signal_sent, time_limit_reached (ran into KGPU_DEADLINE), seconds
 
@@ -78,6 +79,10 @@ class KaggleJobApi:
     GET_KERNEL = "kernels.KernelsApiService/GetKernel"  # {"userName", "kernelSlug", "versionLabel"?}
     SESSION_STATUS = "kernels.KernelsApiService/GetKernelSessionStatus"  # same body as GetKernel
     QUOTA = "kernels.KernelsApiService/GetAcceleratorQuotaStatistics"  # {}
+    # Kaggle's secrets client (kaggle_web_client) takes its host from this variable, else its own default. Kaggle sets
+    # it to https://api.kaggle.com in sessions, a host that answers HTTP 400 to every secrets request, while the
+    # client's default answers (measured 2026-12-19, batch and interactive sessions alike).
+    SECRETS_HOST_ENV = "KAGGLE_URL_BASE"
 
 
 # -- rules both sides compute -------------------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -102,8 +103,60 @@ def test_secrets_reach_only_the_environment(
     assert found == {"HF_TOKEN": "hf_secretvalue123"}
     out = capsys.readouterr().out
     assert '"loaded":["HF_TOKEN"]' in out and '"missing":["WANDB_API_KEY"]' in out
+    assert '"errors":{"WANDB_API_KEY":"KeyError: ' in out  # Kaggle's answer, kept for diagnosis
     assert "hf_secretvalue123" not in out  # names only in the log
     assert bootstrap.load_secrets([]) == {}
+
+
+class _HostClient:
+    """Like kaggle_secrets.UserSecretsClient: reads KAGGLE_URL_BASE when created; only the default host answers."""
+
+    created: ClassVar[list[str]] = []
+
+    def __init__(self) -> None:
+        import os
+
+        self.host = os.environ.get("KAGGLE_URL_BASE") or "https://www.kaggle.com"
+        _HostClient.created.append(self.host)
+
+    def get_secret(self, name: str) -> str:
+        if self.host != "https://www.kaggle.com":
+            raise ConnectionError("Connection error trying to communicate with service.")
+        if name == "HF_TOKEN":
+            return "hf_secretvalue123"
+        raise RuntimeError(f"No user secrets exist for kernel id 1 and label {name}.")
+
+
+def test_secrets_fall_back_to_the_clients_default_host(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import os
+    import types
+
+    _HostClient.created = []
+    monkeypatch.setenv("KAGGLE_URL_BASE", "https://api.kaggle.com")
+    monkeypatch.setitem(sys.modules, "kaggle_secrets", types.SimpleNamespace(UserSecretsClient=_HostClient))
+    found = bootstrap.load_secrets(["HF_TOKEN", "WANDB_API_KEY"])
+    assert found == {"HF_TOKEN": "hf_secretvalue123"}
+    assert _HostClient.created == ["https://api.kaggle.com", "https://www.kaggle.com"]
+    assert os.environ["KAGGLE_URL_BASE"] == "https://api.kaggle.com"  # restored for the user's program
+    out = capsys.readouterr().out
+    assert '"default_host":["HF_TOKEN"]' in out and '"missing":["WANDB_API_KEY"]' in out
+    assert "ConnectionError: Connection error" in out and "No user secrets exist" in out  # both answers kept
+    assert "hf_secretvalue123" not in out
+
+
+def test_secrets_use_one_client_without_a_host_override(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import types
+
+    _HostClient.created = []
+    monkeypatch.delenv("KAGGLE_URL_BASE", raising=False)
+    monkeypatch.setitem(sys.modules, "kaggle_secrets", types.SimpleNamespace(UserSecretsClient=_HostClient))
+    assert bootstrap.load_secrets(["HF_TOKEN"]) == {"HF_TOKEN": "hf_secretvalue123"}
+    assert _HostClient.created == ["https://www.kaggle.com"]
+    assert '"default_host":[]' in capsys.readouterr().out
 
 
 def test_secrets_missing_outside_kaggle(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
