@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 import sys
 import time
+from collections import deque
 from typing import Any, Protocol, TextIO
 
+from kgpu.diagnose import Diagnoser
 from kgpu.events import Event
 from kgpu.kaggle_client import LogLine
 from kgpu.protocol import EventType
@@ -96,11 +98,22 @@ def chain_notices(event: Event) -> list[tuple[str, str]]:
     return []
 
 
+def track(diagnoser: Diagnoser, event: Event) -> None:
+    """Keep a Diagnoser in step with the run: GPU sizes from the session, whether the program is running."""
+    if event.type == EventType.SESSION:
+        diagnoser.session(event.data.get("gpus") or [])
+    elif event.type == EventType.START:
+        diagnoser.running = True
+    elif event.type == EventType.DONE:
+        diagnoser.running = False
+
+
 class PlainReporter:
     def __init__(self, out: TextIO | None = None, err: TextIO | None = None) -> None:
         self.out = out or sys.stdout
         self.err = err or sys.stderr
         self._last_sample = 0.0
+        self._diagnoser = Diagnoser()
 
     def info(self, message: str) -> None:
         print(f"kgpu: {redact(message)}", file=self.err, flush=True)
@@ -113,6 +126,7 @@ class PlainReporter:
 
     def event(self, event: Event) -> None:
         d = event.data
+        track(self._diagnoser, event)
         for level, message in chain_notices(event):
             (self.warn if level == "warn" else self.info)(message)
         if event.type == EventType.SESSION:
@@ -128,6 +142,8 @@ class PlainReporter:
             if d.get("gpus") and now - self._last_sample >= PLAIN_SAMPLE_EVERY_S:
                 self._last_sample = now
                 self.info(_gpu_summary(d["gpus"]))
+            for found in self._diagnoser.new(d):
+                (self.warn if found.level == "warn" else self.info)(found.message)
         elif event.type == EventType.METRIC:
             values = " ".join(f"{k}={v:.4g}" for k, v in (d.get("values") or {}).items())
             self.info(f"metric step={d.get('step')} {values}")
@@ -152,6 +168,7 @@ class JsonReporter:
 
     def __init__(self, out: TextIO | None = None) -> None:
         self.out = out or sys.stdout
+        self._diagnoser = Diagnoser()
 
     def _emit(self, record: dict[str, Any]) -> None:
         print(redact(json.dumps(record, default=str)), file=self.out, flush=True)
@@ -167,6 +184,10 @@ class JsonReporter:
 
     def event(self, event: Event) -> None:
         self._emit({"kind": "event", **event.data})
+        track(self._diagnoser, event)
+        if event.type == EventType.SAMPLE:
+            for found in self._diagnoser.new(event.data):
+                self._emit({"kind": "alert", "key": found.key, "level": found.level, "message": found.message})
 
     def result(self, data: dict[str, Any]) -> None:
         self._emit({"kind": "result", **data})
@@ -177,14 +198,23 @@ class JsonReporter:
 
 # -- live view ----------------------------------------------------------------------------------------------------
 
-IDLE_GPU_UTIL = 2.0  # % at or below which a GPU counts as idle
-BUSY_GPU_UTIL = 30.0  # % at or above which a GPU counts as busy
-IDLE_SAMPLES = 5  # consecutive samples (about 10 s) before pointing out an idle second GPU
+SPARK = "▁▂▃▄▅▆▇█"
+SPARK_POINTS = 40  # values kept per metric for its sparkline
+SPARK_METRICS = 3  # metrics shown at once (the first ones the program logs)
+
+
+def sparkline(values: list[float]) -> str:
+    """Values scaled between their own min and max, one block character each."""
+    if not values:
+        return ""
+    low, high = min(values), max(values)
+    span = high - low
+    return "".join(SPARK[round((v - low) / span * (len(SPARK) - 1)) if span else 0] for v in values)
 
 
 class RichReporter:
     """Program output scrolls above a live panel: GPUs (use, memory, power vs cap, clock vs max, temperature and
-    what limits the clock), host CPU/RAM, the latest metric, elapsed time."""
+    what limits the clock), host CPU/RAM, metrics with sparklines, diagnoses, elapsed time."""
 
     def __init__(self) -> None:
         from rich.console import Console
@@ -194,10 +224,12 @@ class RichReporter:
         self._live: Any = None
         self._static: dict[int, dict[str, Any]] = {}
         self._sample: dict[str, Any] = {}
-        self._metric = ""
+        self._step: Any = None
+        self._history: dict[str, deque[float]] = {}
         self._status = "waiting for Kaggle to start the session"
         self._started: float | None = None
-        self._idle_streak = 0
+        self._diagnoser = Diagnoser()
+        self._diagnoses: list[Any] = []
 
     # Reporter interface
     def info(self, message: str) -> None:
@@ -214,6 +246,7 @@ class RichReporter:
 
     def event(self, event: Event) -> None:
         d = event.data
+        track(self._diagnoser, event)
         for level, message in chain_notices(event):
             (self.warn if level == "warn" else self.info)(message)
         if event.type == EventType.SESSION:
@@ -230,10 +263,12 @@ class RichReporter:
             self.info("started: " + " ".join(str(c) for c in d.get("cmd", [])))
         elif event.type == EventType.SAMPLE:
             self._sample = d
-            self._track_idle(d.get("gpus") or [])
+            self._diagnoses = self._diagnoser.update(d)
         elif event.type == EventType.METRIC:
-            values = "  ".join(f"{k} {v:.4g}" for k, v in (d.get("values") or {}).items())
-            self._metric = f"step {d.get('step')}  {values}" if d.get("step") is not None else values
+            self._step = d.get("step")
+            for key, value in (d.get("values") or {}).items():
+                if key in self._history or len(self._history) < SPARK_METRICS:
+                    self._history.setdefault(key, deque(maxlen=SPARK_POINTS)).append(float(value))
         elif event.type == EventType.DEADLINE:
             self.warn(f"time limit near: sent {d.get('action')} to your program")
         elif event.type == EventType.ERROR:
@@ -264,11 +299,6 @@ class RichReporter:
         if self._live is None:
             self._live = Live(console=self.console, get_renderable=self._render, refresh_per_second=2, transient=True)
             self._live.start()
-
-    def _track_idle(self, gpus: list[dict[str, Any]]) -> None:
-        utils = [g.get("util") or 0.0 for g in gpus]
-        lopsided = len(utils) == 2 and max(utils) >= BUSY_GPU_UTIL and min(utils) <= IDLE_GPU_UTIL
-        self._idle_streak = self._idle_streak + 1 if lopsided else 0
 
     def _render(self) -> Any:
         from rich.console import Group
@@ -304,14 +334,14 @@ class RichReporter:
             host.append(_ratio(self._sample["ram_used_mib"], self._sample.get("ram_total_mib"), 1024, "GiB RAM"))
         if host:
             parts.append(Text("  ".join(host), style="dim"))
-        if self._metric:
-            parts.append(Text(self._metric, style="cyan"))
-        if self._idle_streak >= IDLE_SAMPLES:
-            parts.append(
-                Text(
-                    "One GPU is idle: the program uses a single GPU. DistributedDataParallel would use both.", "yellow"
-                )
-            )
+        if self._history:
+            if self._step is not None:
+                parts.append(Text(f"step {self._step}", style="dim"))
+            width = max(len(k) for k in self._history)
+            for key, values in self._history.items():
+                parts.append(Text(f"{key:<{width}}  {sparkline(list(values))}  {values[-1]:.4g}", style="cyan"))
+        for found in self._diagnoses:
+            parts.append(Text(found.message, style="yellow" if found.level == "warn" else "dim"))
         parts.append(Text("Ctrl-C detaches (the job keeps running)   kgpu stop cancels it", style="dim"))
         return Group(*parts)
 
