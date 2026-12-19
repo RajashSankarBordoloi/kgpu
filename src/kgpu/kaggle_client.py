@@ -356,6 +356,65 @@ class Kaggle:
         req.kernel_session_id = int(session_id)
         self._call(lambda: self._kernels.cancel_kernel_session(req), retry=True)  # cancelling twice is harmless
 
+    # -- interactive sessions (kgpu shell) ------------------------------------------------------------------
+
+    def ensure_shell_notebook(self, ref: KernelRef) -> None:
+        """Create the empty notebook an interactive session needs, once. Saved without running (QUICK_SAVE)."""
+        if self.current_version(ref) is not None:
+            return
+        from kagglesdk.kernels.types.kernels_api_service import ApiSaveKernelRequest
+        from kagglesdk.kernels.types.kernels_enums import KernelExecutionType
+
+        cell: dict[str, Any] = {
+            "cell_type": "code",
+            "execution_count": None,
+            "metadata": {},
+            "outputs": [],
+            "source": [],
+        }
+        kernelspec = {"display_name": "Python 3", "language": "python", "name": "python3"}
+        notebook = {"cells": [cell], "metadata": {"kernelspec": kernelspec}, "nbformat": 4, "nbformat_minor": 5}
+        req = ApiSaveKernelRequest()
+        req.slug, req.new_title, req.text = str(ref), ref.slug, json.dumps(notebook)
+        req.language, req.kernel_type, req.is_private = "python", "notebook", True
+        req.kernel_execution_type = KernelExecutionType.QUICK_SAVE
+        r = self._call(lambda: self._kernels.save_kernel(req), retry=False)
+        if r.error:
+            raise KaggleRefusedError(f"Kaggle did not create {ref}: {redact(r.error)}")
+
+    def start_session(self, ref: KernelRef, gpu: bool, internet: bool) -> tuple[int, str]:
+        """Start an interactive session. -> (session id, known at once; the operation to wait on: the server
+        takes ~15 s to be ready)."""
+        from kagglesdk.kernels.types.kernels_api_service import ApiCreateKernelSessionRequest
+
+        req = ApiCreateKernelSessionRequest()
+        req.slug, req.language, req.kernel_type, req.enable_internet = str(ref), "python", "notebook", internet
+        if gpu:
+            req.machine_shape = "NvidiaTeslaT4"
+        op = self._call(lambda: self._kernels.create_kernel_session(req), retry=False)
+        if GPU_SLOTS_FULL in str(op.error or ""):
+            raise GpuSlotsBusyError("Kaggle is already running 2 GPU sessions for this account, its maximum.")
+        return int((op.metadata or {})["kernelSessionId"]), str(op.name)
+
+    def session_url(self, operation: str, timeout_s: float = 300) -> tuple[str, str]:
+        """Wait for a started session to be ready. -> (Jupyter API URL, browser URL). Both embed the session's
+        access token: never log them."""
+        from kagglesdk.common.types.operations_service import GetOperationRequest
+
+        req = GetOperationRequest()
+        req.name = operation
+        deadline = time.monotonic() + timeout_s
+        while True:
+            op = self._call(lambda: self._sdk.common.operations_client.get_operation(req), retry=True)
+            if op.done:
+                if op.error:
+                    raise KaggleRefusedError(f"Kaggle could not start the session: {redact(str(op.error.message))}")
+                response = op.response or {}
+                return str(response["jupyterUrl"]), str(response.get("tokenizedJupyterUrl") or response["jupyterUrl"])
+            if time.monotonic() > deadline:
+                raise NetworkError("The interactive session did not become ready in time.", "Try again later.")
+            time.sleep(3)
+
     # -- logs -------------------------------------------------------------------------------------------------
 
     def _open_log_stream(self, ref: KernelRef, version: int) -> requests.Response:

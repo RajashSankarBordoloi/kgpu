@@ -47,6 +47,8 @@ class Settings:
     pull: tuple[str, ...] = _setting((), 'output files to download, like --pull (glob patterns, e.g. "*.pt"); '
                                      "empty: all")  # fmt: skip
     exclude: tuple[str, ...] = _setting((), "output files not to download, like --exclude (glob patterns)")
+    shell_idle_s: int = _setting(1200, "kgpu shell stops its session after this many seconds without input (an "
+                                 "open session uses quota)")  # fmt: skip
 
 
 _ENV_PREFIX = "KGPU_"

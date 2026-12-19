@@ -18,7 +18,7 @@ from typing import Any
 from kgpu import __version__
 from kgpu.config import Settings, default_warn_margin, load_settings, parse_duration
 from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter
-from kgpu.errors import EXIT_DETACHED, KgpuError, UsageError
+from kgpu.errors import EXIT_DETACHED, KgpuError, QuotaError, UsageError
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle
 from kgpu.packing import find_project_root
 from kgpu.protocol import EventType, chain_continues
@@ -564,6 +564,56 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+SHELL_SUFFIX = "-shell"  # the interactive session's own notebook: <notebook>-shell
+
+
+def cmd_shell(args: argparse.Namespace) -> int:
+    from kgpu import shell
+    from kgpu.kaggle_client import KernelRef
+    from kgpu.packing import build_bundle, notebook_slug
+
+    rep = PlainReporter() if not args.json else JsonReporter()  # the prompt owns the terminal: no live panel
+    root, settings = _project(args)
+    gpu = args.gpus != 0
+    kaggle = _connect(rep)
+    before = kaggle.quota() if gpu else None
+    if before is not None and before.remaining.total_seconds() < settings.min_quota_s:
+        raise QuotaError(f"Only {before.remaining.total_seconds() / 60:.0f} min of GPU quota left this week.",
+                         "CPU sessions (--gpus 0) cost no GPU quota.")  # fmt: skip
+    bundle = build_bundle(root)
+    base = settings.notebook or notebook_slug(root.name)
+    ref = KernelRef(kaggle.username, base[: 50 - len(SHELL_SUFFIX)].rstrip("-") + SHELL_SUFFIX)
+    kaggle.ensure_shell_notebook(ref)
+    machine = "GPU T4 x2" if gpu else "CPU"
+    rep.info(f"starting a {machine} session; it uses {'GPU quota' if gpu else 'no GPU quota'} until it stops")
+    started = time.monotonic()
+    session_id, operation = kaggle.start_session(ref, gpu, settings.internet)
+    stopped = False
+
+    def stop() -> None:
+        nonlocal stopped
+        if not stopped:
+            stopped = True
+            kaggle.cancel(session_id)
+            # charged from start to stop, like a batch session (research 02: 19.1 s billed for a 20 s session)
+            used = f", about {_fmt_hours(time.monotonic() - started)} of GPU quota" if gpu else ""
+            rep.info(f"session {session_id} stopped after {(time.monotonic() - started) / 60:.1f} min{used}")
+
+    try:
+        api_url, browser_url = kaggle.session_url(operation)
+        jupyter = shell.Jupyter(api_url)
+        jupyter.start_kernel()
+        shell.send_project(jupyter, bundle.zip_bytes, len(bundle.files), rep.info)
+        rep.info(f"session {session_id} ready. :help lists kgpu's commands; exit or Ctrl-D stops the session "
+                 f"(it also stops after {settings.shell_idle_s // 60} min without input)")  # fmt: skip
+        session = shell.Shell(jupyter, browser_url, gpu, stop, rep.info, settings.shell_idle_s)
+    except BaseException:
+        stop()
+        raise
+    session.loop()
+    return 0
+
+
 def _discover_session(kaggle: Kaggle, record: Any, store: Any, wait_s: float) -> int | None:
     """Read the run's log from the start until its session event (the only source of a batch session id)."""
     from kgpu import runs
@@ -725,6 +775,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("run", nargs="?", help="run id or unique prefix (default: latest)")
     sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     add("runs", cmd_runs, "list this project's runs")
+    sp = add("shell", cmd_shell, "open a terminal on a Kaggle machine (uses quota while open)")
+    sp.add_argument("--gpus", type=int, choices=(0, 2), default=2, help="2: GPU T4 x2 (default); 0: CPU, no quota")
     sp = add("init", cmd_init, "write a commented kgpu.toml and a fast, checkpointing train.py template")
     sp.add_argument("folder", nargs="?", default=".", help="project folder (default: the current one)")
     sp = add("clean", cmd_clean, "delete this project's notebook and uploaded datasets from Kaggle (asks first)")
