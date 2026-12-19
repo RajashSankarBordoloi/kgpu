@@ -28,10 +28,18 @@ from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, PushSpec
 from kgpu.launch import LaunchPlan, plan_launch
 from kgpu.packing import Bundle, build_bundle, inline_script, notebook_slug, render_job_script
-from kgpu.protocol import CHECKPOINT_DIRNAME, EventType, JobPaths, KaggleJobApi, list_checkpoints, new_run_id
+from kgpu.protocol import CHECKPOINT_DIRNAME, Env, EventType, JobPaths, KaggleJobApi, list_checkpoints, new_run_id
 
 RECORD_SCHEMA = 1
 STATUS_POLL_S = 5.0
+SMOKE_TIME_S = 300  # a --smoke run's default time limit: long enough to import, load data and take some steps
+
+# What Kaggle's CPU image raises at a script's first GPU-only step (seen there 2026-12-19; its torch is CPU-only).
+# A --smoke run that stops on one of these got through everything before that step.
+GPU_ONLY_ERRORS = (
+    "Torch not compiled with CUDA enabled",  # .cuda(), device="cuda"
+    "environment variable RANK expected, but not set",  # init_process_group outside torchrun
+)
 
 
 def now_utc() -> str:
@@ -84,6 +92,7 @@ class RunRecord:
     successor: str | None = None  # run id of the chain's next run, once known
     handoff: dict[str, Any] | None = None  # the job's `handoff` event: how it pushed the next run, or why not
     image: str | None = None  # Kaggle image digest the session ran on
+    smoke: bool = False  # a --smoke check (free CPU, short time limit)
     log_read: bool = False  # the whole log of the ended session has been read (no more events to come)
     history: list[dict[str, Any]] = field(default_factory=list)
 
@@ -216,6 +225,7 @@ def prepare(
     gpus: int | None,
     settings: Settings,
     chain: int = 1,
+    smoke: bool = False,
 ) -> Prepared:
     """Pack the project and plan the launch. Offline: nothing is sent (see stage())."""
     entry = entry.resolve()
@@ -243,6 +253,8 @@ def prepare(
         "code": {"kind": "inline", "sha256": bundle.sha256},
         "mounts": [],
     }
+    if smoke:
+        config["env"] = {Env.SMOKE: "1"}
     ref = KernelRef(kaggle.username, settings.notebook or notebook_slug(root.name))
     if chain > 1:
         if not settings.internet:
@@ -295,6 +307,23 @@ def _script(config: dict[str, Any], bundle: Bundle) -> str:
     if script is None:  # stage() moves a bundle this large to a dataset; reaching here is a bug
         raise UsageError(f"The zipped project ({bundle.raw_bytes / 1e6:.2f} MB) does not fit in one Kaggle script.")
     return script
+
+
+def smoke_verdict(record: RunRecord, log_text: str) -> tuple[bool, str]:
+    """Whether a --smoke run found the script ready for a GPU run, and why, in words."""
+    took = next((h.get("seconds") for h in reversed(record.history) if h.get("what") == "done"), None)
+    after = f" after {took:.0f} s" if isinstance(took, int | float) else ""
+    if record.state == "COMPLETE" and record.exit_code == 0:
+        if record.time_limit_reached:
+            return True, f"ran{after} without an error until the smoke time limit stopped it"
+        return True, f"finished on CPU without an error{after}"
+    hit = next((e for e in GPU_ONLY_ERRORS if e in log_text), None)
+    if hit:
+        return True, (
+            f"got through imports and setup, then stopped at the first GPU-only step ({hit!r}); "
+            "that is expected on a CPU session"
+        )
+    return False, "the error above would also stop the GPU run"
 
 
 def checkpoint_files(outputs: Path) -> dict[str, str]:
@@ -369,6 +398,7 @@ def submit(
         chain_parent=parent.run_id if parent else None,
         chain_index=int(chain.get("index", 1)),
         chain_total=int(chain.get("total", 1)),
+        smoke=(prepared.config.get("env") or {}).get(Env.SMOKE) == "1",
     )
     record.note("pushed", version=version)
     store.save(record)

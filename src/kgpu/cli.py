@@ -9,11 +9,12 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from kgpu import __version__
-from kgpu.config import Settings, load_settings, parse_duration
+from kgpu.config import Settings, default_warn_margin, load_settings, parse_duration
 from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter
 from kgpu.errors import EXIT_DETACHED, KgpuError, UsageError
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle
@@ -27,6 +28,7 @@ EXAMPLES = """examples:
   kgpu run train.py                 pack this project, run train.py on Kaggle's 2x T4, stream logs, fetch outputs
   kgpu run train.py -- --epochs 5   arguments after -- go to your script
   kgpu run prep.py --gpus 0         run on a free CPU session (no GPU quota used)
+  kgpu run train.py --smoke         quick check on a free CPU session before spending GPU time
   kgpu run train.py --detach        start it and return; follow later with `kgpu attach`
   kgpu run train.py --chain 3       past 12 h: each run resumes from the last kgpu.Checkpointer checkpoint
   kgpu run train.py --data ./data   upload ./data once (private dataset); the job reads it at $KGPU_DATA
@@ -182,8 +184,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         raise UsageError(f"{args.path} is not a file.", "Usage: kgpu run train.py [-- script args]")
     if args.chain < 1:
         raise UsageError("--chain must be at least 1.")
+    if args.smoke:
+        if args.chain > 1 or args.detach:
+            raise UsageError("--smoke is a quick attached check; leave out --chain and --detach.")
+        if args.gpus not in (None, 0):
+            raise UsageError("--smoke runs on a free CPU session; leave out --gpus.")
+        if not args.time:
+            settings = replace(settings, time_limit_s=runs.SMOKE_TIME_S,
+                               warn_margin_s=default_warn_margin(runs.SMOKE_TIME_S))  # fmt: skip
     kaggle = _connect(rep)
-    prepared = runs.prepare(kaggle, root, entry, list(args.script_args), args.gpus, settings, chain=args.chain)
+    gpus = 0 if args.smoke else args.gpus
+    prepared = runs.prepare(kaggle, root, entry, list(args.script_args), gpus, settings, args.chain, args.smoke)
     rep.info(
         f"project {root.name}: {len(prepared.bundle.files)} files, {prepared.bundle.raw_bytes / 1024:.0f} KB zipped"
     )
@@ -192,6 +203,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         runs.check_quota(kaggle, prepared, settings)  # before any upload: a refused run should not upload first
     prepared = runs.stage(kaggle, prepared, settings, rep.info)
     store = runs.RunStore(root, settings)
+    if prepared.plan.gpu and not store.all():
+        rep.info("tip: `kgpu run --smoke` checks a script on a free CPU session before it spends GPU time")
     rep.info(f"pushing to {prepared.ref.url}" + (f" (chain of up to {args.chain} runs)" if args.chain > 1 else ""))
     record = runs.submit(kaggle, store, prepared, settings)
     for warning in prepared.warnings:
@@ -202,6 +215,15 @@ def cmd_run(args: argparse.Namespace) -> int:
             rep.info("each run starts the next one itself; `kgpu status` follows the chain, `kgpu attach` watches it")
         rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
         return 0
+    if args.smoke:
+        code, _dest = _follow_to_end(kaggle, store, record, rep, root, settings)
+        if code == EXIT_DETACHED:
+            return code
+        ok, why = runs.smoke_verdict(record, store.log_path(record.run_id).read_text(encoding="utf-8"))
+        (rep.info if ok else rep.warn)(f"smoke check {'passed' if ok else 'FAILED'}: {why}")
+        if ok:
+            rep.info("CPU sessions use a CPU-only PyTorch build; GPU-specific problems show only on a GPU run.")
+        return 0 if ok else 1
     return _follow_chain(kaggle, store, record, rep, root, settings, prepared)
 
 
@@ -483,6 +505,12 @@ def build_parser() -> argparse.ArgumentParser:
         "from the checkpoint (works with --detach; needs internet in the job)",
     )
     sp.add_argument("--no-internet", action="store_true", help="run without internet access")
+    sp.add_argument(
+        "--smoke",
+        action="store_true",
+        help="check the script on a free CPU session first (5 min unless --time; KGPU_SMOKE=1 is set): catches "
+        "import errors, missing files and wrong paths without spending GPU quota",
+    )
     sp.add_argument(
         "--data",
         action="append",

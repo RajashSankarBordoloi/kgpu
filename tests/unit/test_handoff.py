@@ -363,3 +363,18 @@ def test_attached_chain_reports_its_total_gpu_quota(monkeypatch: pytest.MonkeyPa
     rep = Rep()
     assert cli._follow_chain(None, store, first, rep, tmp_path, Settings()) == 0  # type: ignore[arg-type]
     assert rep.results == [{"chain_runs": "1-2 of 2", "chain_gpu_quota_used": cli._fmt_hours(252.0)}]
+
+
+def test_smoke_verdict() -> None:
+    from kgpu.runs import smoke_verdict
+
+    done = {"at": "t", "what": "done", "seconds": 12.0}
+    ok, why = smoke_verdict(_record(state="COMPLETE", exit_code=0, history=[done]), "")
+    assert ok and "finished" in why and "12 s" in why
+    ok, why = smoke_verdict(_record(state="COMPLETE", exit_code=0, time_limit_reached=True), "")
+    assert ok and "time limit" in why
+    gpu_only = "Traceback ...\nAssertionError: Torch not compiled with CUDA enabled\n"
+    ok, why = smoke_verdict(_record(state="ERROR", exit_code=1), gpu_only)
+    assert ok and "first GPU-only step" in why
+    ok, why = smoke_verdict(_record(state="ERROR", exit_code=1), "ModuleNotFoundError: No module named 'foo'")
+    assert not ok and "would also stop" in why
