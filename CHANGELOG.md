@@ -6,6 +6,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-19
+
 ### Fixed
 
 - The live view's metrics no longer vanish when a run ends: the panel closes, and a line with every metric's last
@@ -84,7 +86,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/RajashSankarBordoloi/kgpu/releases/tag/v0.1.0
