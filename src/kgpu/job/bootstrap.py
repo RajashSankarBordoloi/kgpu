@@ -295,6 +295,7 @@ def notebook_script(text: str) -> str:
 
 def child_command(config: dict[str, Any]) -> list[str]:
     entry = posixpath.join(WORK_DIR, config["entry"])
+    module = config.get("module")  # `kgpu run -m pkg.train`: run as `python -m pkg.train`
     if config["launch"] == "ipython":
         # "--": everything after it is the notebook's sys.argv (IPython parses options that follow the file name)
         return [
@@ -314,10 +315,10 @@ def child_command(config: dict[str, Any]) -> list[str]:
             "torch.distributed.run",
             "--standalone",
             f"--nproc-per-node={config['nproc']}",
-            entry,
+            *(["--module", module] if module else [entry]),
             *config["args"],
         ]
-    return [sys.executable, entry, *config["args"]]
+    return [sys.executable, *(["-m", module] if module else [entry]), *config["args"]]
 
 
 MAX_COOPERATIVE_LEAD_S = 60.0

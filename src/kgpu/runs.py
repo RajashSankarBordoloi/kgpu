@@ -35,6 +35,7 @@ from kgpu.packing import (
     build_bundle,
     import_paths,
     inline_script,
+    module_entry,
     notebook_slug,
     pyproject_dependencies,
     render_job_script,
@@ -218,6 +219,12 @@ class Prepared:
     inputs: tuple[Input, ...] = ()  # --data, resolved into sources by stage()
     sources: dict[str, list[str]] = field(default_factory=dict)  # "dataset" | "competition" | "model" -> refs
 
+    @property
+    def program(self) -> str:
+        """The program as the user named it: the script, or -m and the module."""
+        module = self.config.get("module")
+        return f"-m {module}" if module else self.entry
+
 
 def install_notes(root: Path, settings: Settings) -> list[tuple[str, str]]:
     """What the job will install, as ("info" | "warn", message) lines for the user."""
@@ -257,22 +264,33 @@ def push_spec(
 def prepare(
     kaggle: Kaggle,
     root: Path,
-    entry: Path,
+    entry: Path | None,
     args: list[str],
     gpus: int | None,
     settings: Settings,
     chain: int = 1,
     smoke: bool = False,
+    module: str | None = None,
 ) -> Prepared:
-    """Pack the project and plan the launch. Offline: nothing is sent (see stage())."""
-    entry = entry.resolve()
-    try:
-        rel = entry.relative_to(root).as_posix()
-    except ValueError:
-        raise UsageError(f"{entry} is outside the project folder {root}.") from None
+    """Pack the project and plan the launch. Offline: nothing is sent (see stage()).
+    The program is the script `entry`, or with `module` the file `python -m module` would run."""
+    rel = ""
+    if not module:
+        if entry is None:
+            raise UsageError("Name a script or a module.", "Usage: kgpu run train.py, or kgpu run -m pkg.train")
+        entry = entry.resolve()
+        try:
+            rel = entry.relative_to(root).as_posix()
+        except ValueError:
+            raise UsageError(
+                f"{entry} is outside the project folder {root}.",
+                "cd into the folder of the project the script belongs to, and run kgpu there.",
+            ) from None
     inputs = tuple(parse_input(text, root) for text in settings.data)
     bundle = build_bundle(root, skip=tuple(Path(i.ref) for i in inputs if i.kind == "local"))
-    if rel not in bundle.files:
+    if module:
+        rel = module_entry(bundle.files, module, import_paths(bundle.files))
+    elif rel not in bundle.files:
         raise UsageError(f"{rel} is not part of the files kgpu sends (is it git-ignored?).")
     plan = plan_launch(root, bundle.files, gpus, rel)
     run_id = new_run_id()
@@ -296,6 +314,8 @@ def prepare(
     paths = import_paths(bundle.files)
     if paths:
         config["paths"] = paths
+    if module:
+        config["module"] = module
     if smoke:
         config["env"] = {Env.SMOKE: "1"}
     if settings.secrets:
@@ -471,7 +491,7 @@ def submit(
         run_id=prepared.run_id,
         notebook=str(prepared.ref),
         version=version,
-        entry=prepared.entry,
+        entry=prepared.program,
         args=prepared.args,
         gpu=prepared.plan.gpu,
         launch=prepared.plan.launch,

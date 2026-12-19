@@ -249,3 +249,24 @@ def import_paths(files: Iterable[str]) -> list[str]:
     if "src/__init__.py" not in names and any(re.fullmatch(r"src/[^/]+/__init__\.py", f) for f in names):
         return ["src"]
     return []
+
+
+_MODULE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
+
+
+def module_entry(files: Iterable[str], module: str, paths: Iterable[str] = ()) -> str:
+    """The project file `python -m module` runs: a/b.py, else a/b/__main__.py, in the project folder and then in
+    each import path (src/ for a src layout)."""
+    if not _MODULE_NAME.fullmatch(module):
+        raise UsageError(f"{module} is not a module name.", "Give it as you would to `python -m`, e.g. -m pkg.train")
+    names = set(files)
+    rel = module.replace(".", "/")
+    tried = []
+    for base in ("", *paths):
+        for candidate in (f"{rel}.py", f"{rel}/__main__.py"):
+            path = f"{base}/{candidate}" if base else candidate
+            if path in names:
+                return path
+            tried.append(path)
+    raise UsageError(f"No module {module} in the project (looked for {', '.join(tried)}).",
+                     "Give the module as you would to `python -m` from the project folder.")  # fmt: skip

@@ -153,9 +153,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except KgpuError as exc:
         ok = False
         rep.warn(f"{exc.message}" + (f"  Next: {exc.hint}" if exc.hint else ""))
+    if sys.stdout.isatty() and os.environ.get("TERM") != "dumb":
+        rep.info("output: live view (an interactive terminal); --plain or --json for logs and scripts")
+    else:
+        rep.info("output: plain lines (not an interactive terminal: the live view needs one)")
     enc = (getattr(sys.stdout, "encoding", "") or "").lower()
     if "utf" not in enc:
-        rep.warn(f"terminal encoding is {enc or 'unknown'}; kgpu will use plain characters")
+        rep.warn(f"output encoding is {enc or 'unknown'}: symbols it cannot show print as '?' "
+                 "(set PYTHONIOENCODING=utf-8 to avoid that)")  # fmt: skip
     rep.info("all checks passed" if ok else "some checks failed")
     return 0 if ok else 1
 
@@ -222,8 +227,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.secret:
         overrides["secrets"] = list(args.secret)
     root, settings = _project(args, overrides)
-    entry = Path(args.path)
-    if not entry.is_file():
+    entry = None if args.module else Path(args.path)
+    if entry is not None and not entry.is_file():
         raise UsageError(f"{args.path} is not a file.", "Usage: kgpu run train.py [-- script args]")
     if args.chain < 1:
         raise UsageError("--chain must be at least 1.")
@@ -248,7 +253,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     rep.info(f"project folder: {root}")
     kaggle = _connect(rep)
     gpus = 0 if args.smoke else args.gpus
-    prepared = runs.prepare(kaggle, root, entry, list(args.script_args), gpus, settings, args.chain, args.smoke)
+    prepared = runs.prepare(
+        kaggle, root, entry, list(args.script_args), gpus, settings, args.chain, args.smoke, module=args.module
+    )
     rep.info(
         f"project {root.name}: {len(prepared.bundle.files)} files, {prepared.bundle.raw_bytes / 1024:.0f} KB zipped"
     )
@@ -741,7 +748,9 @@ def build_parser() -> argparse.ArgumentParser:
     add("quota", cmd_quota, "show this week's GPU quota")
 
     sp = add("run", cmd_run, "run a script on Kaggle and stream its output")
-    sp.add_argument("path", help="the Python script to run (inside this project)")
+    program = sp.add_mutually_exclusive_group(required=True)
+    program.add_argument("path", nargs="?", help="the script or notebook to run (inside this project)")
+    program.add_argument("-m", "--module", metavar="MODULE", help="run a module, like python -m (e.g. -m pkg.train)")
     sp.add_argument("--gpus", type=int, choices=(0, 1, 2), help="0 = CPU session, 1 or 2 (default: automatic)")
     sp.add_argument("--time", help="Kaggle-side time limit, e.g. 2h or 45m (default 12h, Kaggle's maximum)")
     sp.add_argument("--detach", action="store_true", help="start the run and return immediately")

@@ -14,6 +14,8 @@ All notable changes to kgpu are recorded here. The format follows
 - A src layout (`src/<package>/`) is importable in the job: `src/` goes on the import path.
 - `kgpu run` says what the job will install, and warns when `pyproject.toml`'s dependencies are dynamic (only the
   build backend knows them).
+- `kgpu run -m pkg.train` runs a module, as `python -m` does (with `torchrun --module` on both GPUs). The module
+  is found in the project folder or, for a src layout, in `src/`; `kgpu runs` lists it as `-m pkg.train`.
 
 ### Fixed
 
@@ -27,11 +29,15 @@ All notable changes to kgpu are recorded here. The format follows
   have uploaded a small one. The search for the project folder also stops below the home folder, so a dotfiles
   repository or a stray `kgpu.toml` there no longer turns it into the project.
 - Packing a folder without git stops as soon as its files pass the 200 MB limit, instead of listing all of them.
+- A script outside the project folder now gets a hint, like every other error. `kgpu doctor` no longer claims that
+  kgpu switches to plain characters for a non-UTF-8 terminal; it says that such symbols print as `?` and how to
+  avoid it.
 
 ### Changed
 
 - `kgpu init my-project` creates the folder when it does not exist.
 - `kgpu run` and `kgpu shell` show the project folder before they start.
+- `kgpu doctor` says whether runs will show the live view or plain lines.
 
 ## [0.1.1] - 2026-12-19
 
