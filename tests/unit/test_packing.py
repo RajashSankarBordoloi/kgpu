@@ -107,7 +107,7 @@ def test_inline_script_none_when_too_big(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("name", "slug"),
-    [("My Project", "kgpu-my-project"), ("jepa_plannable", "kgpu-jepa-plannable"), ("!!!", "kgpu-project")],
+    [("My Project", "kgpu-my-project"), ("world_model_v2", "kgpu-world-model-v2"), ("!!!", "kgpu-project")],
 )
 def test_notebook_slug(name: str, slug: str) -> None:
     assert notebook_slug(name) == slug
