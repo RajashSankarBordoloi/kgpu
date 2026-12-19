@@ -6,6 +6,11 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The live view's metrics no longer vanish when a run ends: the panel closes, and a line with every metric's last
+  value stays on screen (`last metrics (step 390): loss 0.1392, accuracy 0.942`).
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

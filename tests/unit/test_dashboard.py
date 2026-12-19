@@ -166,3 +166,21 @@ def test_json_reporter_redacts(tmp_path: Path) -> None:
     out = io.StringIO()
     JsonReporter(out).line(LogLine(0, "stdout", "token KGAT_abcdefghijklmnop0123", 0.0))
     assert "KGAT_abcdefghijklmnop0123" not in out.getvalue()
+
+
+def test_last_metrics_stay_on_screen_when_the_panel_closes() -> None:
+    rep = RichReporter()
+    err = io.StringIO()
+    rep.err = Console(file=err, width=200, color_system=None)
+    metric = {"v": 1, "type": "metric"}
+    feed(
+        rep,
+        SESSION,
+        {**metric, "step": 290, "values": {"loss": 0.52, "learning_rate": 2.5e-6}},
+        {**metric, "step": 313, "values": {"eval_loss": 0.4622, "eval_accuracy": 0.9112}},
+        {**metric, "step": 300, "values": {"loss": 0.4816}},
+        {"v": 1, "type": "done", "exit": 0, "seconds": 134.3},
+    )
+    out = err.getvalue()
+    assert "last metrics (step 300): loss 0.4816, learning_rate 2.5e-06, eval_loss 0.4622, eval_accuracy 0.9112" in out
+    assert out.index("last metrics") < out.index("program exited")

@@ -263,6 +263,7 @@ class RichReporter:
         self._sample: dict[str, Any] = {}
         self._step: Any = None
         self._history: dict[str, deque[float]] = {}
+        self._last: dict[str, float] = {}  # every metric's latest value, shown when the (transient) panel closes
         self._status = "waiting for Kaggle to start the session"
         self._started: float | None = None
         self._diagnoser = Diagnoser()
@@ -306,6 +307,7 @@ class RichReporter:
         elif event.type == EventType.METRIC:
             self._step = d.get("step")
             for key, value in (d.get("values") or {}).items():
+                self._last[key] = float(value)
                 if key in self._history or len(self._history) < SPARK_METRICS:
                     self._history.setdefault(key, deque(maxlen=SPARK_POINTS)).append(float(value))
         elif event.type == EventType.DEADLINE:
@@ -315,6 +317,9 @@ class RichReporter:
         elif event.type == EventType.DONE:
             self._status = f"program {_exit_words(d.get('exit'))}; collecting outputs"
             self.close()
+            if self._last:
+                at = f" (step {self._step})" if self._step is not None else ""
+                self.info(f"last metrics{at}: " + ", ".join(f"{k} {v:.4g}" for k, v in self._last.items()))
             self.info(f"program {_exit_words(d.get('exit'))} after {d.get('seconds')} s")
 
     def result(self, data: dict[str, Any]) -> None:
