@@ -1,24 +1,33 @@
 # kgpu
 
+[![PyPI](https://img.shields.io/pypi/v/kgpu)](https://pypi.org/project/kgpu/)
+[![Python](https://img.shields.io/pypi/pyversions/kgpu)](https://pypi.org/project/kgpu/)
+[![CI](https://github.com/RajashSankarBordoloi/kgpu/actions/workflows/ci.yml/badge.svg)](https://github.com/RajashSankarBordoloi/kgpu/actions/workflows/ci.yml)
+[![License](https://img.shields.io/pypi/l/kgpu)](https://github.com/RajashSankarBordoloi/kgpu/blob/main/LICENSE)
+
 Run your Python training code on Kaggle's free GPUs (2x NVIDIA T4, 30 GPU hours a week) from your own terminal,
 with a live GPU dashboard, and get the results back on your machine.
 
-```console
-$ kgpu run train.py --plain
-kgpu: launch: torchrun on both GPUs: Hugging Face Trainer (launched this way it uses DDP instead of the slower DataParallel)
-kgpu: GPU0 98% 3.0GiB 66/70W 1020MHz [power cap] | GPU1 98% 3.0GiB 67/70W 1065MHz [power cap]
-kgpu: metric step=313 eval_loss=0.4622 eval_accuracy=0.9112 eval_runtime=4.941 epoch=1
-kgpu: program exited with code 0 after 134.3 s
-state: COMPLETE
-gpu_quota_used: 0.04 h
-outputs: outputs/20261219-064740-23e7
-```
+![kgpu run in a terminal: the project is packed and pushed to Kaggle, then a live panel shows both T4 GPUs at 98% with loss charts, and the run ends with its results downloaded](https://raw.githubusercontent.com/RajashSankarBordoloi/kgpu/main/docs/demo.gif)
 
-(Lines from a real run of [examples/hf-text-classification](https://github.com/RajashSankarBordoloi/kgpu/blob/main/examples/hf-text-classification/train.py), shortened.
-In a terminal the default view is a live dashboard with charts.)
+A real run of [examples/hf-text-classification](https://github.com/RajashSankarBordoloi/kgpu/blob/main/examples/hf-text-classification/train.py)
+on 2x T4: 90.9% accuracy, 0.04 GPU hours. Kaggle's 30-minute queue is cut, and the run is shown at 4x speed.
 
-No notebook editing, no copying files back and forth, no tunnels. kgpu uses Kaggle's official API with your own
-account, so it works the same for everyone and depends on nothing else.
+## Why kgpu
+
+- **One command, your own account.** `kgpu run train.py` packs the project, runs it on Kaggle through Kaggle's
+  official API and brings the results back. No notebook editing, no tunnels, nothing hosted by anyone else.
+- **Both GPUs, without changing your code.** kgpu reads the code and starts DistributedDataParallel, the Hugging
+  Face Trainer and Accelerate with `torchrun`, one process per T4.
+- **See what the GPUs are doing.** Use, memory, power against the 70 W cap, clocks and what limits them, your own
+  metrics as live charts, and plain warnings about waste: a GPU sitting idle, a GPU waiting on data, memory full.
+- **Past the 12-hour limit.** With `--chain`, a run that reaches Kaggle's limit starts the next one itself and
+  resumes from the last `kgpu.Checkpointer` checkpoint, also with your computer off.
+- **Check before you spend.** `--smoke` runs the script on a free CPU session first; kgpu shows the GPU hours left
+  before each run, warns when a run could need more, and reports what each run used.
+- **Your project as it is.** `requirements.txt`, `pyproject.toml` dependencies, src layouts, notebooks and
+  `python -m` modules; a data folder is uploaded once and again only when it changes.
+- **Scriptable.** `--json` events and documented exit codes; `kgpu stop` cancels a running job on Kaggle.
 
 ## Install
 

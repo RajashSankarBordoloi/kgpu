@@ -62,7 +62,7 @@ path = "src/kgpu/__init__.py"
 packages = ["src/kgpu"]
 
 [tool.hatch.build.targets.sdist]
-exclude = [".github", ".gitattributes", "uv.lock"]
+exclude = [".github", ".gitattributes", "uv.lock", "docs"]
 
 [tool.ruff]
 line-length = 120
