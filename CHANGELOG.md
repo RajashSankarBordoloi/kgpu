@@ -6,10 +6,13 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-19
+
 ### Fixed
 
 - `--secret` now reads attached Kaggle Secrets. Kaggle points its secrets client at a host that refuses every
-  request, so 0.1.0 reported attached secrets as missing; kgpu now retries with the client's own default host.
+  request, so 0.1.0 reported attached secrets as missing; kgpu now retries with the client's own default host
+  ([#1](https://github.com/RajashSankarBordoloi/kgpu/pull/1)).
 - A secret that is not found is reported with Kaggle's answer, instead of only its name.
 
 ## [0.1.0] - 2026-12-19
@@ -37,5 +40,6 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/RajashSankarBordoloi/kgpu/releases/tag/v0.1.0
