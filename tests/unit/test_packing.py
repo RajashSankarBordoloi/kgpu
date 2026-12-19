@@ -9,6 +9,7 @@ from kgpu.errors import UsageError
 from kgpu.packing import (
     KAGGLE_SCRIPT_LIMIT,
     build_bundle,
+    check_project_folder,
     collect_files,
     find_project_root,
     inline_script,
@@ -111,3 +112,42 @@ def test_inline_script_none_when_too_big(tmp_path: Path) -> None:
 )
 def test_notebook_slug(name: str, slug: str) -> None:
     assert notebook_slug(name) == slug
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    fake = tmp_path / "home"
+    fake.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake))
+    return fake
+
+
+def test_project_root_search_stops_below_the_home_folder(home: Path) -> None:
+    # a dotfiles repository makes the home folder a git repository: it is still not the project
+    (home / ".git").mkdir()
+    (home / "scratch").mkdir()
+    assert find_project_root(home / "scratch") == (home / "scratch").resolve()
+
+
+def test_home_folder_is_never_packed(home: Path) -> None:
+    (home / "train.py").write_text("print(1)\n")
+    with pytest.raises(UsageError) as err:
+        build_bundle(home)
+    assert "home folder" in err.value.message and "kgpu init" in (err.value.hint or "")
+
+
+def test_a_filesystem_root_is_refused_without_reading_it() -> None:
+    with pytest.raises(UsageError) as err:
+        check_project_folder(Path(Path.cwd().anchor))
+    assert "top of a drive" in err.value.message
+
+
+def test_listing_stops_once_the_files_pass_the_size_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import kgpu.packing as packing
+
+    monkeypatch.setattr(packing, "MAX_TOTAL_BYTES", 10)
+    for name in ("a.py", "b.py", "c.py"):
+        (tmp_path / name).write_bytes(b"x" * 8)
+    with pytest.raises(UsageError) as err:
+        collect_files(tmp_path)
+    assert "over" in err.value.message

@@ -45,11 +45,21 @@ def test_template_is_fast_by_kgpus_own_rules(tmp_path: Path) -> None:
     assert plan_launch(tmp_path, ("train.py",), None).launch == "torchrun"
 
 
-def test_init_needs_a_folder(tmp_path: Path) -> None:
+def test_init_creates_a_new_project_folder(tmp_path: Path) -> None:
+    _init(tmp_path / "my-project")
+    assert (tmp_path / "my-project" / "train.py").is_file()
+
+
+def test_init_refuses_a_file_and_the_home_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from kgpu.errors import UsageError
 
+    (tmp_path / "notes.txt").write_text("")
     with pytest.raises(UsageError):
-        _init(tmp_path / "missing")
+        _init(tmp_path / "notes.txt")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    with pytest.raises(UsageError, match="home folder"):
+        _init(tmp_path)
+    assert not (tmp_path / "train.py").exists()
 
 
 def test_examples_follow_kgpus_own_rules() -> None:

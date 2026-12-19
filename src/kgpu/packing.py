@@ -9,6 +9,7 @@ script (measured to the exact unit during research), which leaves room for about
 from __future__ import annotations
 
 import base64
+import contextlib
 import fnmatch
 import hashlib
 import io
@@ -57,10 +58,35 @@ class Bundle:
         return len(self.zip_bytes)
 
 
+NOT_A_PROJECT_HINT = "cd into your project's folder first, or start one with `kgpu init my-project`."
+
+
+def _home() -> Path | None:
+    try:
+        return Path.home().resolve()
+    except RuntimeError:  # no home folder could be determined
+        return None
+
+
+def check_project_folder(root: Path) -> None:
+    """Refuse the folders that are never a project: kgpu would read, and upload, everything below them."""
+    root = root.resolve()
+    if root == _home():
+        raise UsageError(f"{root} is your home folder, not a project: kgpu would send everything in it.",
+                         NOT_A_PROJECT_HINT)  # fmt: skip
+    if root.parent == root:
+        raise UsageError(f"{root} is the top of a drive, not a project: kgpu would send everything on it.",
+                         NOT_A_PROJECT_HINT)  # fmt: skip
+
+
 def find_project_root(start: Path) -> Path:
-    """Nearest directory at or above `start` holding kgpu.toml, pyproject.toml or .git; else `start` itself."""
+    """Nearest directory at or above `start` holding kgpu.toml, pyproject.toml or .git; else `start` itself.
+    The search stops below the home folder: a dotfiles repository makes it look like a project, and it is not."""
     start = start.resolve()
+    home = _home()
     for d in (start, *start.parents):
+        if d == home:
+            break
         if any((d / marker).exists() for marker in PROJECT_MARKERS):
             return d
     return start
@@ -96,10 +122,18 @@ def collect_files(root: Path, skip: tuple[Path, ...] = ()) -> list[str]:
     candidates = _git_files(root)
     if candidates is None:
         candidates = []
+        total = 0  # stop as soon as the folder is too big, rather than list (and later read) all of it
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
             for name in filenames:
-                candidates.append(Path(dirpath, name).relative_to(root).as_posix())
+                rel = Path(dirpath, name).relative_to(root).as_posix()
+                if excluded(rel):
+                    continue
+                with contextlib.suppress(OSError):  # e.g. a broken link: reading it later reports the problem
+                    total += os.path.getsize(os.path.join(dirpath, name))
+                if total > MAX_TOTAL_BYTES:
+                    raise _too_big()
+                candidates.append(rel)
     skipped = tuple(
         f"{d.resolve().relative_to(root.resolve()).as_posix()}/"
         for d in skip
@@ -108,7 +142,15 @@ def collect_files(root: Path, skip: tuple[Path, ...] = ()) -> list[str]:
     return sorted(p for p in candidates if not excluded(p) and not p.startswith(skipped))
 
 
+def _too_big() -> UsageError:
+    return UsageError(
+        f"The project is over {MAX_TOTAL_BYTES // 2**20} MB of files.",
+        "Move data and checkpoints out (use --data), or add them to .gitignore.",
+    )
+
+
 def build_bundle(root: Path, skip: tuple[Path, ...] = ()) -> Bundle:
+    check_project_folder(root)
     files = collect_files(root, skip)
     if not files:
         raise UsageError(f"No files to send in {root}.")
@@ -125,10 +167,7 @@ def build_bundle(root: Path, skip: tuple[Path, ...] = ()) -> Bundle:
                 )
             total += len(data)
             if total > MAX_TOTAL_BYTES:
-                raise UsageError(
-                    f"The project is over {MAX_TOTAL_BYTES // 2**20} MB of files.",
-                    "Move data and checkpoints out (use --data), or add them to .gitignore.",
-                )
+                raise _too_big()
             hashes[rel] = hashlib.sha256(data).hexdigest()
             info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
             info.external_attr = 0o644 << 16

@@ -20,7 +20,7 @@ from kgpu.config import Settings, default_warn_margin, load_settings, parse_dura
 from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter
 from kgpu.errors import EXIT_DETACHED, KgpuError, QuotaError, UsageError
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle
-from kgpu.packing import find_project_root
+from kgpu.packing import check_project_folder, find_project_root
 from kgpu.protocol import EventType, chain_continues
 from kgpu.redact import redact
 
@@ -244,6 +244,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         if not args.time:
             settings = replace(settings, time_limit_s=runs.SMOKE_TIME_S,
                                warn_margin_s=default_warn_margin(runs.SMOKE_TIME_S))  # fmt: skip
+    check_project_folder(root)
+    rep.info(f"project folder: {root}")
     kaggle = _connect(rep)
     gpus = 0 if args.smoke else args.gpus
     prepared = runs.prepare(kaggle, root, entry, list(args.script_args), gpus, settings, args.chain, args.smoke)
@@ -546,8 +548,10 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     rep = _reporter(args)
     root = Path(args.folder).resolve()
-    if not root.is_dir():
+    if root.exists() and not root.is_dir():
         raise UsageError(f"{args.folder} is not a folder.")
+    check_project_folder(root)
+    root.mkdir(parents=True, exist_ok=True)
     defaults = Settings()
     written = []
     template = resources.files("kgpu").joinpath("templates", "train.py").read_text(encoding="utf-8")
@@ -582,6 +586,8 @@ def cmd_shell(args: argparse.Namespace) -> int:
 
     rep = PlainReporter() if not args.json else JsonReporter()  # the prompt owns the terminal: no live panel
     root, settings = _project(args)
+    check_project_folder(root)
+    rep.info(f"project folder: {root}")
     gpu = args.gpus != 0
     kaggle = _connect(rep)
     before = kaggle.quota() if gpu else None

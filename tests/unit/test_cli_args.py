@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from kgpu import cli
@@ -35,3 +37,19 @@ def test_script_args_keep_their_own_double_dash() -> None:
 def test_double_dash_only_for_run() -> None:
     with pytest.raises(SystemExit):
         cli.main(["runs", "--", "x"])
+
+
+@pytest.mark.parametrize("command", [["run", "train.py"], ["shell"]])
+def test_run_and_shell_refuse_the_home_folder_before_logging_in(
+    command: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "train.py").write_text("print(1)\n")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    def no_login(rep: object) -> object:
+        raise AssertionError("connected to Kaggle before checking the folder")
+
+    monkeypatch.setattr(cli, "_connect", no_login)
+    assert cli.main([*command, "--plain"]) == 2
+    assert "home folder" in capsys.readouterr().err

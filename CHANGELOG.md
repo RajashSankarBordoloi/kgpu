@@ -13,6 +13,16 @@ All notable changes to kgpu are recorded here. The format follows
   chart now leaves a gap. If drawing the live view ever fails again, it falls back to a status line and the run
   is still followed to the end and its outputs downloaded.
 - `--json` output is valid JSON for infinite and NaN metrics: they are written as `null`.
+- `kgpu run`, `kgpu shell` and `kgpu init` refuse the home folder and the top of a drive, before logging in.
+  Run from the home folder, 0.1.x read every file under it (it looked stuck at "checking Kaggle login") and would
+  have uploaded a small one. The search for the project folder also stops below the home folder, so a dotfiles
+  repository or a stray `kgpu.toml` there no longer turns it into the project.
+- Packing a folder without git stops as soon as its files pass the 200 MB limit, instead of listing all of them.
+
+### Changed
+
+- `kgpu init my-project` creates the folder when it does not exist.
+- `kgpu run` and `kgpu shell` show the project folder before they start.
 
 ## [0.1.1] - 2026-12-19
 
