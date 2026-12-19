@@ -674,6 +674,23 @@ def cmd_stop(args: argparse.Namespace) -> int:
     if not args.yes and not _confirm(question, "cancel"):
         rep.info("not cancelled")
         return 0
+    if record.state == "QUEUED":
+        # A queued run has no session yet, and only a session can be cancelled (no API gives its id earlier;
+        # the log stream answers HTTP 400 until the run starts). So wait for the start, then cancel at once.
+        rep.info(
+            f"run {record.run_id} is still in Kaggle's queue. Kaggle can cancel a run only once it starts, "
+            "so kgpu waits for that and cancels it right away (queue time uses no quota; Ctrl-C stops waiting)"
+        )
+        try:
+            runs.wait_while_queued(
+                kaggle, record, lambda s: rep.info(f"still queued after {s / 60:.0f} min; waiting to cancel")
+            )
+        except KeyboardInterrupt:
+            rep.info(f"not cancelled: run {record.run_id} stays in the queue. Later: kgpu stop {record.run_id}")
+            return EXIT_DETACHED
+        if runs.refresh_state(kaggle, store, record).finished:
+            rep.info(f"run {record.run_id} ended before it could be cancelled ({record.state})")
+            return 0
     session_id = record.session_id or _discover_session(kaggle, record, store, wait_s=180)
     if session_id is None:
         raise UsageError("The run has not started yet, so Kaggle cannot cancel it yet.", "Try again in a minute.")

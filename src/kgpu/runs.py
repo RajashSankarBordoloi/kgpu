@@ -554,10 +554,11 @@ def wait_while_queued(
     on_wait: Callable[[float], None] | None = None,
     poll_s: float = QUEUE_POLL_S,
     clock: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
+    sleep: Callable[[float], None] | None = None,
 ) -> None:
     """Return once Kaggle no longer reports the run as QUEUED; on_wait(seconds queued) now and then meanwhile.
     Queue time counts from the push, so re-attaching later reports the whole wait."""
+    sleep = sleep or time.sleep  # looked up per call, not bound at import
     pushed = next((h["at"] for h in record.history if h.get("what") == "pushed"), None)
     already = max(0.0, (datetime.now(UTC) - datetime.fromisoformat(pushed)).total_seconds()) if pushed else 0.0
     start = clock() - already

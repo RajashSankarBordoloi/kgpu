@@ -6,6 +6,12 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `kgpu stop` on a run still waiting in Kaggle's queue no longer fails with "Kaggle refused the request (HTTP 400)"
+  after two minutes. Kaggle can cancel a run only once it has started, so kgpu now says so, waits for the start
+  (queue time uses no quota) and cancels it right away. Ctrl-C stops waiting and leaves the run queued.
+
 ## [0.2.2] - 2026-12-19
 
 ### Fixed
