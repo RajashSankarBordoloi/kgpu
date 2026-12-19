@@ -38,6 +38,8 @@ All notable changes to kgpu are recorded here. The format follows
 - `kgpu init my-project` creates the folder when it does not exist.
 - `kgpu run` and `kgpu shell` show the project folder before they start.
 - `kgpu doctor` says whether runs will show the live view or plain lines.
+- README: a section on using kgpu in an existing project (layouts, dependencies, working folder, outputs), the
+  order of steps for Kaggle Secrets, and links that also work on PyPI.
 
 ## [0.1.1] - 2026-12-19
 
