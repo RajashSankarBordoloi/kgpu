@@ -30,6 +30,21 @@ from kgpu.redact import redact
 
 T = TypeVar("T")
 
+LIST_PAGE_SIZE = 100  # the most Kaggle's list calls return per page
+
+
+@dataclass(frozen=True)
+class OwnItem:
+    kind: str  # "notebook" | "dataset"
+    ref: str  # owner/slug
+    updated: str  # YYYY-MM-DD, or "" when Kaggle did not say
+    size_bytes: int | None  # datasets only
+
+
+def _when(value: Any) -> str:
+    return value.strftime("%Y-%m-%d") if hasattr(value, "strftime") else ""
+
+
 GPU_SLOTS_FULL = "Maximum batch GPU session count"  # Kaggle's refusal of a 3rd GPU session (research 02, raw/g2)
 CONNECT_TIMEOUT_S = 15.0
 READ_TIMEOUT_S = 90.0
@@ -485,6 +500,74 @@ class Kaggle:
                 pass
             time.sleep(backoff_delay(attempt))
         raise NetworkError(f"Could not download {dest.name}.", "Check your internet connection, then run it again.")
+
+    # -- what kgpu left in the account (kgpu clean) ---------------------------------------------------------
+
+    def own_notebooks(self, prefix: str) -> list[OwnItem]:
+        """This account's notebooks (private ones included) whose slug starts with `prefix`."""
+        from kagglesdk.kernels.types.kernels_api_service import ApiListKernelsRequest
+        from kagglesdk.kernels.types.kernels_enums import KernelsListViewType
+
+        items: list[OwnItem] = []
+        page = 1
+        while True:
+            req = ApiListKernelsRequest()
+            # no search term: Kaggle's search left out matching notebooks (seen 2026-12-19); filter here instead
+            req.user, req.group = self.username, KernelsListViewType.PROFILE
+            req.page, req.page_size = page, LIST_PAGE_SIZE
+
+            def kernels_page(req: Any = req) -> Any:
+                return self._kernels.list_kernels(req)
+
+            found = self._call(kernels_page, retry=True).kernels or []
+            for k in found:
+                owner, _, slug = str(k.ref).partition("/")
+                if owner == self.username and slug.startswith(prefix):
+                    items.append(OwnItem("notebook", str(k.ref), _when(k.last_run_time), None))
+            if len(found) < LIST_PAGE_SIZE:
+                return items
+            page += 1
+
+    def own_datasets(self, prefix: str) -> list[OwnItem]:
+        """This account's datasets (private ones included) whose slug starts with `prefix`."""
+        from kagglesdk.datasets.types.dataset_api_service import ApiListDatasetsRequest
+        from kagglesdk.datasets.types.dataset_enums import DatasetSelectionGroup
+
+        items: list[OwnItem] = []
+        page = 1
+        while True:
+            req = ApiListDatasetsRequest()
+            req.group, req.page, req.page_size = DatasetSelectionGroup.DATASET_SELECTION_GROUP_MY, page, LIST_PAGE_SIZE
+
+            def datasets_page(req: Any = req) -> Any:
+                return self._datasets.list_datasets(req)
+
+            found = self._call(datasets_page, retry=True).datasets or []
+            for d in found:
+                owner, _, slug = str(d.ref).partition("/")
+                if owner == self.username and slug.startswith(prefix):
+                    items.append(OwnItem("dataset", str(d.ref), _when(d.last_updated), d.total_bytes))
+            if len(found) < LIST_PAGE_SIZE:
+                return items
+            page += 1
+
+    def delete(self, item: OwnItem) -> None:
+        """Delete a notebook (with all its versions and outputs) or a dataset. Cannot be undone."""
+        owner, slug = item.ref.split("/", 1)
+        if item.kind == "notebook":
+            from kagglesdk.kernels.types.kernels_api_service import ApiDeleteKernelRequest
+
+            kreq = ApiDeleteKernelRequest()
+            kreq.user_name, kreq.kernel_slug = owner, slug
+            error = self._call(lambda: self._kernels.delete_kernel(kreq), retry=False).error_message
+        else:
+            from kagglesdk.datasets.types.dataset_api_service import ApiDeleteDatasetRequest
+
+            dreq = ApiDeleteDatasetRequest()
+            dreq.owner_slug, dreq.dataset_slug = owner, slug
+            error = self._call(lambda: self._datasets.delete_dataset(dreq), retry=False).error
+        if error:
+            raise KaggleRefusedError(f"Kaggle did not delete {item.ref}: {redact(str(error))}")
 
     # -- datasets ---------------------------------------------------------------------------------------------
 

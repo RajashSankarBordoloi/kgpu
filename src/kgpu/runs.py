@@ -28,13 +28,14 @@ from kgpu.config import Settings
 from kgpu.errors import GpuSlotsBusyError, QuotaError, UsageError
 from kgpu.events import Event, parse_event
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
-from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, PushSpec
+from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, OwnItem, PushSpec
 from kgpu.launch import LaunchPlan, plan_launch
 from kgpu.packing import Bundle, build_bundle, inline_script, notebook_slug, render_job_script
 from kgpu.protocol import CHECKPOINT_DIRNAME, Env, EventType, JobPaths, KaggleJobApi, list_checkpoints, new_run_id
 
 RECORD_SCHEMA = 1
 STATUS_POLL_S = 5.0
+INPUTS_CACHE = "inputs.json"  # in the state dir: file hashes and what each dataset holds (inputs.HashCache)
 SMOKE_TIME_S = 300  # a --smoke run's default time limit: long enough to import, load data and take some steps
 
 # What Kaggle's CPU image raises at a script's first GPU-only step (seen there 2026-12-19; its torch is CPU-only).
@@ -282,7 +283,7 @@ def stage(
 ) -> Prepared:
     """Upload what the run needs besides the script (changed --data folders; the code itself when it is too large
     to inline) and build the job script."""
-    cache = HashCache(prepared.root / settings.state_dir / "inputs.json")
+    cache = HashCache(prepared.root / settings.state_dir / INPUTS_CACHE)
     resolved = resolve(kaggle, list(prepared.inputs), prepared.root.name, cache, info, on_bytes)
     config = {**prepared.config, "mounts": resolved.mounts, "inputs": resolved.provenance}
     sources = {
@@ -670,6 +671,21 @@ def pull(
 
 def _megabytes(n: int) -> str:
     return f"{n / 1e9:.2f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB"
+
+
+KGPU_PREFIX = "kgpu-"  # every notebook and dataset kgpu creates is named kgpu-...
+
+
+def leftovers(kaggle: Kaggle, root: Path, settings: Settings, everything: bool) -> list[OwnItem]:
+    """What `kgpu clean` offers to delete: this project's notebook and the datasets it uploaded (as recorded in
+    .kgpu/inputs.json), or with `everything` every kgpu-... notebook and dataset in the account."""
+    notebooks = kaggle.own_notebooks(KGPU_PREFIX)
+    datasets = kaggle.own_datasets(KGPU_PREFIX)
+    if everything:
+        return notebooks + datasets
+    notebook = f"{kaggle.username}/{settings.notebook or notebook_slug(root.name)}"
+    uploaded = set(HashCache(root / settings.state_dir / INPUTS_CACHE).datasets)
+    return [n for n in notebooks if n.ref == notebook] + [d for d in datasets if d.ref in uploaded]
 
 
 def manifest_in(dest: Path) -> dict[str, Any] | None:

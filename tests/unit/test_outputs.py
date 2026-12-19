@@ -115,3 +115,43 @@ def test_output_sizes(tmp_path: Path) -> None:
     (tmp_path / "a.bin").write_bytes(b"12345")
     (tmp_path / "sub" / "b.txt").write_bytes(b"xy")
     assert bootstrap.output_sizes(str(tmp_path)) == {"a.bin": 5, "sub/b.txt": 2}
+
+
+def test_clean_scope_is_this_projects_notebook_and_uploads(tmp_path: Path) -> None:
+    import json
+
+    from kgpu.kaggle_client import OwnItem
+
+    class Account:
+        username = "alice"
+
+        def own_notebooks(self, prefix: str) -> list[OwnItem]:
+            return [OwnItem("notebook", f"alice/{s}", "", None) for s in ("kgpu-proj", "kgpu-proj-two", "kgpu-x")]
+
+        def own_datasets(self, prefix: str) -> list[OwnItem]:
+            return [OwnItem("dataset", f"alice/{s}", "", 1) for s in ("kgpu-proj-data", "kgpu-proj-two-data")]
+
+    root = tmp_path / "proj"
+    (root / ".kgpu").mkdir(parents=True)
+    (root / ".kgpu" / runs.INPUTS_CACHE).write_text(json.dumps({"datasets": {"alice/kgpu-proj-data": {}}}))
+    mine = runs.leftovers(Account(), root, Settings(), everything=False)  # type: ignore[arg-type]
+    assert [i.ref for i in mine] == ["alice/kgpu-proj", "alice/kgpu-proj-data"]  # not kgpu-proj-two's
+    assert len(runs.leftovers(Account(), root, Settings(), everything=True)) == 5  # type: ignore[arg-type]
+
+
+def test_confirm_refuses_without_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    from kgpu import cli
+    from kgpu.errors import UsageError
+
+    class FakeTty(io.StringIO):
+        def isatty(self) -> bool:
+            return True  # what a redirected NUL stdin claims on Windows
+
+    monkeypatch.setattr(sys, "stdin", FakeTty(""))
+    with pytest.raises(UsageError, match="without confirmation") as refused:
+        cli._confirm("Delete?", "delete")
+    assert "--yes" in (refused.value.hint or "")
+    monkeypatch.setattr(sys, "stdin", FakeTty("y\n"))
+    assert cli._confirm("Delete?", "delete")

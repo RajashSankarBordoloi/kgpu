@@ -79,6 +79,20 @@ def _add_output_options(sp: argparse.ArgumentParser) -> None:
     sp.add_argument("--exclude", action="append", metavar="GLOBS", help="do not download these output files")
 
 
+def _confirm(question: str, verb: str) -> bool:
+    """Ask yes/no on the terminal. Without one, refuse: on Windows a redirected NUL stdin even claims to be a
+    terminal, so an empty read (EOF) is treated the same way."""
+    refusal = UsageError(f"Refusing to {verb} without confirmation.", f"Pass --yes to {verb} non-interactively.")
+    if not sys.stdin.isatty():
+        raise refusal
+    try:
+        answer = input(f"{question} [y/N] ")
+    except EOFError:
+        print(file=sys.stderr)
+        raise refusal from None
+    return answer.strip().lower() in ("y", "yes")
+
+
 def _fmt_hours(seconds: float) -> str:
     return f"{seconds / 3600:.2f} h"
 
@@ -484,6 +498,39 @@ def cmd_pull(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_clean(args: argparse.Namespace) -> int:
+    from kgpu import runs
+
+    rep = _reporter(args)
+    root, settings = _project(args)
+    kaggle = _connect(rep)
+    store = runs.RunStore(root, settings)
+    items = runs.leftovers(kaggle, root, settings, args.all)
+    if not items:
+        rep.info("nothing to clean: no kgpu notebooks or datasets " + ("in this account" if args.all else
+                 "from this project (kgpu clean --all lists every kgpu-... item in the account)"))  # fmt: skip
+        return 0
+    busy = {r.notebook for r in runs.iter_active(store)}
+    for item in items:
+        size = f"  {runs._megabytes(item.size_bytes)}" if item.size_bytes is not None else ""
+        note = "  (a run of this project is still active)" if item.ref in busy else ""
+        rep.info(f"{item.kind:<8}  {item.ref}  {item.updated or '-'}{size}{note}")
+    if any(item.ref in busy for item in items):
+        raise UsageError("A run of this project is still active.", "Wait for it to end, or `kgpu stop` it, first.")
+    what = f"these {len(items)} items" if len(items) > 1 else "this item"
+    question = f"Delete {what} from Kaggle? A notebook goes with all its versions and outputs. This cannot be undone."
+    if not args.yes and not _confirm(question, "delete"):
+        rep.info("nothing deleted")
+        return 0
+    deleted = []
+    for item in items:
+        kaggle.delete(item)
+        deleted.append(item.ref)
+        rep.info(f"deleted {item.kind} {item.ref}")
+    rep.result({"deleted": len(deleted)})
+    return 0
+
+
 def _discover_session(kaggle: Kaggle, record: Any, store: Any, wait_s: float) -> int | None:
     """Read the run's log from the start until its session event (the only source of a batch session id)."""
     from kgpu import runs
@@ -517,13 +564,10 @@ def cmd_stop(args: argparse.Namespace) -> int:
     if record.finished:
         rep.info(f"run {record.run_id} already ended ({record.state})")
         return 0
-    if not args.yes:
-        if not sys.stdin.isatty():
-            raise UsageError("Refusing to cancel without confirmation.", "Pass --yes to cancel non-interactively.")
-        answer = input(f"Cancel run {record.run_id} on Kaggle? Work not yet saved by the job is lost. [y/N] ")
-        if answer.strip().lower() not in ("y", "yes"):
-            rep.info("not cancelled")
-            return 0
+    question = f"Cancel run {record.run_id} on Kaggle? Work not yet saved by the job is lost."
+    if not args.yes and not _confirm(question, "cancel"):
+        rep.info("not cancelled")
+        return 0
     session_id = record.session_id or _discover_session(kaggle, record, store, wait_s=180)
     if session_id is None:
         raise UsageError("The run has not started yet, so Kaggle cannot cancel it yet.", "Try again in a minute.")
@@ -648,6 +692,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("run", nargs="?", help="run id or unique prefix (default: latest)")
     sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     add("runs", cmd_runs, "list this project's runs")
+    sp = add("clean", cmd_clean, "delete this project's notebook and uploaded datasets from Kaggle (asks first)")
+    sp.add_argument("--all", action="store_true", help="every kgpu-... notebook and dataset in the account")
+    sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     return p
 
 
