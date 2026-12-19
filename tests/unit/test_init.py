@@ -50,3 +50,14 @@ def test_init_needs_a_folder(tmp_path: Path) -> None:
 
     with pytest.raises(UsageError):
         _init(tmp_path / "missing")
+
+
+def test_examples_follow_kgpus_own_rules() -> None:
+    examples = Path(__file__).resolve().parents[2] / "examples"
+    scripts = sorted(examples.glob("*/train.py"))
+    assert scripts, "no examples found"
+    for script in scripts:
+        folder = script.parent
+        compile(script.read_text(encoding="utf-8"), str(script), "exec")
+        assert lint(folder, ["train.py"]) == [], script
+        assert plan_launch(folder, ("train.py",), None).launch == "torchrun", script
