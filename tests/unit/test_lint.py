@@ -43,3 +43,15 @@ def test_trainer_args_count_as_mixed_precision(tmp_path: Path) -> None:
     assert lint(tmp_path, files) == []
     files = _project(tmp_path, {"t.py": "args = TrainingArguments(bf16=True)\ntrainer = Trainer(model, args)\n"})
     assert [f.line for f in lint(tmp_path, files)] == [1, 0]  # bf16, and no fp16 found
+
+
+def test_notebook_findings_name_the_cell(tmp_path: Path) -> None:
+    import json
+
+    cells = [
+        {"cell_type": "markdown", "source": ["bf16 talk in prose is fine"]},
+        {"cell_type": "code", "source": ["!pip install x\n", "import torch\n"]},
+        {"cell_type": "code", "source": "model = torch.nn.DataParallel(net)\nloss.backward()"},
+    ]
+    files = _project(tmp_path, {"nb.ipynb": json.dumps({"cells": cells})})
+    assert [str(f).split(":")[0] for f in lint(tmp_path, files)] == ["nb.ipynb (cell 3)", "nb.ipynb"]

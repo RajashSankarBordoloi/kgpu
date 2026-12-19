@@ -7,6 +7,8 @@ Rules (design decision 2, each checked against the framework's own source):
 - PyTorch Lightning: starts its own DDP worker processes (default strategy "ddp") -> plain python
 - anything else: plain python; it sees both GPUs but likely uses one (the dashboard points this out)
 `--gpus` overrides: 0 = CPU session, 1 = one process, 2 = torchrun only when the code is DDP-capable.
+A notebook (.ipynb) runs its code cells in order with IPython, one process, so `!pip ...` and `%magic` lines work
+as they do in Jupyter, and output streams live (job/bootstrap.py converts it).
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ _ACCELERATE = re.compile(r"\bAccelerator\s*\(")
 @dataclass(frozen=True)
 class LaunchPlan:
     gpu: bool
-    launch: str  # "python" | "torchrun"
+    launch: str  # "python" | "torchrun" | "ipython" (notebooks)
     nproc: int
     reason: str
 
@@ -45,9 +47,14 @@ def _sources(root: Path, files: tuple[str, ...]) -> str:
     return "\n".join(texts)
 
 
-def plan_launch(root: Path, files: tuple[str, ...], gpus: int | None) -> LaunchPlan:
+def plan_launch(root: Path, files: tuple[str, ...], gpus: int | None, entry: str = "") -> LaunchPlan:
     if gpus is not None and gpus not in (0, 1, 2):
         raise UsageError("--gpus must be 0 (CPU), 1 or 2.")
+    if entry.endswith(".ipynb"):
+        if gpus == 2:
+            raise UsageError("A notebook runs as one process; for both GPUs, move the training code into a script.")
+        cells = "its code cells run in order with IPython (`!` and `%` lines work)"
+        return LaunchPlan(gpus != 0, "ipython", 1, f"notebook: {cells}" + (", CPU session" if gpus == 0 else ""))
     if gpus == 0:
         return LaunchPlan(False, "python", 1, "--gpus 0: CPU session (uses no GPU quota)")
     code = _sources(root, files)

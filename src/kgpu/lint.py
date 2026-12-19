@@ -37,9 +37,11 @@ class Finding:
     file: str
     line: int
     message: str
+    cell: int = 0  # notebooks: the code cell, counted from 1 like Jupyter's own cell order
 
     def __str__(self) -> str:
-        return f"{self.file}:{self.line}: {self.message}" if self.line else f"{self.file}: {self.message}"
+        where = f" (cell {self.cell})" if self.cell else f":{self.line}" if self.line else ""
+        return f"{self.file}{where}: {self.message}"
 
 
 def code_lines(source: str) -> list[str]:
@@ -55,22 +57,39 @@ def code_lines(source: str) -> list[str]:
     return lines
 
 
+def _source(path: Path) -> tuple[str, bool]:
+    """-> (Python source, is a notebook). A notebook's code cells are joined with a marker line per cell."""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix != ".ipynb":
+        return text, False
+    from kgpu.job.bootstrap import notebook_script  # one conversion, shared with the job
+
+    return notebook_script(text), True
+
+
+_CELL_MARK = re.compile(r"^# --- cell (\d+) ---$")
+
+
 def lint(root: Path, files: list[str]) -> list[Finding]:
     findings: list[Finding] = []
     trains = mixed = False
     first_training_file = ""
     for rel in files:
-        if not rel.endswith(".py"):
+        if not rel.endswith((".py", ".ipynb")):
             continue
         try:
-            lines = code_lines((root / rel).read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
+            source, notebook = _source(root / rel)
+        except (OSError, UnicodeDecodeError, ValueError):
             continue
+        raw, lines, cell = source.splitlines(), code_lines(source), 0
         for number, line in enumerate(lines, start=1):
+            mark = _CELL_MARK.match(raw[number - 1]) if notebook else None
+            cell = int(mark.group(1)) if mark else cell
+            where = {"line": 0, "cell": cell} if notebook else {"line": number}
             if _BF16.search(line):
-                findings.append(Finding(rel, number, BF16_MESSAGE))
+                findings.append(Finding(rel, message=BF16_MESSAGE, **where))
             if _DATA_PARALLEL.search(line):
-                findings.append(Finding(rel, number, DATA_PARALLEL_MESSAGE))
+                findings.append(Finding(rel, message=DATA_PARALLEL_MESSAGE, **where))
             if _TRAINS.search(line) and not trains:
                 trains, first_training_file = True, rel
             mixed = mixed or bool(_MIXED_PRECISION.search(line))

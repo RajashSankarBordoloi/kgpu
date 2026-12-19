@@ -237,7 +237,7 @@ def prepare(
     bundle = build_bundle(root, skip=tuple(Path(i.ref) for i in inputs if i.kind == "local"))
     if rel not in bundle.files:
         raise UsageError(f"{rel} is not part of the files kgpu sends (is it git-ignored?).")
-    plan = plan_launch(root, bundle.files, gpus)
+    plan = plan_launch(root, bundle.files, gpus, rel)
     run_id = new_run_id()
     config = {
         "run_id": run_id,

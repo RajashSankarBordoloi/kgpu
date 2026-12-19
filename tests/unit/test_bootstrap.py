@@ -66,3 +66,20 @@ def test_warn_targets_plain_python_is_only_the_script() -> None:
 def test_program_deadline_comes_before_the_fallback_signal() -> None:
     assert bootstrap.program_deadline(deadline=1000.0, warn_at=970.0) == 960.0  # short run: a third of the margin
     assert bootstrap.program_deadline(deadline=10_000.0, warn_at=9_400.0) == 9_340.0  # long run: at most 60 s
+
+
+def test_notebook_script_keeps_code_cells_in_order() -> None:
+    import json
+
+    nb = {
+        "cells": [
+            {"cell_type": "markdown", "source": ["# Title"]},
+            {"cell_type": "code", "source": ["!pip --version\n", "x = 1"]},
+            {"cell_type": "raw", "source": "ignored"},
+            {"cell_type": "code", "source": "%time print(x)"},
+        ]
+    }
+    script = bootstrap.notebook_script(json.dumps(nb))
+    assert script == "# --- cell 2 ---\n!pip --version\nx = 1\n\n# --- cell 4 ---\n%time print(x)\n"
+    command = bootstrap.child_command({"entry": "nb.ipynb", "args": ["--a"], "launch": "ipython", "nproc": 1})
+    assert command[1:3] == ["-m", "IPython"] and command[-3:] == [bootstrap.NOTEBOOK_SCRIPT, "--", "--a"]

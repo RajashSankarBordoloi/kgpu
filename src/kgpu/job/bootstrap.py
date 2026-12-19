@@ -277,8 +277,36 @@ class Sampler(threading.Thread):
 # -- the user's process -------------------------------------------------------------------------------------------
 
 
+NOTEBOOK_SCRIPT = posixpath.join(RUNTIME_DIR, "notebook.ipy")
+
+
+def notebook_script(text: str) -> str:
+    """A notebook's code cells, in order, as an IPython script (IPython runs `!cmd` and `%magic` lines in .ipy
+    files). Markdown and raw cells are left out; each cell is marked so tracebacks point at it."""
+    notebook = json.loads(text)
+    parts = []
+    for number, cell in enumerate(notebook.get("cells", []), start=1):
+        if cell.get("cell_type") != "code":
+            continue
+        source = cell.get("source", "")
+        parts.append(f"# --- cell {number} ---\n" + ("".join(source) if isinstance(source, list) else source))
+    return "\n\n".join(parts) + "\n"
+
+
 def child_command(config: dict[str, Any]) -> list[str]:
     entry = posixpath.join(WORK_DIR, config["entry"])
+    if config["launch"] == "ipython":
+        # "--": everything after it is the notebook's sys.argv (IPython parses options that follow the file name)
+        return [
+            sys.executable,
+            "-m",
+            "IPython",
+            "--no-banner",
+            "--colors=NoColor",
+            NOTEBOOK_SCRIPT,
+            "--",
+            *config["args"],
+        ]
     if config["launch"] == "torchrun":
         return [
             sys.executable,
@@ -651,6 +679,11 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             if image_from and image_to and image_from != image_to:
                 resumed.update(image_from=image_from, image_to=image_to)
             emit(EventType.RESUMED, **resumed)
+        if config["launch"] == "ipython":
+            with open(posixpath.join(WORK_DIR, config["entry"]), encoding="utf-8") as fh:
+                script = notebook_script(fh.read())
+            with open(NOTEBOOK_SCRIPT, "w", encoding="utf-8") as fh:
+                fh.write(script)
         sampler.start()
         if config.get("requirements") and os.path.isfile(posixpath.join(WORK_DIR, "requirements.txt")):
             t = time.time()

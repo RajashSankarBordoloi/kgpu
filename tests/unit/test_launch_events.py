@@ -62,3 +62,11 @@ def test_parse_event() -> None:
     assert parse_event("KGPU not json") is None
     assert parse_event('KGPU {"type":"done"}') is None  # no schema version
     assert parse_event('KGPU {"v":9,"type":"newthing","t":1}') is not None  # newer schema still readable
+
+
+def test_notebooks_run_with_ipython(tmp_path: Path) -> None:
+    plan = plan_launch(tmp_path, ("nb.ipynb",), None, "nb.ipynb")
+    assert (plan.gpu, plan.launch, plan.nproc) == (True, "ipython", 1)
+    assert not plan_launch(tmp_path, ("nb.ipynb",), 0, "nb.ipynb").gpu
+    with pytest.raises(UsageError, match="one process"):
+        plan_launch(tmp_path, ("nb.ipynb",), 2, "nb.ipynb")
