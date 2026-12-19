@@ -35,6 +35,11 @@ from kgpu.protocol import CHECKPOINT_DIRNAME, Env, EventType, JobPaths, KaggleJo
 
 RECORD_SCHEMA = 1
 STATUS_POLL_S = 5.0
+# A queued session has no log yet: Kaggle holds a log-stream request about 120 s, then answers 400 (seen when a T4
+# run waited for a machine). So following waits while the run is QUEUED, asking this often.
+QUEUE_POLL_S = 15.0
+QUEUE_FIRST_NOTICE_S = 30.0  # a normal start leaves the queue within seconds: say nothing before this
+QUEUE_NOTICE_EVERY_S = 120.0
 INPUTS_CACHE = "inputs.json"  # in the state dir: file hashes and what each dataset holds (inputs.HashCache)
 SMOKE_TIME_S = 300  # a --smoke run's default time limit: long enough to import, load data and take some steps
 
@@ -493,18 +498,42 @@ def _apply_event(record: RunRecord, event: Event) -> bool:
     return False
 
 
+def wait_while_queued(
+    kaggle: Kaggle,
+    record: RunRecord,
+    on_wait: Callable[[float], None] | None = None,
+    poll_s: float = QUEUE_POLL_S,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Return once Kaggle no longer reports the run as QUEUED; on_wait(seconds queued) now and then meanwhile.
+    Queue time counts from the push, so re-attaching later reports the whole wait."""
+    pushed = next((h["at"] for h in record.history if h.get("what") == "pushed"), None)
+    already = max(0.0, (datetime.now(UTC) - datetime.fromisoformat(pushed)).total_seconds()) if pushed else 0.0
+    start = clock() - already
+    next_notice = QUEUE_FIRST_NOTICE_S
+    while kaggle.status(record.ref, record.version)[0] == "QUEUED":
+        waited = clock() - start
+        if on_wait is not None and waited >= next_notice:
+            on_wait(waited)
+            next_notice = waited + QUEUE_NOTICE_EVERY_S
+        sleep(poll_s)
+
+
 def follow(
     kaggle: Kaggle,
     store: RunStore,
     record: RunRecord,
     on_line: Callable[[LogLine], None],
     on_event: Callable[[Event], None],
+    on_wait: Callable[[float], None] | None = None,
 ) -> None:
     """Stream the run's log until it ends; persist every line; keep the record current.
 
     Lines after the `done` event come from Kaggle's own post-processing (notebook-to-HTML conversion and its
     warnings), not from the user's program: they are saved to the log file but not shown.
     """
+    wait_while_queued(kaggle, record, on_wait)
     program_done = False
     with store.log_path(record.run_id).open("w", encoding="utf-8") as log:
         for chunk in kaggle.stream_logs(record.ref, record.version):

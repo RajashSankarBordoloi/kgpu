@@ -2,6 +2,7 @@ import hashlib
 import io
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -155,3 +156,41 @@ def test_confirm_refuses_without_an_answer(monkeypatch: pytest.MonkeyPatch) -> N
     assert "--yes" in (refused.value.hint or "")
     monkeypatch.setattr(sys, "stdin", FakeTty("y\n"))
     assert cli._confirm("Delete?", "delete")
+
+
+def test_following_waits_while_queued_and_reports_now_and_then() -> None:
+    from kgpu import runs
+
+    states = iter(["QUEUED"] * 12 + ["RUNNING"])
+    now = [0.0]
+
+    class FakeKaggle:
+        def status(self, ref: object, version: int) -> tuple[str, str]:
+            return next(states), ""
+
+    def sleep(s: float) -> None:
+        now[0] += s
+
+    record = SimpleNamespace(ref=None, version=1, history=[])
+    notices: list[float] = []
+    runs.wait_while_queued(FakeKaggle(), record, notices.append, poll_s=15, clock=lambda: now[0], sleep=sleep)  # type: ignore[arg-type]
+    assert notices == [30.0, 150.0]  # first after 30 s (a normal start says nothing), then every 2 min
+    assert now[0] == 12 * 15  # returned as soon as the run left the queue
+
+
+def test_queue_time_counts_from_the_push() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from kgpu import runs
+
+    states = iter(["QUEUED", "RUNNING"])
+
+    class FakeKaggle:
+        def status(self, ref: object, version: int) -> tuple[str, str]:
+            return next(states), ""
+
+    pushed = (datetime.now(UTC) - timedelta(minutes=40)).isoformat(timespec="seconds")
+    record = SimpleNamespace(ref=None, version=1, history=[{"at": pushed, "what": "pushed"}])
+    notices: list[float] = []
+    runs.wait_while_queued(FakeKaggle(), record, notices.append, clock=lambda: 0.0, sleep=lambda _s: None)  # type: ignore[arg-type]
+    assert len(notices) == 1 and 39 * 60 <= notices[0] <= 41 * 60  # re-attached after 40 min: says 40, not 0

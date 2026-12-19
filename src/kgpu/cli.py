@@ -167,8 +167,14 @@ def _follow_to_end(
     own_quota=False leaves out the run's GPU quota figure (runs side by side share the counter; see --parallel)."""
     from kgpu import runs
 
+    def queued(seconds: float) -> None:
+        rep.info(
+            f"waiting for a Kaggle machine: queued {seconds / 60:.0f} min (queue time uses no quota; "
+            "Ctrl-C detaches and the run stays in the queue)"
+        )
+
     try:
-        runs.follow(kaggle, store, record, rep.line, rep.event)
+        runs.follow(kaggle, store, record, rep.line, rep.event, queued)
     except KeyboardInterrupt:
         rep.close()
         _detach_message(rep, record.run_id)
