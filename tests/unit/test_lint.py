@@ -71,3 +71,10 @@ def test_docstrings_are_prose_but_config_strings_count(tmp_path: Path) -> None:
         },
     )
     assert [f.line for f in lint(tmp_path, files)] == [5]
+
+
+def test_fp16_switched_on_by_an_expression_counts(tmp_path: Path) -> None:
+    files = _project(tmp_path, {"t.py": "args = TrainingArguments(fp16=torch.cuda.is_available())\nTrainer(m, args)\n"})
+    assert lint(tmp_path, files) == []
+    files = _project(tmp_path, {"t.py": "args = TrainingArguments(fp16=False)\nTrainer(m, args)\n"})
+    assert [f.message.split(":")[0] for f in lint(tmp_path, files)] == ["no mixed precision found"]

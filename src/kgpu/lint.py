@@ -28,7 +28,7 @@ NO_AMP_MESSAGE = (
     "(torch.autocast('cuda', torch.float16) + GradScaler)"
 )
 _MIXED_PRECISION = re.compile(
-    r"autocast|GradScaler|\bfp16\s*=\s*True|precision\s*=\s*[\"']?16|16-mixed|mixed_precision|\bfloat16\b|\.half\s*\("
+    r"autocast|GradScaler|\bfp16\s*=\s*(?!False\b)|precision\s*=\s*[\"']?16|16-mixed|mixed_precision|\bfloat16\b|\.half\s*\("
 )
 
 
