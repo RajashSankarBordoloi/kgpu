@@ -31,10 +31,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from kgpu.protocol import Env
+from kgpu.protocol import CHECKPOINT_DIRNAME, CHECKPOINT_NAME, Env, checkpoint_name, list_checkpoints
 
-CHECKPOINT_DIRNAME = "checkpoints"
-_NAME = re.compile(r"^ckpt-(\d{9,})\.pt$")
 _UNITS = {"s": 1, "m": 60, "h": 3600}
 
 
@@ -81,6 +79,11 @@ def _set_rng_state(state: dict[str, Any]) -> None:
         torch.cuda.set_rng_state_all(state["cuda"])
     if "numpy" in state and "numpy" in sys.modules:
         sys.modules["numpy"].random.set_state(state["numpy"])
+
+
+def _step_of(path: Path) -> int:
+    match = CHECKPOINT_NAME.match(path.name)
+    return int(match.group(1)) if match else -1
 
 
 class Checkpointer:
@@ -154,7 +157,7 @@ class Checkpointer:
             if obj is not None:
                 state[key] = (_unwrap(obj) if key == "model" else obj).state_dict()
         self.directory.mkdir(parents=True, exist_ok=True)
-        final = self.directory / f"ckpt-{int(step):09d}.pt"
+        final = self.directory / checkpoint_name(step)
         tmp = final.with_name(final.name + ".tmp")
         with open(tmp, "wb") as fh:
             torch.save(state, fh)
@@ -170,10 +173,7 @@ class Checkpointer:
 
     @staticmethod
     def _list(directory: Path) -> list[Path]:
-        if not directory.is_dir():
-            return []
-        found = [p for p in directory.iterdir() if _NAME.match(p.name)]
-        return sorted(found, key=lambda p: int(_NAME.match(p.name).group(1)))  # type: ignore[union-attr]
+        return [directory / name for name in list_checkpoints(str(directory))]
 
     def candidates(self) -> list[Path]:
         """Checkpoints to resume from, newest step last: this run's folder and the previous chained run's."""
@@ -182,7 +182,7 @@ class Checkpointer:
         if resume:
             dirs += [Path(resume) / CHECKPOINT_DIRNAME, Path(resume)]
         found = {p.resolve(): p for d in dirs for p in self._list(d)}
-        return sorted(found.values(), key=lambda p: int(_NAME.match(p.name).group(1)))  # type: ignore[union-attr]
+        return sorted(found.values(), key=_step_of)
 
     def load_latest(self, *, model: Any = None, optimizer: Any = None, scheduler: Any = None,
                     scaler: Any = None, map_location: Any = "cpu") -> int:  # fmt: skip

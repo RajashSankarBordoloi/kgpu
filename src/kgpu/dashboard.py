@@ -71,6 +71,31 @@ def _gpu_summary(gpus: list[dict[str, Any]]) -> str:
     return " | ".join(parts)
 
 
+def chain_notices(event: Event) -> list[tuple[str, str]]:
+    """What a chained run's events mean for the user, as (level "info" | "warn", message); shared by reporters."""
+    d = event.data
+    if event.type == EventType.PHASE and d.get("name") == "wait_previous":
+        return [("info", f"waiting for the previous run (version {d.get('version')}) to end before resuming")]
+    if event.type == EventType.RESUMED:
+        notes = [("info", f"resumed from session {d.get('from_session')}: {', '.join(d.get('files') or [])}")]
+        if d.get("image_from"):
+            notes.append(
+                (
+                    "warn",
+                    "Kaggle's software image changed since the previous run "
+                    f"({str(d['image_from'])[-12:]} -> {str(d.get('image_to'))[-12:]}); "
+                    "if resuming misbehaves, compare `packages` in the two runs' kgpu_manifest.json",
+                )
+            )
+        return notes
+    if event.type == EventType.HANDOFF:
+        where = f"chain run {d.get('index')}/{d.get('total')}"
+        if d.get("ok"):
+            return [("info", f"time limit reached; the job started {where} (version {d.get('version')})")]
+        return [("warn", f"the job could not start {where}: {d.get('reason')}")]
+    return []
+
+
 class PlainReporter:
     def __init__(self, out: TextIO | None = None, err: TextIO | None = None) -> None:
         self.out = out or sys.stdout
@@ -88,6 +113,8 @@ class PlainReporter:
 
     def event(self, event: Event) -> None:
         d = event.data
+        for level, message in chain_notices(event):
+            (self.warn if level == "warn" else self.info)(message)
         if event.type == EventType.SESSION:
             gpus = d.get("gpus") or []
             hw = ", ".join(str(g.get("name")) for g in gpus) or "CPU only"
@@ -187,6 +214,8 @@ class RichReporter:
 
     def event(self, event: Event) -> None:
         d = event.data
+        for level, message in chain_notices(event):
+            (self.warn if level == "warn" else self.info)(message)
         if event.type == EventType.SESSION:
             self._static = {int(g["index"]): g for g in d.get("gpus") or [] if "index" in g}
             self._status = f"running (session {d.get('session_id')})"
@@ -194,6 +223,8 @@ class RichReporter:
             self._start_live()
         elif event.type == EventType.PHASE and d.get("name") == "install":
             self._status = "installing requirements.txt"
+        elif event.type == EventType.PHASE and d.get("name") == "wait_previous":
+            self._status = "waiting for the previous run to end"
         elif event.type == EventType.START:
             self._status = "running your program"
             self.info("started: " + " ".join(str(c) for c in d.get("cmd", [])))

@@ -10,7 +10,10 @@ What it does, in order:
  5. runs the user's command as a child process (plain python, or torchrun for multi-GPU);
  6. sends the child SIGTERM shortly before the time limit (Kaggle itself kills with no signal) and exposes the
     deadline as KGPU_DEADLINE so training code can checkpoint and stop cleanly;
- 7. writes kgpu_manifest.json (provenance) and a `done` event, and exits with the child's exit code.
+ 7. in a chain (`kgpu run --chain N`), when the program stopped cleanly at the time limit, pushes the chain's next
+    run itself (so no PC needs to stay online); that run waits for this session to end, then fetches and verifies
+    the newest checkpoint;
+ 8. writes kgpu_manifest.json (provenance) and a `done` event, and exits with the child's exit code.
 
 Every event is one stdout line in the format defined in protocol.py.
 """
@@ -37,8 +40,22 @@ from typing import Any
 
 try:  # names from kgpu/protocol.py, which the client prepends to this script
     EVENT_PREFIX, SCHEMA_VERSION, EventType, Env, JobPaths, KaggleJobApi  # noqa: B018
+    CHECKPOINT_DIRNAME, CONFIG_ASSIGNMENT, chain_continues, config_line, list_checkpoints, new_run_id  # noqa: B018
 except NameError:  # pragma: no cover - imported as a module (tests, type checking)
-    from kgpu.protocol import EVENT_PREFIX, SCHEMA_VERSION, Env, EventType, JobPaths, KaggleJobApi
+    from kgpu.protocol import (
+        CHECKPOINT_DIRNAME,
+        CONFIG_ASSIGNMENT,
+        EVENT_PREFIX,
+        SCHEMA_VERSION,
+        Env,
+        EventType,
+        JobPaths,
+        KaggleJobApi,
+        chain_continues,
+        config_line,
+        list_checkpoints,
+        new_run_id,
+    )
 
 WORK_DIR = JobPaths.WORK_DIR
 INPUT_DIR = JobPaths.INPUT_DIR
@@ -382,12 +399,78 @@ def job_token() -> str | None:
         return fh.read().strip() or None
 
 
+class _Transient(Exception):
+    """A request that may succeed if repeated (network failure, 5xx, 429)."""
+
+
+def rpc(method: str, body: dict[str, Any], token: str, attempts: int = 5) -> dict[str, Any]:
+    """POST one kagglesdk RPC with the job's token and return the JSON answer. Retries only transient failures;
+    pass attempts=1 for a call that must not be repeated blindly (SaveKernel starts a run)."""
+    req_body = json.dumps(body).encode()
+    for attempt in range(attempts):
+        req = urllib.request.Request(
+            f"{KaggleJobApi.BASE_URL}/{method}",
+            data=req_body,
+            method="POST",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                answer: dict[str, Any] = json.loads(resp.read() or b"{}")
+                return answer
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 and exc.code != 429:
+                detail = exc.read(300).decode("utf-8", "replace").replace(token, "<token>")
+                raise RuntimeError(f"{method.rsplit('/', 1)[-1]} refused (HTTP {exc.code}): {detail}") from None
+            failure: Exception = _Transient(f"HTTP {exc.code}")
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            failure = _Transient(str(exc))
+        if attempt + 1 < attempts:
+            time.sleep(min(30, 2**attempt))
+    raise failure
+
+
+def _kernel_body(notebook: str, version: int | None = None) -> dict[str, Any]:
+    owner, slug = notebook.split("/", 1)
+    body: dict[str, Any] = {"userName": owner, "kernelSlug": slug}
+    if version is not None:
+        body["versionLabel"] = f"v{version}"
+    return body
+
+
+def _status_name(answer: dict[str, Any]) -> str:
+    """Kaggle sends the enum name ("RUNNING"; seen on the wire); kagglesdk also accepts a prefixed form."""
+    return str(answer.get("status") or "QUEUED").removeprefix("KERNEL_WORKER_STATUS_")
+
+
+HANDOFF_WAIT_S = 1800.0  # how long a successor waits for its predecessor's session to end (normally ~30 s)
+WAIT_POLL_S = 10.0
+
+
+def wait_for_previous(notebook: str, version: int, token: str, timeout_s: float = HANDOFF_WAIT_S) -> None:
+    """Block until the previous run's session has ended: its outputs (the checkpoint) exist only from then on.
+    A predecessor that did not end COMPLETE stops this run rather than resuming from something unknown."""
+    deadline = time.time() + timeout_s
+    while True:
+        state = _status_name(rpc(KaggleJobApi.SESSION_STATUS, _kernel_body(notebook, version), token))
+        if state == "COMPLETE":
+            return
+        if state in ("ERROR", "CANCEL_REQUESTED", "CANCEL_ACKNOWLEDGED"):
+            raise RuntimeError(f"the previous run (version {version}) ended {state}; not resuming from it")
+        if time.time() > deadline:
+            raise RuntimeError(f"the previous run (version {version}) was still {state} after {timeout_s / 60:.0f} min")
+        time.sleep(WAIT_POLL_S)
+
+
 def fetch_resume(resume: dict[str, Any]) -> list[str]:
     """Fetch the previous chained run's outputs with the job's own Kaggle token, keep only the checkpoint files
     the client listed, and verify each SHA-256 against what the client downloaded. Mismatch -> stop the run."""
     token = job_token()
     if not token:
         raise RuntimeError(f"no Kaggle token in this session ({KaggleJobApi.TOKEN_ENV}); cannot fetch the checkpoint")
+    if resume.get("version"):
+        emit(EventType.PHASE, name="wait_previous", version=resume["version"])
+        wait_for_previous(resume["notebook"], int(resume["version"]), token)
     zpath = _PREVIOUS_ZIP
     body = json.dumps({"kernelSessionId": int(resume["session_id"])}).encode()
     _download(f"{KaggleJobApi.BASE_URL}/{KaggleJobApi.OUTPUT_ZIP}", zpath, token, body)
@@ -410,11 +493,112 @@ def fetch_resume(resume: dict[str, Any]) -> list[str]:
     return fetched
 
 
+def newest_checkpoint() -> dict[str, str]:
+    """The newest checkpoint in the job's checkpoint folder (kgpu.Checkpointer's default), as {path: sha256}."""
+    folder = posixpath.join(WORK_DIR, CHECKPOINT_DIRNAME)
+    names = list_checkpoints(folder)[-1:]
+    found = {}
+    for name in names:
+        digest = hashlib.sha256()
+        with open(posixpath.join(folder, name), "rb") as fh:
+            while chunk := fh.read(1 << 20):
+                digest.update(chunk)
+        found[f"{CHECKPOINT_DIRNAME}/{name}"] = digest.hexdigest()
+    return found
+
+
+def own_version(notebook: str, source: str, token: str, max_back: int = 20) -> int:
+    """This session's version number. Kaggle does not expose it in the session, so find the newest version whose
+    saved code is exactly this script (each run's script is unique: it embeds the run id)."""
+    current = rpc(KaggleJobApi.GET_KERNEL, _kernel_body(notebook), token).get("metadata", {})
+    newest = int(current.get("currentVersionNumber") or 0)
+    for version in range(newest, max(0, newest - max_back), -1):
+        blob = rpc(KaggleJobApi.GET_KERNEL, _kernel_body(notebook, version), token).get("blob", {})
+        if blob.get("source") == source:
+            return version
+    raise RuntimeError(f"could not find this run among the last {max_back} versions of {notebook}")
+
+
+def _seconds(duration: Any) -> float:
+    """Kaggle sends durations as JSON strings such as "240.549s"."""
+    text = str(duration or "0s")
+    return float(text[:-1]) if text.endswith("s") else float(text)
+
+
+def quota_left_s(token: str) -> float:
+    gpu = rpc(KaggleJobApi.QUOTA, {}, token).get("gpuQuota", {})
+    return _seconds(gpu.get("totalTimeAllowed")) - _seconds(gpu.get("timeUsed"))
+
+
+def successor_script(source: str, config: dict[str, Any]) -> str:
+    """This job's own script with only its config line replaced (code, runtime and payload stay byte-identical)."""
+    lines = source.split("\n")
+    at = [i for i, line in enumerate(lines) if line.startswith(CONFIG_ASSIGNMENT)]
+    if len(at) != 1:
+        raise RuntimeError("cannot find the config line in this job's own script")
+    lines[at[0]] = config_line(config)
+    return "\n".join(lines)
+
+
+def handoff(config: dict[str, Any], exit_code: int, reached: bool, script_path: str) -> dict[str, Any] | None:
+    """Push the chain's next run when this one stopped cleanly at its time limit. -> the `handoff` event fields,
+    or None when the chain is not meant to continue. Never raises: a failed hand-off is reported, not fatal."""
+    chain = config.get("chain")
+    if not chain or not chain_continues(exit_code, reached, int(chain["index"]), int(chain["total"])):
+        return None
+    result: dict[str, Any] = {"ok": False, "index": chain["index"], "total": chain["total"]}
+    try:
+        files = newest_checkpoint()
+        if not files:
+            raise RuntimeError(f"no checkpoint in {CHECKPOINT_DIRNAME}/ (save one with kgpu.Checkpointer)")
+        token = job_token()
+        if not token:
+            raise RuntimeError(f"no Kaggle token in this session ({KaggleJobApi.TOKEN_ENV})")
+        push = dict(chain["push"])
+        notebook = push["slug"]
+        if push.get("enableGpu"):
+            left = quota_left_s(token)
+            if left < float(chain.get("min_quota_s", 0)):
+                raise RuntimeError(f"only {left / 60:.0f} min of GPU quota left this week")
+        with open(script_path, encoding="utf-8") as fh:
+            source = fh.read()
+        version = own_version(notebook, source, token)
+        successor = {
+            **config,
+            "run_id": new_run_id(),
+            "resume": {"session_id": session_id(), "notebook": notebook, "version": version, "files": files},
+            "chain": {**chain, "index": int(chain["index"]) + 1},
+        }
+        image = os.environ.get(KaggleJobApi.IMAGE_ENV)
+        successor["resume"]["image"] = image
+        if image:
+            # Documented as pinning the image; NOT observably honoured by Kaggle (research: a made-up digest was
+            # accepted and ignored), so the successor also compares images itself and reports a change.
+            push["dockerImage"] = image
+        before = int(rpc(KaggleJobApi.GET_KERNEL, _kernel_body(notebook), token)["metadata"]["currentVersionNumber"])
+        try:
+            answer = rpc(KaggleJobApi.SAVE_KERNEL, {**push, "text": successor_script(source, successor)}, token, 1)
+        except _Transient:  # did it land anyway? (never push twice: that would start two runs)
+            time.sleep(10)
+            after = rpc(KaggleJobApi.GET_KERNEL, _kernel_body(notebook), token)["metadata"]["currentVersionNumber"]
+            if int(after) <= before:
+                raise
+            answer = {"versionNumber": int(after)}
+        if answer.get("error"):
+            raise RuntimeError(f"Kaggle did not accept the push: {answer['error']}")
+        result.update(ok=True, run_id=successor["run_id"], version=answer.get("versionNumber"), files=files)
+        result["index"] = successor["chain"]["index"]
+    except Exception as exc:  # reported in the event; the attached client may still start the next run
+        result["reason"] = f"{type(exc).__name__}: {exc}"
+    return result
+
+
 # -- main ---------------------------------------------------------------------------------------------------------
 
 
-def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str]) -> int:
+def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], script_path: str = "") -> int:
     started = time.time()
+    original = json.loads(json.dumps(config))  # as received: the basis for a chain's next run
     static = gpus_static()
     emit(
         EventType.SESSION,
@@ -438,7 +622,11 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str]) ->
         if config.get("resume"):
             fetched = fetch_resume(config["resume"])
             config.setdefault("env", {})[Env.RESUME_DIR] = JobPaths.RESUME_DIR
-            emit(EventType.RESUMED, from_session=config["resume"]["session_id"], files=fetched)
+            resumed: dict[str, Any] = {"from_session": config["resume"]["session_id"], "files": fetched}
+            image_from, image_to = config["resume"].get("image"), os.environ.get(KaggleJobApi.IMAGE_ENV)
+            if image_from and image_to and image_from != image_to:
+                resumed.update(image_from=image_from, image_to=image_to)
+            emit(EventType.RESUMED, **resumed)
         sampler.start()
         if config.get("requirements") and os.path.isfile(posixpath.join(WORK_DIR, "requirements.txt")):
             t = time.time()
@@ -454,6 +642,9 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str]) ->
         emit(EventType.PHASE, name="run", deadline=round(deadline), warn_at=round(warn_at))
         exit_code, warned = run_child(config, deadline, warn_at)
         reached = warned or time.time() >= program_deadline(deadline, warn_at)  # stopped for the time limit
+        handed = handoff(original, exit_code, reached, script_path)
+        if handed is not None:
+            emit(EventType.HANDOFF, **handed)
     except Exception as exc:  # report bootstrap failures as an event, then fail the session
         emit(EventType.ERROR, message=f"{type(exc).__name__}: {exc}")
         exit_code = 1
@@ -479,6 +670,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str]) ->
             "deadline_signal_sent": warned,
             "time_limit_reached": reached,
             "resumed_from": (config.get("resume") or {}).get("session_id"),
+            "chain": {k: v for k, v in (config.get("chain") or {}).items() if k != "push"} or None,
         }
         with open(posixpath.join(WORK_DIR, JobPaths.MANIFEST), "w", encoding="utf-8") as fh:
             json.dump(manifest, fh, indent=1)
@@ -493,4 +685,4 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str]) ->
 
 
 if __name__ == "__main__":
-    sys.exit(main(KGPU_CONFIG, KGPU_PAYLOAD, KGPU_RUNTIME))  # type: ignore[name-defined]  # noqa: F821
+    sys.exit(main(KGPU_CONFIG, KGPU_PAYLOAD, KGPU_RUNTIME, __file__))  # type: ignore[name-defined]  # noqa: F821

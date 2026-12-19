@@ -258,12 +258,9 @@ class Kaggle:
             raise
         return int(r.metadata.current_version_number or 0) or None
 
-    def push(self, spec: PushSpec) -> int:
-        """Save the code as a new version and start running it. Returns the version number.
-
-        Not retried blindly (a repeat would start a second run). After a network failure the notebook's version
-        number is re-read: if it moved past the version seen before the push, that push did land.
-        """
+    @staticmethod
+    def save_request(spec: PushSpec) -> Any:
+        """The SDK request that saves and runs one version (also the source of a chained job's own pushes)."""
         from kagglesdk.kernels.types.kernels_api_service import ApiSaveKernelRequest
 
         req = ApiSaveKernelRequest()
@@ -285,7 +282,22 @@ class Kaggle:
             req.session_timeout_seconds = int(spec.timeout_s)
         if spec.docker_image:
             req.docker_image = spec.docker_image
+        return req
 
+    @classmethod
+    def save_fields(cls, spec: PushSpec) -> dict[str, Any]:
+        """The request as its JSON wire fields, without the code: what a chained job sends to push its successor."""
+        fields: dict[str, Any] = cls.save_request(spec).to_dict()
+        fields.pop("text", None)
+        return fields
+
+    def push(self, spec: PushSpec) -> int:
+        """Save the code as a new version and start running it. Returns the version number.
+
+        Not retried blindly (a repeat would start a second run). After a network failure the notebook's version
+        number is re-read: if it moved past the version seen before the push, that push did land.
+        """
+        req = self.save_request(spec)
         before = self.current_version(spec.ref)
         try:
             r = self._call(lambda: self._kernels.save_kernel(req), retry=False)

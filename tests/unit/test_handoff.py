@@ -1,0 +1,330 @@
+"""The unattended chain: a job pushing its own successor, and the client following the chain."""
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from kgpu import protocol
+from kgpu.dashboard import chain_notices
+from kgpu.events import Event
+from kgpu.job import bootstrap
+from kgpu.packing import render_job_script
+
+NOTEBOOK = "alice/kgpu-demo"
+IMAGE = "gcr.io/kaggle-gpu-images/python@sha256:" + "ab" * 32
+
+
+def _config(index: int = 1, total: int = 3) -> dict[str, Any]:
+    push = {"slug": NOTEBOOK, "newTitle": "kgpu-demo", "enableGpu": True, "machineShape": "NvidiaTeslaT4"}
+    return {
+        "run_id": "20261219-000000-aaaa",
+        "code": {"kind": "inline", "sha256": "0" * 64},
+        "chain": {"index": index, "total": total, "push": push, "min_quota_s": 600},
+    }
+
+
+def _config_of(script: str) -> dict[str, Any]:
+    namespace: dict[str, Any] = {}
+    exec(next(line for line in script.splitlines() if line.startswith("KGPU_CONFIG")), {"_kgpu_json": json}, namespace)
+    return dict(namespace["KGPU_CONFIG"])
+
+
+# -- protocol rules -------------------------------------------------------------------------------------------------
+
+
+def test_chain_continues_only_after_a_clean_stop_at_the_limit() -> None:
+    assert protocol.chain_continues(0, True, 1, 3)
+    assert not protocol.chain_continues(0, True, 3, 3)  # chain used up
+    assert not protocol.chain_continues(0, False, 1, 3)  # finished on its own
+    assert not protocol.chain_continues(1, True, 1, 3)  # failed
+    assert not protocol.chain_continues(None, True, 1, 3)
+
+
+def test_list_checkpoints_orders_by_step(tmp_path: Path) -> None:
+    for name in ("ckpt-000000200.pt", "ckpt-000000010.pt", "ckpt-1000000000.pt", "ckpt-1.pt", "x.pt"):
+        (tmp_path / name).write_bytes(b"")
+    assert protocol.list_checkpoints(str(tmp_path)) == ["ckpt-000000010.pt", "ckpt-000000200.pt", "ckpt-1000000000.pt"]
+    assert protocol.list_checkpoints(str(tmp_path / "missing")) == []
+
+
+def test_successor_script_changes_only_the_config_line() -> None:
+    source = render_job_script(_config(), "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==")
+    changed = {**_config(), "run_id": "next", "resume": {"session_id": 7, "ok": True, "none": None}}
+    out = bootstrap.successor_script(source, changed)
+    assert _config_of(out) == changed
+    before, after = source.splitlines(), out.splitlines()
+    assert len(before) == len(after)
+    assert [i for i, (a, b) in enumerate(zip(before, after, strict=True)) if a != b] == [
+        next(i for i, line in enumerate(before) if line.startswith(protocol.CONFIG_ASSIGNMENT))
+    ]
+
+
+# -- the job's hand-off -------------------------------------------------------------------------------------------
+
+
+class FakeKaggle:
+    """Answers the job's RPCs like Kaggle did in the probes (raw JSON wire fields)."""
+
+    def __init__(self, source: str, own_version: int = 4, newest: int = 5, quota_used: str = "100s") -> None:
+        self.versions = {v: f"other code {v}" for v in range(1, newest + 1)}
+        self.versions[own_version] = source
+        self.newest = newest
+        self.quota_used = quota_used
+        self.saved: list[dict[str, Any]] = []
+        self.save_failures: list[Exception] = []
+
+    def __call__(self, method: str, body: dict[str, Any], token: str, attempts: int = 5) -> dict[str, Any]:
+        assert token == "in-job-token"
+        if method == protocol.KaggleJobApi.GET_KERNEL:
+            if "versionLabel" in body:
+                return {"blob": {"source": self.versions[int(body["versionLabel"][1:])]}}
+            return {"metadata": {"currentVersionNumber": self.newest}}
+        if method == protocol.KaggleJobApi.QUOTA:
+            return {"gpuQuota": {"timeUsed": self.quota_used, "totalTimeAllowed": "108000s"}}
+        if method == protocol.KaggleJobApi.SAVE_KERNEL:
+            assert attempts == 1  # a push is never retried blindly
+            self.saved.append(body)
+            self.newest += 1
+            if self.save_failures:
+                raise self.save_failures.pop(0)
+            return {"versionNumber": self.newest}
+        raise AssertionError(method)
+
+
+@pytest.fixture
+def job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path]:
+    work = tmp_path / "working"
+    (work / "checkpoints").mkdir(parents=True)
+    (work / "checkpoints" / "ckpt-000000191.pt").write_bytes(b"weights")
+    monkeypatch.setattr(bootstrap, "WORK_DIR", str(work))
+    token = tmp_path / "token"
+    token.write_text("in-job-token\n")
+    monkeypatch.setenv("KAGGLE_API_V1_TOKEN", str(token))
+    monkeypatch.setenv("KAGGLE_CONTAINER_NAME", "kaggle_abc-384000001-webtier")
+    monkeypatch.setenv("KAGGLE_DOCKER_IMAGE", IMAGE)
+    script = tmp_path / "script.py"
+    script.write_text(render_job_script(_config(), "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA=="), encoding="utf-8")
+    monkeypatch.setattr(bootstrap.time, "sleep", lambda _s: None)
+    return work, script
+
+
+def test_handoff_pushes_the_next_run(monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path]) -> None:
+    _work, script = job
+    fake = FakeKaggle(script.read_text(encoding="utf-8"))
+    monkeypatch.setattr(bootstrap, "rpc", fake)
+    result = bootstrap.handoff(_config(), 0, True, str(script))
+    assert result is not None and result["ok"], result
+    assert result["index"] == 2 and result["version"] == 6
+    (body,) = fake.saved
+    assert body["slug"] == NOTEBOOK and body["machineShape"] == "NvidiaTeslaT4" and body["dockerImage"] == IMAGE
+    nxt = _config_of(body["text"])
+    assert nxt["run_id"] == result["run_id"] != _config()["run_id"]
+    assert nxt["chain"]["index"] == 2 and nxt["chain"]["total"] == 3
+    digest = hashlib.sha256(b"weights").hexdigest()
+    assert nxt["resume"] == {
+        "session_id": 384000001,
+        "notebook": NOTEBOOK,
+        "version": 4,  # found by matching this job's own script, not by assuming the newest version
+        "image": IMAGE,
+        "files": {"checkpoints/ckpt-000000191.pt": digest},
+    }
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "reached", "index"),
+    [(0, False, 1), (1, True, 1), (0, True, 3)],
+)
+def test_no_handoff_unless_the_chain_continues(
+    monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path], exit_code: int, reached: bool, index: int
+) -> None:
+    monkeypatch.setattr(bootstrap, "rpc", lambda *a, **k: pytest.fail("no Kaggle call expected"))
+    assert bootstrap.handoff(_config(index=index), exit_code, reached, str(job[1])) is None
+    assert bootstrap.handoff({"run_id": "x"}, 0, True, str(job[1])) is None  # not a chain
+
+
+def test_handoff_reports_why_it_did_not_push(monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path]) -> None:
+    work, script = job
+    fake = FakeKaggle(script.read_text(encoding="utf-8"), quota_used="107900s")
+    monkeypatch.setattr(bootstrap, "rpc", fake)
+    result = bootstrap.handoff(_config(), 0, True, str(script))
+    assert result is not None and not result["ok"] and "GPU quota" in result["reason"] and not fake.saved
+
+    (work / "checkpoints" / "ckpt-000000191.pt").unlink()
+    result = bootstrap.handoff(_config(), 0, True, str(script))
+    assert result is not None and not result["ok"] and "no checkpoint" in result["reason"]
+
+
+def test_handoff_after_a_network_error_never_pushes_twice(
+    monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path]
+) -> None:
+    _work, script = job
+    fake = FakeKaggle(script.read_text(encoding="utf-8"))
+    fake.save_failures.append(bootstrap._Transient("connection reset"))  # the push landed, the answer was lost
+    monkeypatch.setattr(bootstrap, "rpc", fake)
+    result = bootstrap.handoff(_config(), 0, True, str(script))
+    assert result is not None and result["ok"] and result["version"] == 6 and len(fake.saved) == 1
+
+
+def test_handoff_fails_when_this_run_is_not_among_the_versions(
+    monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path]
+) -> None:
+    monkeypatch.setattr(bootstrap, "rpc", FakeKaggle("some other script"))
+    result = bootstrap.handoff(_config(), 0, True, str(job[1]))
+    assert result is not None and not result["ok"] and "could not find this run" in result["reason"]
+
+
+def test_wait_for_previous(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bootstrap.time, "sleep", lambda _s: None)
+    answers = iter([{"status": "RUNNING"}, {"status": "RUNNING"}, {"status": "COMPLETE"}])
+    monkeypatch.setattr(bootstrap, "rpc", lambda *a, **k: next(answers))
+    bootstrap.wait_for_previous(NOTEBOOK, 4, "t")
+    monkeypatch.setattr(bootstrap, "rpc", lambda *a, **k: {"status": "ERROR"})
+    with pytest.raises(RuntimeError, match="ended ERROR"):
+        bootstrap.wait_for_previous(NOTEBOOK, 4, "t")
+    monkeypatch.setattr(bootstrap, "rpc", lambda *a, **k: {"status": "RUNNING"})
+    with pytest.raises(RuntimeError, match="still RUNNING"):
+        bootstrap.wait_for_previous(NOTEBOOK, 4, "t", timeout_s=-1)
+
+
+# -- the client's view of a chain ---------------------------------------------------------------------------------
+
+
+def test_chain_notices() -> None:
+    def ev(kind: str, **data: Any) -> Event:
+        return Event(kind, {"v": 1, "type": kind, **data})
+
+    ok = chain_notices(ev("handoff", ok=True, index=2, total=3, version=6))
+    assert ok == [("info", "time limit reached; the job started chain run 2/3 (version 6)")]
+    failed = chain_notices(ev("handoff", ok=False, index=2, total=3, reason="RuntimeError: busy"))
+    assert failed[0][0] == "warn" and "busy" in failed[0][1]
+    changed = chain_notices(ev("resumed", from_session=1, files=["a"], image_from="x" * 20, image_to="y" * 20))
+    assert [level for level, _ in changed] == ["info", "warn"]
+    assert chain_notices(ev("sample")) == []
+
+
+def _record(**overrides: Any) -> Any:
+    from kgpu.runs import RunRecord
+
+    fields: dict[str, Any] = {
+        "run_id": "20261219-000000-aaaa",
+        "notebook": NOTEBOOK,
+        "version": 4,
+        "entry": "train.py",
+        "args": [],
+        "gpu": True,
+        "launch": "torchrun",
+        "nproc": 2,
+        "launch_reason": "DDP",
+        "time_limit_s": 3600,
+        "bundle_sha256": "0" * 64,
+        "bundle_files": {},
+        "chain_total": 3,
+    }
+    return RunRecord(**{**fields, **overrides})
+
+
+class FakeClient:
+    """kgpu.kaggle_client.Kaggle's status/log surface, over scripted versions."""
+
+    def __init__(self, logs: dict[int, list[str]], states: dict[int, str]) -> None:
+        self.logs, self.states = logs, states
+        self.log_reads: list[int] = []
+
+    def status(self, ref: Any, version: int) -> tuple[str, str]:
+        return self.states[version], ""
+
+    def stream_logs(self, ref: Any, version: int) -> Any:
+        from kgpu.kaggle_client import LogLine
+
+        self.log_reads.append(version)
+        for i, text in enumerate(self.logs.get(version, [])):
+            yield LogLine(i, "stdout", text, None)
+
+
+def _event_line(kind: str, **data: Any) -> str:
+    return protocol.EVENT_PREFIX + json.dumps({"v": 1, "type": kind, "t": 0, **data})
+
+
+def test_latest_link_walks_a_detached_chain(tmp_path: Path) -> None:
+    from kgpu.config import Settings
+    from kgpu.runs import RunStore, latest_link
+
+    store = RunStore(tmp_path, Settings())
+    first = _record()
+    store.save(first)
+    logs = {
+        4: [
+            _event_line("session", session_id=11, env={"KAGGLE_DOCKER_IMAGE": IMAGE}),
+            _event_line("handoff", ok=True, index=2, total=3, run_id="20261219-010000-bbbb", version=6, files={}),
+            _event_line("done", exit=0, time_limit_reached=True),
+        ],
+        6: [_event_line("session", session_id=12)],
+    }
+    client = FakeClient(logs, {4: "COMPLETE", 6: "RUNNING"})
+    newest = latest_link(client, store, store.find(None))  # type: ignore[arg-type]
+    assert (newest.run_id, newest.version, newest.chain_index, newest.chain_parent) == (
+        "20261219-010000-bbbb",
+        6,
+        2,
+        first.run_id,
+    )
+    assert newest.state == "RUNNING" and newest.session_id is None and newest.history[0]["by_run"] == first.run_id
+    saved_first = store.find(first.run_id)
+    assert saved_first.successor == newest.run_id and saved_first.image == IMAGE and saved_first.log_read
+    assert saved_first.state == "COMPLETE"  # replaying its log (session event) must not make it RUNNING again
+    # second walk: no log is read again, the running link is the answer
+    client.log_reads.clear()
+    assert latest_link(client, store, store.find(first.run_id)).run_id == newest.run_id  # type: ignore[arg-type]
+    assert client.log_reads == []
+
+
+def test_latest_link_stops_at_a_failed_handoff(tmp_path: Path) -> None:
+    from kgpu.config import Settings
+    from kgpu.runs import RunStore, latest_link
+
+    store = RunStore(tmp_path, Settings())
+    store.save(_record())
+    logs = {4: [_event_line("handoff", ok=False, index=2, total=3, reason="RuntimeError: busy")]}
+    newest = latest_link(FakeClient(logs, {4: "COMPLETE"}), store, store.find(None))  # type: ignore[arg-type]
+    assert newest.version == 4 and newest.successor is None and newest.handoff["reason"] == "RuntimeError: busy"
+    assert newest.log_read
+
+
+class _Login:
+    username = "alice"
+
+    from kgpu.kaggle_client import Kaggle
+
+    save_fields = staticmethod(Kaggle.save_fields)
+
+
+def test_prepare_and_client_side_next_link(tmp_path: Path) -> None:
+    from kgpu.config import Settings
+    from kgpu.errors import UsageError
+    from kgpu.runs import next_link, prepare
+
+    (tmp_path / "train.py").write_text("print('hi')\n")
+    settings = Settings(time_limit_s=3600, notebook="kgpu-demo")
+    prepared = prepare(_Login(), tmp_path, tmp_path / "train.py", [], 0, settings, chain=3)  # type: ignore[arg-type]
+    chain = prepared.config["chain"]
+    assert chain["index"] == 1 and chain["total"] == 3 and chain["min_quota_s"] == settings.min_quota_s
+    assert chain["push"]["slug"] == NOTEBOOK and chain["push"]["sessionTimeoutSeconds"] == 3600
+    assert "text" not in chain["push"] and _config_of(prepared.script)["chain"] == chain
+
+    previous = _record(version=4, session_id=11, image=IMAGE, chain_index=1)
+    nxt = next_link(prepared, previous, {"checkpoints/ckpt-000000191.pt": "f" * 64})
+    resume = _config_of(nxt.script)["resume"]
+    assert resume == {
+        "session_id": 11,
+        "notebook": NOTEBOOK,
+        "version": 4,
+        "image": IMAGE,
+        "files": {"checkpoints/ckpt-000000191.pt": "f" * 64},
+    }
+    assert _config_of(nxt.script)["chain"]["index"] == 2 and nxt.run_id != prepared.run_id
+
+    with pytest.raises(UsageError, match="internet"):
+        prepare(_Login(), tmp_path, tmp_path / "train.py", [], 0, Settings(internet=False), chain=2)  # type: ignore[arg-type]

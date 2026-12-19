@@ -11,7 +11,6 @@ import contextlib
 import hashlib
 import json
 import os
-import secrets
 import tempfile
 import time
 import zipfile
@@ -28,7 +27,7 @@ from kgpu.events import Event, parse_event
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, PushSpec
 from kgpu.launch import LaunchPlan, plan_launch
 from kgpu.packing import Bundle, build_bundle, inline_script, notebook_slug
-from kgpu.protocol import EventType, JobPaths
+from kgpu.protocol import CHECKPOINT_DIRNAME, EventType, JobPaths, KaggleJobApi, list_checkpoints, new_run_id
 
 RECORD_SCHEMA = 1
 STATUS_POLL_S = 5.0
@@ -36,11 +35,6 @@ STATUS_POLL_S = 5.0
 
 def now_utc() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
-
-
-def new_run_id() -> str:
-    """Sortable, unique and readable: 20261218-201530-a3f9."""
-    return datetime.now(UTC).strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -85,6 +79,11 @@ class RunRecord:
     outputs_dir: str | None = None
     chain_parent: str | None = None  # run id this run resumed from
     chain_index: int = 1  # position in its chain (1 = first)
+    chain_total: int = 1  # runs the chain may have (kgpu run --chain N)
+    successor: str | None = None  # run id of the chain's next run, once known
+    handoff: dict[str, Any] | None = None  # the job's `handoff` event: how it pushed the next run, or why not
+    image: str | None = None  # Kaggle image digest the session ran on
+    log_read: bool = False  # the whole log of the ended session has been read (no more events to come)
     history: list[dict[str, Any]] = field(default_factory=list)
 
     @property
@@ -114,6 +113,39 @@ class RunStore:
 
     def save(self, record: RunRecord) -> None:
         atomic_write_text(self.record_path(record.run_id), json.dumps(asdict(record), indent=1, sort_keys=True))
+
+    def exists(self, run_id: str) -> bool:
+        return self.record_path(run_id).is_file()
+
+    def add_successor(self, parent: RunRecord) -> RunRecord:
+        """Record the run a chained job pushed itself (from its `handoff` event), once."""
+        assert parent.successor and parent.handoff
+        if self.exists(parent.successor):
+            return self._read(self.record_path(parent.successor))
+        child = replace(
+            parent,
+            run_id=parent.successor,
+            version=int(parent.handoff["version"]),
+            state="PUSHED",
+            failure="",
+            session_id=None,
+            exit_code=None,
+            deadline_signal_sent=False,
+            time_limit_reached=False,
+            quota_before_s=None,
+            quota_after_s=None,
+            outputs_dir=None,
+            chain_parent=parent.run_id,
+            chain_index=int(parent.handoff["index"]),
+            successor=None,
+            handoff=None,
+            image=None,
+            log_read=False,
+            history=[],
+        )
+        child.note("pushed", version=child.version, by_run=parent.run_id)
+        self.save(child)
+        return child
 
     def all(self) -> list[RunRecord]:
         if not self.dir.is_dir():
@@ -154,7 +186,22 @@ class Prepared:
     config: dict[str, Any]  # what the job receives (also the basis for the next run of a chain)
 
 
-def prepare(kaggle: Kaggle, root: Path, entry: Path, args: list[str], gpus: int | None, settings: Settings) -> Prepared:
+CHAIN_CONFIG_HEADROOM = 4096  # room for the resume details a chained job adds when it pushes its successor
+
+
+def push_spec(ref: KernelRef, code: str, gpu: bool, settings: Settings) -> PushSpec:
+    return PushSpec(ref=ref, code=code, gpu=gpu, internet=settings.internet, timeout_s=settings.time_limit_s)
+
+
+def prepare(
+    kaggle: Kaggle,
+    root: Path,
+    entry: Path,
+    args: list[str],
+    gpus: int | None,
+    settings: Settings,
+    chain: int = 1,
+) -> Prepared:
     """Pack the project and build the job script. Nothing is sent yet."""
     entry = entry.resolve()
     try:
@@ -180,13 +227,25 @@ def prepare(kaggle: Kaggle, root: Path, entry: Path, args: list[str], gpus: int 
         "code": {"kind": "inline", "sha256": bundle.sha256},
         "mounts": [],
     }
+    ref = KernelRef(kaggle.username, settings.notebook or notebook_slug(root.name))
+    if chain > 1:
+        if not settings.internet:
+            raise UsageError(
+                "--chain needs internet access in the job: each run fetches the previous run's checkpoint.",
+                "Leave out --no-internet (or set internet = true in kgpu.toml).",
+            )
+        config["chain"] = {
+            "index": 1,
+            "total": chain,
+            "push": kaggle.save_fields(push_spec(ref, "", plan.gpu, settings)),
+            "min_quota_s": settings.min_quota_s,
+        }
     script = _script(config, bundle)
-    slug = settings.notebook or notebook_slug(root.name)
-    return Prepared(root, bundle, plan, rel, args, script, KernelRef(kaggle.username, slug), run_id, [], config)
+    return Prepared(root, bundle, plan, rel, args, script, ref, run_id, [], config)
 
 
 def _script(config: dict[str, Any], bundle: Bundle) -> str:
-    script = inline_script(config, bundle)
+    script = inline_script(config, bundle, CHAIN_CONFIG_HEADROOM if config.get("chain") else 0)
     if script is None:
         raise UsageError(
             f"The zipped project is {bundle.raw_bytes / 1e6:.2f} MB, over what fits in one Kaggle script (~0.75 MB).",
@@ -198,10 +257,9 @@ def _script(config: dict[str, Any], bundle: Bundle) -> str:
 
 def checkpoint_files(outputs: Path) -> dict[str, str]:
     """The newest checkpoint a run saved (kgpu.Checkpointer layout), as {path in outputs: sha256}."""
-    from kgpu.ckpt import CHECKPOINT_DIRNAME, Checkpointer
-
-    newest = Checkpointer._list(outputs / CHECKPOINT_DIRNAME)[-1:]
-    return {f"{CHECKPOINT_DIRNAME}/{p.name}": hashlib.sha256(p.read_bytes()).hexdigest() for p in newest}
+    folder = outputs / CHECKPOINT_DIRNAME
+    newest = list_checkpoints(str(folder))[-1:]
+    return {f"{CHECKPOINT_DIRNAME}/{n}": hashlib.sha256((folder / n).read_bytes()).hexdigest() for n in newest}
 
 
 def next_link(prepared: Prepared, previous: RunRecord, checkpoints: dict[str, str]) -> Prepared:
@@ -209,7 +267,16 @@ def next_link(prepared: Prepared, previous: RunRecord, checkpoints: dict[str, st
     if previous.session_id is None:
         raise UsageError("The previous run has no session id, so its checkpoint cannot be fetched.")
     run_id = new_run_id()
-    config = {**prepared.config, "run_id": run_id, "resume": {"session_id": previous.session_id, "files": checkpoints}}
+    resume = {
+        "session_id": previous.session_id,
+        "notebook": previous.notebook,
+        "version": previous.version,
+        "image": previous.image,
+        "files": checkpoints,
+    }
+    config = {**prepared.config, "run_id": run_id, "resume": resume}
+    if "chain" in config:
+        config["chain"] = {**config["chain"], "index": previous.chain_index + 1}
     script = _script(config, prepared.bundle)
     return replace(prepared, script=script, run_id=run_id, warnings=[], config=config)
 
@@ -236,15 +303,11 @@ def submit(
     kaggle: Kaggle, store: RunStore, prepared: Prepared, settings: Settings, parent: RunRecord | None = None
 ) -> RunRecord:
     quota_used = check_quota(kaggle, prepared, settings)
-    version = kaggle.push(
-        PushSpec(
-            ref=prepared.ref,
-            code=prepared.script,
-            gpu=prepared.plan.gpu,
-            internet=settings.internet,
-            timeout_s=settings.time_limit_s,
-        )
-    )
+    spec = push_spec(prepared.ref, prepared.script, prepared.plan.gpu, settings)
+    if parent is not None and parent.image:
+        spec = replace(spec, docker_image=parent.image)  # see protocol: requested, not guaranteed; compared in-job
+    version = kaggle.push(spec)
+    chain = prepared.config.get("chain") or {}
     record = RunRecord(
         run_id=prepared.run_id,
         notebook=str(prepared.ref),
@@ -260,7 +323,8 @@ def submit(
         bundle_files=prepared.bundle.file_hashes,
         quota_before_s=quota_used,
         chain_parent=parent.run_id if parent else None,
-        chain_index=parent.chain_index + 1 if parent else 1,
+        chain_index=int(chain.get("index", 1)),
+        chain_total=int(chain.get("total", 1)),
     )
     record.note("pushed", version=version)
     store.save(record)
@@ -271,7 +335,9 @@ def _apply_event(record: RunRecord, event: Event) -> bool:
     """Update the record from a job event. True if the record changed."""
     if event.type == EventType.SESSION and event.data.get("session_id"):
         record.session_id = int(event.data["session_id"])
-        record.state = "RUNNING"
+        record.image = (event.data.get("env") or {}).get(KaggleJobApi.IMAGE_ENV) or record.image
+        if not record.finished:  # a log read after the end replays this event: keep the final state
+            record.state = "RUNNING"
         record.note("session", session_id=record.session_id, gpus=event.data.get("gpus"))
         return True
     if event.type == EventType.DEADLINE:
@@ -285,7 +351,14 @@ def _apply_event(record: RunRecord, event: Event) -> bool:
         record.note("done", exit=record.exit_code, seconds=event.data.get("seconds"))
         return True
     if event.type == EventType.RESUMED:
-        record.note("resumed", from_session=event.data.get("from_session"), files=event.data.get("files"))
+        changed = {k: event.data[k] for k in ("image_from", "image_to") if k in event.data}
+        record.note("resumed", from_session=event.data.get("from_session"), files=event.data.get("files"), **changed)
+        return True
+    if event.type == EventType.HANDOFF:
+        record.handoff = dict(event.data)
+        if event.data.get("ok") and event.data.get("run_id"):
+            record.successor = str(event.data["run_id"])
+        record.note("handoff", **event.data)
         return True
     if event.type == EventType.ERROR:
         record.note("bootstrap_error", message=event.data.get("message"))
@@ -319,6 +392,8 @@ def follow(
                 program_done = program_done or event.type == EventType.DONE
                 if _apply_event(record, event):
                     store.save(record)
+                if event.type == EventType.HANDOFF and record.successor:
+                    store.add_successor(record)
                 on_event(event)
             log.flush()
 
@@ -344,6 +419,25 @@ def refresh_state(kaggle: Kaggle, store: RunStore, record: RunRecord) -> RunReco
         record.note("state", state=state, failure=failure or None)
         store.save(record)
     return record
+
+
+def read_whole_log(kaggle: Kaggle, store: RunStore, record: RunRecord) -> None:
+    """Read an ended run's log once, without showing it, to pick up its events (e.g. a chain hand-off)."""
+    follow(kaggle, store, record, on_line=lambda _line: None, on_event=lambda _event: None)
+    record.log_read = True
+    store.save(record)
+
+
+def latest_link(kaggle: Kaggle, store: RunStore, record: RunRecord) -> RunRecord:
+    """Walk a chain from this run to its newest known run (the jobs push their successors themselves)."""
+    while True:
+        if not record.successor and record.chain_index < record.chain_total and not record.log_read:
+            refresh_state(kaggle, store, record)
+            if record.finished:
+                read_whole_log(kaggle, store, record)
+        if not record.successor:
+            return record
+        record = store.add_successor(record) if not store.exists(record.successor) else store.find(record.successor)
 
 
 def record_quota_after(kaggle: Kaggle, store: RunStore, record: RunRecord) -> None:

@@ -18,7 +18,7 @@ from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter
 from kgpu.errors import EXIT_DETACHED, KgpuError, UsageError
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle
 from kgpu.packing import find_project_root
-from kgpu.protocol import EventType
+from kgpu.protocol import EventType, chain_continues
 from kgpu.redact import redact
 
 EXAMPLES = """examples:
@@ -26,6 +26,7 @@ EXAMPLES = """examples:
   kgpu run train.py -- --epochs 5   arguments after -- go to your script
   kgpu run prep.py --gpus 0         run on a free CPU session (no GPU quota used)
   kgpu run train.py --detach        start it and return; follow later with `kgpu attach`
+  kgpu run train.py --chain 3       past 12 h: each run resumes from the last kgpu.Checkpointer checkpoint
   kgpu runs                         list this project's runs
   kgpu stop                         cancel the latest run
 """
@@ -174,41 +175,60 @@ def cmd_run(args: argparse.Namespace) -> int:
     entry = Path(args.path)
     if not entry.is_file():
         raise UsageError(f"{args.path} is not a file.", "Usage: kgpu run train.py [-- script args]")
+    if args.chain < 1:
+        raise UsageError("--chain must be at least 1.")
     kaggle = _connect(rep)
-    prepared = runs.prepare(kaggle, root, entry, list(args.script_args), args.gpus, settings)
+    prepared = runs.prepare(kaggle, root, entry, list(args.script_args), args.gpus, settings, chain=args.chain)
     rep.info(
         f"project {root.name}: {len(prepared.bundle.files)} files, {prepared.bundle.raw_bytes / 1024:.0f} KB zipped"
     )
     rep.info(f"launch: {prepared.plan.reason}")
-    if args.chain < 1:
-        raise UsageError("--chain must be at least 1.")
-    if args.chain > 1 and args.detach:
-        raise UsageError(
-            "--chain needs kgpu to stay attached to start each next run.",
-            "Leave out --detach (Ctrl-C still detaches; `kgpu attach` resumes watching, not chaining).",
-        )
     store = runs.RunStore(root, settings)
-    parent = None
-    for link in range(1, args.chain + 1):
-        rep.info(f"pushing to {prepared.ref.url}" + (f" (chain run {link}/{args.chain})" if args.chain > 1 else ""))
-        record = runs.submit(kaggle, store, prepared, settings, parent)
-        for warning in prepared.warnings:
-            rep.warn(warning)
-        rep.info(f"run {record.run_id}: version {record.version} queued")
-        if args.detach:
-            rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
-            return 0
+    rep.info(f"pushing to {prepared.ref.url}" + (f" (chain of up to {args.chain} runs)" if args.chain > 1 else ""))
+    record = runs.submit(kaggle, store, prepared, settings)
+    for warning in prepared.warnings:
+        rep.warn(warning)
+    rep.info(f"run {record.run_id}: version {record.version} queued")
+    if args.detach:
+        if args.chain > 1:
+            rep.info("each run starts the next one itself; `kgpu status` follows the chain, `kgpu attach` watches it")
+        rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
+        return 0
+    return _follow_chain(kaggle, store, record, rep, root, settings, prepared)
+
+
+def _follow_chain(
+    kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings, prepared: Any = None
+) -> int:
+    """Follow a run, and in a chain each next run the jobs start themselves. If a job could not start the next run
+    (e.g. both GPU sessions were busy), an attached `kgpu run` starts it from here instead: `prepared` holds the
+    code bundle it needs. `kgpu attach` (no bundle in hand) reports the stop instead."""
+    from kgpu import runs
+
+    while True:
         code, dest = _follow_to_end(kaggle, store, record, rep, root, settings)
-        if code != 0 or link == args.chain or not record.time_limit_reached:
-            return code  # failed, detached, finished on its own, or the chain is used up
+        if code == EXIT_DETACHED:
+            return code
+        if record.successor:
+            record = store.find(record.successor)
+            rep.info(f"following chain run {record.chain_index}/{record.chain_total}: version {record.version}")
+            continue
+        if code != 0 or not chain_continues(record.exit_code, record.time_limit_reached, record.chain_index,
+                                            record.chain_total):  # fmt: skip
+            return code  # failed, finished on its own, or the chain is used up
         checkpoints = runs.checkpoint_files(dest) if dest else {}
         if not checkpoints:
-            rep.warn("the run stopped at its time limit without a checkpoint in checkpoints/; ending the chain")
+            rep.warn("the chain stopped: the run reached its time limit without a checkpoint in checkpoints/")
             rep.info("Save one with kgpu.Checkpointer (see `kgpu run --help`) so the next run can resume.")
             return 1
-        rep.info(f"time limit reached; next run resumes from {next(iter(checkpoints))} (SHA-256 checked in the job)")
-        prepared, parent = runs.next_link(prepared, record, checkpoints), record
-    return 0
+        if prepared is None:
+            reason = (record.handoff or {}).get("reason") or "the job did not start the next run"
+            rep.warn(f"the chain stopped after run {record.chain_index}/{record.chain_total}: {reason}")
+            return 1
+        rep.info(f"starting chain run {record.chain_index + 1}/{record.chain_total} from here instead")
+        prepared = runs.next_link(prepared, record, checkpoints)
+        record = runs.submit(kaggle, store, prepared, settings, parent=record)
+        rep.info(f"run {record.run_id}: version {record.version} queued")
 
 
 def cmd_attach(args: argparse.Namespace) -> int:
@@ -219,8 +239,13 @@ def cmd_attach(args: argparse.Namespace) -> int:
     store = runs.RunStore(root, settings)
     record = store.find(args.run)
     kaggle = _connect(rep)
-    rep.info(f"attaching to run {record.run_id} ({record.notebook} v{record.version})")
-    return _follow_to_end(kaggle, store, record, rep, root, settings)[0]
+    record = runs.latest_link(kaggle, store, record)
+    rep.info(f"attaching to run {record.run_id} ({record.notebook} v{record.version}){_chain_words(record)}")
+    return _follow_chain(kaggle, store, record, rep, root, settings)
+
+
+def _chain_words(record: Any) -> str:
+    return f", chain run {record.chain_index}/{record.chain_total}" if record.chain_total > 1 else ""
 
 
 def cmd_runs(args: argparse.Namespace) -> int:
@@ -247,11 +272,16 @@ def cmd_status(args: argparse.Namespace) -> int:
     root, settings = _project(args)
     store = runs.RunStore(root, settings)
     record = store.find(args.run)
-    if not record.finished:
-        runs.refresh_state(_connect(rep), store, record)
+    if not record.finished or record.chain_index < record.chain_total:
+        kaggle = _connect(rep)
+        record = runs.latest_link(kaggle, store, record)
+        runs.refresh_state(kaggle, store, record)
+    handoff = record.handoff or {}
     rep.result(
         {
             "run": record.run_id,
+            "chain": f"run {record.chain_index} of up to {record.chain_total}" if record.chain_total > 1 else None,
+            "chain_stopped": handoff.get("reason"),
             "state": record.state,
             "failure": record.failure or None,
             "exit_code": record.exit_code,
@@ -285,6 +315,8 @@ def cmd_pull(args: argparse.Namespace) -> int:
     store = runs.RunStore(root, settings)
     record = store.find(args.run)
     kaggle = _connect(rep)
+    if args.run is None:
+        record = runs.latest_link(kaggle, store, record)
     pulled = runs.pull(kaggle, store, record, root, settings)
     if pulled is None:
         rep.info(f"run {record.run_id} saved no outputs")
@@ -322,6 +354,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
     store = runs.RunStore(root, settings)
     record = store.find(args.run)
     kaggle = _connect(rep)
+    record = runs.latest_link(kaggle, store, record)  # in a chain, the run going on now
     runs.refresh_state(kaggle, store, record)
     if record.finished:
         rep.info(f"run {record.run_id} already ended ({record.state})")
@@ -416,7 +449,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         metavar="N",
-        help="up to N runs in a row: when a run stops at its time limit, the next resumes from its checkpoint",
+        help="up to N runs in a row: when a run stops at its time limit, its job starts the next, which resumes "
+        "from the checkpoint (works with --detach; needs internet in the job)",
     )
     sp.add_argument("--no-internet", action="store_true", help="run without internet access")
 
