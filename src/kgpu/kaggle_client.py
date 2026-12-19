@@ -434,8 +434,10 @@ class Kaggle:
         """Yield {stream_name, time, data} events from a live SSE response or a finished session's JSON blob."""
         ctype = (resp.headers.get("Content-Type") or "").lower()
         if ctype.startswith("text/event-stream"):
-            for item in resp.iter_lines(decode_unicode=True):
-                raw = item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
+            # Event streams are UTF-8 by definition (WHATWG HTML, server-sent events), and Kaggle's declares no
+            # charset, for which requests would pick ISO-8859-1: decode the bytes ourselves.
+            for item in resp.iter_lines():
+                raw = item.decode("utf-8", "replace")
                 if not raw.startswith("data:"):
                     continue
                 payload = raw[5:].lstrip()

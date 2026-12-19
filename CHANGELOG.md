@@ -29,6 +29,8 @@ All notable changes to kgpu are recorded here. The format follows
   have uploaded a small one. The search for the project folder also stops below the home folder, so a dotfiles
   repository or a stray `kgpu.toml` there no longer turns it into the project.
 - Packing a folder without git stops as soon as its files pass the 200 MB limit, instead of listing all of them.
+- Program output with non-ASCII characters (progress bars, accents, CJK, emoji) shows correctly while a run is
+  followed and in its saved log; 0.1.x decoded Kaggle's live log stream as Latin-1. `kgpu logs` was not affected.
 - A script outside the project folder now gets a hint, like every other error. `kgpu doctor` no longer claims that
   kgpu switches to plain characters for a non-UTF-8 terminal; it says that such symbols print as `?` and how to
   avoid it.
