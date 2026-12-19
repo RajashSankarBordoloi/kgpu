@@ -252,6 +252,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     rep.info(
         f"project {root.name}: {len(prepared.bundle.files)} files, {prepared.bundle.raw_bytes / 1024:.0f} KB zipped"
     )
+    for level, note in runs.install_notes(root, settings):
+        (rep.warn if level == "warn" else rep.info)(note)
     rep.info(f"launch: {prepared.plan.reason}")
     if prepared.plan.gpu and settings.lint:
         from kgpu.lint import lint

@@ -30,7 +30,15 @@ from kgpu.events import Event, parse_event
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, OwnItem, PushSpec
 from kgpu.launch import LaunchPlan, plan_launch
-from kgpu.packing import Bundle, build_bundle, inline_script, notebook_slug, render_job_script
+from kgpu.packing import (
+    Bundle,
+    build_bundle,
+    import_paths,
+    inline_script,
+    notebook_slug,
+    pyproject_dependencies,
+    render_job_script,
+)
 from kgpu.protocol import CHECKPOINT_DIRNAME, Env, EventType, JobPaths, KaggleJobApi, list_checkpoints, new_run_id
 
 RECORD_SCHEMA = 1
@@ -211,6 +219,22 @@ class Prepared:
     sources: dict[str, list[str]] = field(default_factory=dict)  # "dataset" | "competition" | "model" -> refs
 
 
+def install_notes(root: Path, settings: Settings) -> list[tuple[str, str]]:
+    """What the job will install, as ("info" | "warn", message) lines for the user."""
+    if not settings.install_requirements:
+        return []
+    parts = ["requirements.txt"] if (root / "requirements.txt").is_file() else []
+    dependencies = pyproject_dependencies(root)
+    if dependencies:
+        noun = "package" if len(dependencies) == 1 else "packages"
+        parts.append(f"{len(dependencies)} {noun} from pyproject.toml ({', '.join(dependencies)})")
+    notes = [("info", "installs in the job: " + ", then ".join(parts))] if parts else []
+    if dependencies is None and not parts:
+        notes.append(("warn", "pyproject.toml's dependencies are dynamic, so kgpu cannot read them: list them in "
+                              "requirements.txt to have them installed in the job"))  # fmt: skip
+    return notes
+
+
 CHAIN_CONFIG_HEADROOM = 4096  # room for the resume details a chained job adds when it pushes its successor
 
 
@@ -266,6 +290,12 @@ def prepare(
         "code": {"kind": "inline", "sha256": bundle.sha256},
         "mounts": [],
     }
+    dependencies = pyproject_dependencies(root) if settings.install_requirements else None
+    if dependencies:
+        config["pip"] = dependencies
+    paths = import_paths(bundle.files)
+    if paths:
+        config["paths"] = paths
     if smoke:
         config["env"] = {Env.SMOKE: "1"}
     if settings.secrets:

@@ -6,6 +6,15 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Projects that list their dependencies in `pyproject.toml` (uv, Poetry 2, Hatch, PDM) work as they are: the job
+  installs `[project].dependencies` with pip, after `requirements.txt` if there is one. The project itself is not
+  built, so layouts that cannot be built, such as `uv init --app` with several top-level folders, work too.
+- A src layout (`src/<package>/`) is importable in the job: `src/` goes on the import path.
+- `kgpu run` says what the job will install, and warns when `pyproject.toml`'s dependencies are dynamic (only the
+  build backend knows them).
+
 ### Fixed
 
 - The live view no longer ends `kgpu run` when a metric is infinite or NaN. Mixed-precision training logs

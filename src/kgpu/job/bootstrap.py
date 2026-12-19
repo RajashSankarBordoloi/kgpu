@@ -379,19 +379,49 @@ def load_secrets(names: list[str]) -> dict[str, str]:
     return found
 
 
-def run_child(
+def install_dependencies(config: dict[str, Any]) -> None:
+    """requirements.txt, then the dependencies pyproject.toml lists (read by the client: config["pip"])."""
+    if not config.get("requirements"):
+        return
+    steps: list[tuple[str, list[str]]] = []
+    if os.path.isfile(posixpath.join(WORK_DIR, "requirements.txt")):
+        steps.append(("requirements.txt", ["-r", "requirements.txt"]))
+    if config.get("pip"):
+        steps.append(("the dependencies in pyproject.toml", [str(d) for d in config["pip"]]))
+    if not steps:
+        return
+    t = time.time()
+    emit(EventType.PHASE, name="install")
+    for source, args in steps:
+        code = subprocess.call([sys.executable, "-m", "pip", "install", "--progress-bar", "off", *args], cwd=WORK_DIR)
+        if code != 0:
+            emit(EventType.INSTALLED, exit=code, seconds=round(time.time() - t, 1))
+            raise RuntimeError(f"pip install of {source} failed (see the log above)")
+    emit(EventType.INSTALLED, exit=0, seconds=round(time.time() - t, 1))
+
+
+def child_env(
     config: dict[str, Any], deadline: float, warn_at: float, secrets: dict[str, str] | None = None
-) -> tuple[int, bool]:
-    """Run the user's command; SIGTERM its processes at warn_at, SIGKILL the group at deadline. -> (exit, warned)."""
+) -> dict[str, str]:
+    """The program's environment: kgpu's runtime and the project importable, kgpu's variables, then secrets."""
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (RUNTIME_DIR, WORK_DIR, env.get("PYTHONPATH", "")) if p)
+    project = [posixpath.join(WORK_DIR, p) for p in config.get("paths", [])]
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (RUNTIME_DIR, *project, WORK_DIR, env.get("PYTHONPATH", "")) if p)
     env[Env.DEADLINE] = str(int(program_deadline(deadline, warn_at)))
     env[Env.RUN_ID] = config["run_id"]
     env[Env.OUTPUT_DIR] = WORK_DIR
     for key, value in config.get("env", {}).items():
         env[key] = value
     env.update(secrets or {})  # kept out of config: config is written into the script and the next chained run
+    return env
+
+
+def run_child(
+    config: dict[str, Any], deadline: float, warn_at: float, secrets: dict[str, str] | None = None
+) -> tuple[int, bool]:
+    """Run the user's command; SIGTERM its processes at warn_at, SIGKILL the group at deadline. -> (exit, warned)."""
+    env = child_env(config, deadline, warn_at, secrets)
     cmd = child_command(config)
     emit(EventType.START, cmd=cmd, cwd=WORK_DIR)
     proc = subprocess.Popen(cmd, cwd=WORK_DIR, env=env, start_new_session=True)
@@ -737,14 +767,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             with open(NOTEBOOK_SCRIPT, "w", encoding="utf-8") as fh:
                 fh.write(script)
         sampler.start()
-        if config.get("requirements") and os.path.isfile(posixpath.join(WORK_DIR, "requirements.txt")):
-            t = time.time()
-            emit(EventType.PHASE, name="install")
-            pip = [sys.executable, "-m", "pip", "install", "--progress-bar", "off", "-r", "requirements.txt"]
-            code = subprocess.call(pip, cwd=WORK_DIR)
-            emit(EventType.INSTALLED, exit=code, seconds=round(time.time() - t, 1))
-            if code != 0:
-                raise RuntimeError("pip install -r requirements.txt failed (see the log above)")
+        install_dependencies(config)
         limit = float(config["time_limit_s"])
         deadline = started + limit - 30  # Kaggle's clock started a little before this script did
         warn_at = deadline - float(config["warn_margin_s"])

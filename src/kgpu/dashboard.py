@@ -153,7 +153,7 @@ class PlainReporter:
             hw = ", ".join(str(g.get("name")) for g in gpus) or "CPU only"
             self.info(f"running: session {d.get('session_id')} on {hw}")
         elif event.type == EventType.PHASE and d.get("name") == "install":
-            self.info("installing requirements.txt")
+            self.info("installing dependencies")
         elif event.type == EventType.START:
             self.info("started: " + " ".join(str(c) for c in d.get("cmd", [])))
         elif event.type == EventType.SAMPLE:
@@ -294,7 +294,7 @@ class RichReporter:
             self._started = time.monotonic()
             self._start_live()
         elif event.type == EventType.PHASE and d.get("name") == "install":
-            self._status = "installing requirements.txt"
+            self._status = "installing dependencies"
         elif event.type == EventType.PHASE and d.get("name") == "wait_previous":
             self._status = "waiting for the previous run to end"
         elif event.type == EventType.START:

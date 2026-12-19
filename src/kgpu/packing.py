@@ -17,7 +17,9 @@ import json
 import os
 import re
 import subprocess
+import tomllib
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -221,3 +223,29 @@ def notebook_slug(project_name: str) -> str:
     """kgpu-<project>, lowercase letters, digits and single dashes (Kaggle derives slugs from titles this way)."""
     core = _SLUG_BAD.sub("-", project_name.lower()).strip("-") or "project"
     return f"kgpu-{core}"[:50].rstrip("-")
+
+
+def pyproject_dependencies(root: Path) -> list[str] | None:
+    """What pyproject.toml's [project] table lists under dependencies, installed in the job with pip (no build: a
+    build of the project itself fails for common layouts, e.g. `uv init --app` with several top-level folders).
+    None when the dependencies are dynamic: only the build backend knows them."""
+    path = root / "pyproject.toml"
+    if not path.is_file():
+        return []
+    with path.open("rb") as fh:
+        project = tomllib.load(fh).get("project")
+    if not isinstance(project, dict):
+        return []
+    if "dependencies" in (project.get("dynamic") or []):
+        return None
+    return [str(d) for d in project.get("dependencies") or []]
+
+
+def import_paths(files: Iterable[str]) -> list[str]:
+    """Folders to put on the job's import path ahead of the project folder: src/ for a src layout (packages in
+    src/<name>/). Not when src/ is itself a package (`from src.models import Net`): its modules would then also
+    be importable on their own and could shadow installed packages."""
+    names = set(files)
+    if "src/__init__.py" not in names and any(re.fullmatch(r"src/[^/]+/__init__\.py", f) for f in names):
+        return ["src"]
+    return []
