@@ -328,3 +328,35 @@ def test_prepare_and_client_side_next_link(tmp_path: Path) -> None:
 
     with pytest.raises(UsageError, match="internet"):
         prepare(_Login(), tmp_path, tmp_path / "train.py", [], 0, Settings(internet=False), chain=2)  # type: ignore[arg-type]
+
+
+def test_attached_chain_reports_its_total_gpu_quota(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from kgpu import cli
+    from kgpu.config import Settings
+    from kgpu.runs import RunStore
+
+    store = RunStore(tmp_path, Settings())
+    first = _record(quota_before_s=1000.0, successor="20261219-010000-bbbb")
+    second = _record(run_id="20261219-010000-bbbb", version=6, chain_index=2, chain_total=2, quota_after_s=1252.0)
+    first.chain_total = 2
+    store.save(first)
+    store.save(second)
+
+    def fake_follow(kaggle: Any, store_: Any, record: Any, *rest: Any) -> tuple[int, None]:
+        record.exit_code = 0
+        return 0, None
+
+    monkeypatch.setattr(cli, "_follow_to_end", fake_follow)
+
+    class Rep:
+        def __init__(self) -> None:
+            self.results: list[dict[str, Any]] = []
+
+        def info(self, message: str) -> None: ...
+
+        def result(self, data: dict[str, Any]) -> None:
+            self.results.append(data)
+
+    rep = Rep()
+    assert cli._follow_chain(None, store, first, rep, tmp_path, Settings()) == 0  # type: ignore[arg-type]
+    assert rep.results == [{"chain_runs": "1-2 of 2", "chain_gpu_quota_used": cli._fmt_hours(252.0)}]

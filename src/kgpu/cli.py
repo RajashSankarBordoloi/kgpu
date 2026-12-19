@@ -203,28 +203,50 @@ def _follow_chain(
     """Follow a run, and in a chain each next run the jobs start themselves. If a job could not start the next run
     (e.g. both GPU sessions were busy), an attached `kgpu run` starts it from here instead: `prepared` holds the
     code bundle it needs. `kgpu attach` (no bundle in hand) reports the stop instead."""
+    first = record
+    code, last = _follow_links(kaggle, store, record, rep, root, settings, prepared)
+    if code != EXIT_DETACHED and last.chain_total > 1 and last is not first:
+        # Per-run figures overlap in a chain (a successor's wait is charged while its predecessor ends), so the
+        # chain's own total is the honest number: quota before its first followed run to after its last.
+        used = (
+            _fmt_hours(last.quota_after_s - first.quota_before_s)
+            if last.quota_after_s is not None and first.quota_before_s is not None
+            else None
+        )
+        rep.result(
+            {
+                "chain_runs": f"{first.chain_index}-{last.chain_index} of {last.chain_total}",
+                "chain_gpu_quota_used": used,
+            }
+        )
+    return code
+
+
+def _follow_links(
+    kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings, prepared: Any
+) -> tuple[int, Any]:
     from kgpu import runs
 
     while True:
         code, dest = _follow_to_end(kaggle, store, record, rep, root, settings)
         if code == EXIT_DETACHED:
-            return code
+            return code, record
         if record.successor:
             record = store.find(record.successor)
             rep.info(f"following chain run {record.chain_index}/{record.chain_total}: version {record.version}")
             continue
         if code != 0 or not chain_continues(record.exit_code, record.time_limit_reached, record.chain_index,
                                             record.chain_total):  # fmt: skip
-            return code  # failed, finished on its own, or the chain is used up
+            return code, record  # failed, finished on its own, or the chain is used up
         checkpoints = runs.checkpoint_files(dest) if dest else {}
         if not checkpoints:
             rep.warn("the chain stopped: the run reached its time limit without a checkpoint in checkpoints/")
             rep.info("Save one with kgpu.Checkpointer (see `kgpu run --help`) so the next run can resume.")
-            return 1
+            return 1, record
         if prepared is None:
             reason = (record.handoff or {}).get("reason") or "the job did not start the next run"
             rep.warn(f"the chain stopped after run {record.chain_index}/{record.chain_total}: {reason}")
-            return 1
+            return 1, record
         rep.info(f"starting chain run {record.chain_index + 1}/{record.chain_total} from here instead")
         prepared = runs.next_link(prepared, record, checkpoints)
         record = runs.submit(kaggle, store, prepared, settings, parent=record)
