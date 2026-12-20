@@ -670,7 +670,7 @@ def successor_script(source: str, config: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def push_successor(push: dict[str, Any], text: str, token: str) -> int | None:
+def push_successor(push: dict[str, Any], text: str, token: str) -> int:
     """Push the next run (this job's script with a new config line). -> its version. Never pushes twice: after a
     lost answer it checks whether the push landed anyway, because a second push would start a second run."""
     notebook = push["slug"]
@@ -686,7 +686,11 @@ def push_successor(push: dict[str, Any], text: str, token: str) -> int | None:
     if answer.get("error"):
         raise RuntimeError(f"Kaggle did not accept the push: {answer['error']}")
     version = answer.get("versionNumber")
-    return int(version) if version is not None else None
+    if version is None:  # the client needs the version to follow the new run: look it up
+        version = rpc(KaggleJobApi.GET_KERNEL, _kernel_body(notebook), token)["metadata"]["currentVersionNumber"]
+        if int(version) <= before:
+            raise RuntimeError("Kaggle accepted the push but shows no new version")
+    return int(version)
 
 
 def gpus_needed(config: dict[str, Any]) -> int:

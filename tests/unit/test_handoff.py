@@ -685,3 +685,50 @@ def test_status_of_a_dead_attempt_shows_its_retry(
     out = capsys.readouterr().out
     assert "run: 20261221-010000-bbbb" in out and "state: QUEUED" in out and "gpu_attempt: 2 of 3" in out, out
     assert "chain_stopped" not in out
+
+
+def test_follow_links_names_why_a_run_was_not_queued_again(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from kgpu import cli
+    from kgpu.config import Settings
+    from kgpu.runs import RunStore
+
+    store = RunStore(tmp_path, Settings())
+    reason = "RuntimeError: only 4 min of GPU quota left"
+    refused = {"ok": False, "retry": True, "attempt": 2, "max": 2, "reason": reason}
+    last = _record(chain_total=1, gpu_retries=2, no_gpu={"needed": 1, "found": 0, "action": "stop"}, handoff=refused)
+    store.save(last)
+    monkeypatch.setattr(cli, "_follow_to_end", lambda *a, **k: (1, None))
+
+    class Rep:
+        def __init__(self) -> None:
+            self.warnings: list[str] = []
+
+        def info(self, message: str) -> None: ...
+
+        def warn(self, message: str) -> None:
+            self.warnings.append(message)
+
+        def result(self, data: dict[str, Any]) -> None: ...
+
+    rep = Rep()
+    assert cli._follow_chain(None, store, last, rep, tmp_path, Settings()) == 5  # type: ignore[arg-type]
+    assert rep.warnings == [
+        "Kaggle started this session without a GPU and kgpu did not queue it again (RuntimeError: only 4 min of GPU "
+        "quota left); try again later, or use --gpus 0 for a CPU run"
+    ]
+
+
+def test_a_push_answer_without_a_version_number_is_looked_up(
+    monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path]
+) -> None:
+    _work, script = job
+
+    class Terse(FakeKaggle):
+        def __call__(self, method: str, body: dict[str, Any], token: str, attempts: int = 5) -> dict[str, Any]:
+            answer = super().__call__(method, body, token, attempts)
+            return {} if method == protocol.KaggleJobApi.SAVE_KERNEL else answer
+
+    fake = Terse(script.read_text(encoding="utf-8"))
+    monkeypatch.setattr(bootstrap, "rpc", fake)
+    result = bootstrap.requeue(_retry_config(), str(script))
+    assert result["ok"] and result["version"] == 6, result

@@ -404,8 +404,12 @@ def _follow_links(
                 rep.info(f"following chain run {record.chain_index}/{record.chain_total}: version {record.version}")
             continue
         if record.no_gpu:
-            rep.warn(f"Kaggle gave no GPU after {record.gpu_attempt} attempt(s); try again later, or use --gpus 0 "
-                     "for a CPU run")  # fmt: skip
+            reason = (record.handoff or {}).get("reason")
+            if reason and "retries used up" not in reason:  # stopped for another reason: say that one
+                said = f"Kaggle started this session without a GPU and kgpu did not queue it again ({reason})"
+            else:
+                said = f"Kaggle gave no GPU after {record.gpu_attempt} attempt(s)"
+            rep.warn(f"{said}; try again later, or use --gpus 0 for a CPU run")
             return EXIT_NO_GPU, record
         if code != 0 or not chain_continues(record.exit_code, record.time_limit_reached, record.chain_index,
                                             record.chain_total):  # fmt: skip
