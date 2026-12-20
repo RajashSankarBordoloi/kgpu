@@ -1,6 +1,6 @@
 import sys
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pytest
 
@@ -164,3 +164,77 @@ def test_secrets_missing_outside_kaggle(monkeypatch: pytest.MonkeyPatch, capsys:
     assert bootstrap.load_secrets(["HF_TOKEN"]) == {}
     out = capsys.readouterr().out
     assert '"missing":["HF_TOKEN"]' in out and '"client_error":' in out
+
+
+# -- the GPU guard at the start of main() ---------------------------------------------------------------------------
+
+
+Events = list[tuple[str, dict[str, Any]]]
+
+
+def _guard_job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gpus: int, **config: Any) -> tuple[Events, dict]:
+    events: Events = []
+    monkeypatch.setattr(bootstrap, "emit", lambda kind, **fields: events.append((kind, fields)))
+    monkeypatch.setattr(bootstrap, "WORK_DIR", str(tmp_path))
+    monkeypatch.setattr(bootstrap, "gpus_static", lambda: [{"index": i, "name": "Tesla T4"} for i in range(gpus)])
+    base = {
+        "run_id": "20261221-000000-aaaa",
+        "code": {"kind": "inline", "sha256": "0" * 64},
+        "entry": "train.py",
+        "args": [],
+        "launch": "python",
+        "nproc": 1,
+        "time_limit_s": 3600,
+        "warn_margin_s": 300,
+        "gpu": True,
+        "gpu_retry": {"attempt": 1, "max": 2, "min_quota_s": 600},
+    }
+    return events, {**base, **config}
+
+
+def test_main_stops_before_unpacking_when_gpus_are_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    events, config = _guard_job(monkeypatch, tmp_path, gpus=0)
+    pushed = {"ok": True, "retry": True, "attempt": 2, "max": 2, "run_id": "r2", "version": 6}
+    monkeypatch.setattr(bootstrap, "requeue", lambda config, path: pushed)
+    for step in ("unpack", "install_runtime", "install_dependencies", "run_child"):
+        monkeypatch.setattr(bootstrap, step, lambda *a, _s=step, **k: pytest.fail(f"{_s} ran on a GPU-less session"))
+    assert bootstrap.main(config, "", {}, "script.py") == 1
+    kinds = [kind for kind, _ in events]
+    assert kinds.index("session") < kinds.index("no_gpu") < kinds.index("handoff") < kinds.index("done")
+    no_gpu = dict(events)["no_gpu"]
+    assert no_gpu == {"needed": 1, "found": 0, "action": "stop", "attempt": 1, "max": 2}
+    assert dict(events)["handoff"] == pushed
+    done = dict(events)["done"]
+    assert done["exit"] == 1 and done["no_gpu"] is True
+    manifest = (tmp_path / "kgpu_manifest.json").read_text(encoding="utf-8")
+    assert '"no_gpu": true' in manifest
+
+
+def _stub_run(monkeypatch: pytest.MonkeyPatch, ran: list[str]) -> None:
+    monkeypatch.setattr(bootstrap, "unpack", lambda config, payload: [])
+    monkeypatch.setattr(bootstrap, "install_runtime", lambda files: None)
+    monkeypatch.setattr(bootstrap, "install_dependencies", lambda config: None)
+    monkeypatch.setattr(bootstrap, "load_secrets", lambda names: {})
+    monkeypatch.setattr(bootstrap.Sampler, "start", lambda self: None)
+
+    def child(*a: Any, **k: Any) -> tuple[int, bool]:
+        ran.append("child")
+        return 0, False
+
+    monkeypatch.setattr(bootstrap, "run_child", child)
+
+
+def test_main_warns_and_continues_with_one_of_two_gpus(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    events, config = _guard_job(monkeypatch, tmp_path, gpus=1)
+    ran: list[str] = []
+    _stub_run(monkeypatch, ran)
+    assert bootstrap.main(config, "", {}, "script.py") == 0 and ran == ["child"]
+    assert dict(events)["no_gpu"]["action"] == "warn" and "no_gpu" not in dict(events)["done"]
+
+
+def test_cpu_runs_are_not_checked(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    events, config = _guard_job(monkeypatch, tmp_path, gpus=0, gpu=False)
+    ran: list[str] = []
+    _stub_run(monkeypatch, ran)
+    assert bootstrap.main(config, "", {}, "script.py") == 0 and ran == ["child"]
+    assert "no_gpu" not in [kind for kind, _ in events]

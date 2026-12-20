@@ -802,10 +802,19 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
         env=identity_env(),
     )
     exit_code = 1
-    warned = reached = False
+    warned = reached = no_gpu = False
     sampler = Sampler(config.get("sample_s", 2.0), has_gpu=bool(static))
     files: list[str] = []
     try:
+        verdict = gpu_verdict(config, len(static))
+        if verdict != "ok":
+            retry = config.get("gpu_retry") or {}
+            emit(EventType.NO_GPU, needed=gpus_needed(config), found=len(static), action=verdict,
+                 attempt=int(retry.get("attempt", 1)), max=int(retry.get("max", 0)))  # fmt: skip
+        if verdict == "stop":  # nothing unpacked, installed or run: the session ends within seconds
+            no_gpu = True
+            emit(EventType.HANDOFF, **requeue(original, script_path))
+            return exit_code  # the finally below still writes the manifest and the done event
         files = unpack(config, payload)
         install_runtime(runtime_files)
         wanted = config.get("mounts", [])
@@ -868,6 +877,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             "inputs": config.get("inputs", []),  # what --data resolved to (dataset version, content SHA-256)
             "resumed_from": (config.get("resume") or {}).get("session_id"),
             "chain": {k: v for k, v in (config.get("chain") or {}).items() if k != "push"} or None,
+            **({"no_gpu": True} if no_gpu else {}),
         }
         outputs = output_sizes()
         manifest["outputs"] = outputs
@@ -881,6 +891,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             seconds=round(time.time() - started, 1),
             output_files=len(outputs) + 1,  # and the manifest itself
             output_bytes=sum(outputs.values()),
+            **({"no_gpu": True} if no_gpu else {}),
         )
     return exit_code
 
