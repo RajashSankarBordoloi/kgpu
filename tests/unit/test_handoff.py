@@ -22,7 +22,8 @@ def _config(index: int = 1, total: int = 3) -> dict[str, Any]:
     return {
         "run_id": "20261219-000000-aaaa",
         "code": {"kind": "inline", "sha256": "0" * 64},
-        "chain": {"index": index, "total": total, "push": push, "min_quota_s": 600},
+        "chain": {"index": index, "total": total, "min_quota_s": 600},
+        "push": push,
     }
 
 
@@ -315,13 +316,14 @@ def test_prepare_and_client_side_next_link(tmp_path: Path) -> None:
     (tmp_path / "train.py").write_text("print('hi')\n")
     settings = Settings(time_limit_s=3600, notebook="kgpu-demo")
     prepared = prepare(_Login(), tmp_path, tmp_path / "train.py", [], 0, settings, chain=3)  # type: ignore[arg-type]
-    assert prepared.script == "" and "push" not in prepared.config["chain"]  # offline until staged
+    assert prepared.script == "" and "push" not in prepared.config  # offline until staged
     prepared = stage(_Login(), prepared, settings, lambda _m: None)  # type: ignore[arg-type]
     assert not (tmp_path / ".kgpu").exists()  # nothing to upload, nothing cached
-    chain = prepared.config["chain"]
+    chain, push = prepared.config["chain"], prepared.config["push"]
     assert chain["index"] == 1 and chain["total"] == 3 and chain["min_quota_s"] == settings.min_quota_s
-    assert chain["push"]["slug"] == NOTEBOOK and chain["push"]["sessionTimeoutSeconds"] == 3600
-    assert "text" not in chain["push"] and _config_of(prepared.script)["chain"] == chain
+    assert "push" not in chain and push["slug"] == NOTEBOOK and push["sessionTimeoutSeconds"] == 3600
+    assert "text" not in push and _config_of(prepared.script)["chain"] == chain
+    assert _config_of(prepared.script)["push"] == push
 
     previous = _record(version=4, session_id=11, image=IMAGE, chain_index=1)
     nxt = next_link(prepared, previous, {"checkpoints/ckpt-000000191.pt": "f" * 64})
@@ -337,6 +339,37 @@ def test_prepare_and_client_side_next_link(tmp_path: Path) -> None:
 
     with pytest.raises(UsageError, match="internet"):
         prepare(_Login(), tmp_path, tmp_path / "train.py", [], 0, Settings(internet=False), chain=2)  # type: ignore[arg-type]
+
+
+def _staged(tmp_path: Path, gpus: int, settings: Any) -> Any:
+    from kgpu.runs import prepare, stage
+
+    (tmp_path / "train.py").write_text("print('hi')\n")
+    prepared = prepare(_Login(), tmp_path, tmp_path / "train.py", [], gpus, settings)  # type: ignore[arg-type]
+    return stage(_Login(), prepared, settings, lambda _m: None)  # type: ignore[arg-type]
+
+
+def test_gpu_run_config_carries_retry_and_push(tmp_path: Path) -> None:
+    from kgpu.config import Settings
+
+    config = _staged(tmp_path, 1, Settings(notebook="kgpu-demo")).config
+    assert config["gpu"] is True and config["gpu_retry"] == {"attempt": 1, "max": 2, "min_quota_s": 600}
+    assert config["push"]["enableGpu"] is True and _config_of(_staged(tmp_path, 1, Settings()).script)["gpu"]
+    assert "push" not in _staged(tmp_path, 1, Settings(gpu_retries=0)).config
+    offline = _staged(tmp_path, 1, Settings(internet=False)).config
+    assert offline["gpu_retry"]["max"] == 0 and "push" not in offline
+    cpu = _staged(tmp_path, 0, Settings()).config
+    assert cpu["gpu"] is False and "gpu_retry" not in cpu and "push" not in cpu
+
+
+def test_parallel_variants_turn_retries_off(tmp_path: Path) -> None:
+    from kgpu.config import Settings
+    from kgpu.runs import variant
+
+    staged = _staged(tmp_path, 1, Settings(notebook="kgpu-demo"))
+    one = variant(staged, ["--lr", "1e-3"])
+    assert one.config["gpu_retry"]["max"] == 0 and "push" not in one.config
+    assert _config_of(one.script)["gpu_retry"]["max"] == 0
 
 
 def test_attached_chain_reports_its_total_gpu_quota(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -242,7 +242,13 @@ def install_notes(root: Path, settings: Settings) -> list[tuple[str, str]]:
     return notes
 
 
-CHAIN_CONFIG_HEADROOM = 4096  # room for the resume details a chained job adds when it pushes its successor
+CHAIN_CONFIG_HEADROOM = 4096  # room for the details a job adds when it pushes its successor (resume, attempt)
+
+
+def config_headroom(config: dict[str, Any]) -> int:
+    """Script room a job needs to push its own successor: a chain's next run, or a re-queue after no GPU."""
+    retries = (config.get("gpu_retry") or {}).get("max", 0)
+    return CHAIN_CONFIG_HEADROOM if config.get("chain") or retries or "push" in config else 0
 
 
 def push_spec(
@@ -328,6 +334,10 @@ def prepare(
                 "Leave out --no-internet (or set internet = true in kgpu.toml).",
             )
         config["chain"] = {"index": 1, "total": chain, "min_quota_s": settings.min_quota_s}
+    config["gpu"] = plan.gpu
+    if plan.gpu:  # re-queue from inside the job when Kaggle starts it without its GPUs (needs internet to push)
+        retries = settings.gpu_retries if settings.internet else 0
+        config["gpu_retry"] = {"attempt": 1, "max": retries, "min_quota_s": settings.min_quota_s}
     return Prepared(root, bundle, plan, rel, args, "", ref, run_id, [], config, inputs)
 
 
@@ -348,8 +358,7 @@ def stage(
         "competition": resolved.competition_sources,
         "model": resolved.model_sources,
     }
-    headroom = CHAIN_CONFIG_HEADROOM if config.get("chain") else 0
-    if inline_script(config, prepared.bundle, headroom) is None:
+    if inline_script(config, prepared.bundle, config_headroom(config)) is None:
         ref, name = upload_code(kaggle, prepared.bundle.zip_bytes, prepared.bundle.sha256, prepared.root.name,
                                 cache, info)  # fmt: skip
         config["code"] = {
@@ -359,16 +368,15 @@ def stage(
             "sha256": prepared.bundle.sha256,
         }
         sources["dataset"] = [*sources["dataset"], ref]
-    if config.get("chain"):
-        push = kaggle.save_fields(push_spec(prepared.ref, "", prepared.plan.gpu, settings, sources))
-        config["chain"] = {**config["chain"], "push": push}
+    if config_headroom(config):  # the job pushes its own successor with these fields
+        config["push"] = kaggle.save_fields(push_spec(prepared.ref, "", prepared.plan.gpu, settings, sources))
     return replace(prepared, script=_script(config, prepared.bundle), config=config, sources=sources)
 
 
 def _script(config: dict[str, Any], bundle: Bundle) -> str:
     if config["code"]["kind"] != "inline":
         return render_job_script(config, "")
-    script = inline_script(config, bundle, CHAIN_CONFIG_HEADROOM if config.get("chain") else 0)
+    script = inline_script(config, bundle, config_headroom(config))
     if script is None:  # stage() moves a bundle this large to a dataset; reaching here is a bug
         raise UsageError(f"The zipped project ({bundle.raw_bytes / 1e6:.2f} MB) does not fit in one Kaggle script.")
     return script
@@ -452,6 +460,9 @@ def variant(prepared: Prepared, extra_args: list[str]) -> Prepared:
     run_id = new_run_id()
     args = [*prepared.args, *extra_args]
     config = {**prepared.config, "run_id": run_id, "args": args}
+    if "gpu_retry" in config:  # side by side, both GPU sessions may be busy: Kaggle would refuse the re-queue push
+        config["gpu_retry"] = {**config["gpu_retry"], "max": 0}
+        config.pop("push", None)
     return replace(prepared, run_id=run_id, args=args, config=config, script=_script(config, prepared.bundle))
 
 

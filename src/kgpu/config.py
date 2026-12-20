@@ -42,6 +42,8 @@ class Settings:
     state_dir: str = _setting(".kgpu", "this project's run records and upload cache")
     notebook: str | None = _setting(None, "Kaggle notebook name; unset: kgpu-<project folder name>", "kgpu-my-model")
     min_quota_s: int = _setting(600, "refuse a GPU run when less GPU quota than this (seconds) is left")
+    gpu_retries: int = _setting(2, "times a GPU run re-queues itself when Kaggle starts it without its GPUs "
+                                "(0: stop and report)")  # fmt: skip
     lint: bool = _setting(True, "warn before a GPU run about bf16, nn.DataParallel and missing mixed precision")
     data: tuple[str, ...] = _setting((), "inputs, like --data: local folders, owner/dataset, competition:<slug>, "
                                      "model:<owner>/<model>/<framework>/<variation>[/<version>]")  # fmt: skip
@@ -91,6 +93,7 @@ def _field_types() -> dict[str, type]:
     return {f.name: types[str(f.type)] for f in fields(Settings)}
 
 
+MAX_GPU_RETRIES = 5  # a bound, so a setting can never make a run re-queue itself for long
 MAX_WARN_MARGIN_S = 600  # 10 min is enough to write a checkpoint of a model that fits on a T4
 
 
@@ -136,6 +139,8 @@ def load_settings(root: Path, overrides: dict[str, Any] | None = None) -> Settin
         settings = replace(settings, warn_margin_s=default_warn_margin(settings.time_limit_s))
     if not 0 <= (settings.warn_margin_s or 0) < settings.time_limit_s:
         raise UsageError("warn margin must be shorter than the time limit.")
+    if not 0 <= settings.gpu_retries <= MAX_GPU_RETRIES:
+        raise UsageError(f"gpu_retries must be between 0 and {MAX_GPU_RETRIES}.")
     return settings
 
 

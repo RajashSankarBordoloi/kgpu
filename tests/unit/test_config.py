@@ -56,3 +56,16 @@ def test_parse_duration(text: str, seconds: int) -> None:
 def test_parse_duration_rejects(text: str) -> None:
     with pytest.raises(UsageError):
         parse_duration(text)
+
+
+def test_gpu_retries_setting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kgpu.config import settings_template
+
+    assert load_settings(tmp_path).gpu_retries == 2
+    monkeypatch.setenv("KGPU_GPU_RETRIES", "0")
+    assert load_settings(tmp_path).gpu_retries == 0
+    for bad in ("6", "-1"):
+        monkeypatch.setenv("KGPU_GPU_RETRIES", bad)
+        with pytest.raises(UsageError, match="gpu_retries"):
+            load_settings(tmp_path)
+    assert "# gpu_retries = 2" in settings_template()

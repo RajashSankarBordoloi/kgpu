@@ -684,7 +684,7 @@ def handoff(config: dict[str, Any], exit_code: int, reached: bool, script_path: 
         token = job_token()
         if not token:
             raise RuntimeError(f"no Kaggle token in this session ({KaggleJobApi.TOKEN_ENV})")
-        push = dict(chain["push"])
+        push = dict(config["push"])
         notebook = push["slug"]
         if push.get("enableGpu"):
             left = quota_left_s(token)
