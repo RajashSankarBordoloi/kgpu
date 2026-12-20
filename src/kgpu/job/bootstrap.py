@@ -696,6 +696,22 @@ def gpus_needed(config: dict[str, Any]) -> int:
     return int(config.get("nproc") or 1) if config.get("launch") == "torchrun" else 1
 
 
+GPU_RECHECKS = 2  # nvidia-smi can fail or time out once; ask again before stopping a run for missing GPUs
+GPU_RECHECK_S = 5.0
+
+
+def probe_gpus(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """The session's GPUs; when fewer than the run needs, asked again a few times first (a probe that failed once
+    must not stop a run and send it back to Kaggle's queue)."""
+    found = gpus_static()
+    for _ in range(GPU_RECHECKS):
+        if len(found) >= gpus_needed(config):
+            break
+        time.sleep(GPU_RECHECK_S)
+        found = gpus_static()
+    return found
+
+
 def gpu_verdict(config: dict[str, Any], found: int) -> str:
     """ "stop" when the session lacks GPUs the run needs; "warn" when a one-process GPU run got 1 of the session's
     2 (it can still run); otherwise "ok"."""
@@ -792,7 +808,7 @@ def handoff(config: dict[str, Any], exit_code: int, reached: bool, script_path: 
 def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], script_path: str = "") -> int:
     started = time.time()
     original = json.loads(json.dumps(config))  # as received: the basis for a chain's next run
-    static = gpus_static()
+    static = probe_gpus(config)
     emit(
         EventType.SESSION,
         session_id=session_id(),

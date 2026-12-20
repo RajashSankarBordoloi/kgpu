@@ -176,6 +176,7 @@ def _guard_job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gpus: int, **con
     events: Events = []
     monkeypatch.setattr(bootstrap, "emit", lambda kind, **fields: events.append((kind, fields)))
     monkeypatch.setattr(bootstrap, "WORK_DIR", str(tmp_path))
+    monkeypatch.setattr(bootstrap.time, "sleep", lambda _s: None)  # the re-probe before a no-GPU stop
     monkeypatch.setattr(bootstrap, "gpus_static", lambda: [{"index": i, "name": "Tesla T4"} for i in range(gpus)])
     base = {
         "run_id": "20261221-000000-aaaa",
@@ -238,3 +239,16 @@ def test_cpu_runs_are_not_checked(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     _stub_run(monkeypatch, ran)
     assert bootstrap.main(config, "", {}, "script.py") == 0 and ran == ["child"]
     assert "no_gpu" not in [kind for kind, _ in events]
+
+
+def test_one_failed_gpu_probe_is_not_taken_for_a_session_without_gpus(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    events, config = _guard_job(monkeypatch, tmp_path, gpus=0)
+    answers = [[], [{"index": 0, "name": "Tesla T4"}, {"index": 1, "name": "Tesla T4"}]]  # nvidia-smi timed out once
+    monkeypatch.setattr(bootstrap, "gpus_static", lambda: answers.pop(0) if len(answers) > 1 else answers[0])
+    ran: list[str] = []
+    _stub_run(monkeypatch, ran)
+    assert bootstrap.main(config, "", {}, "script.py") == 0 and ran == ["child"]
+    assert "no_gpu" not in [kind for kind, _ in events]
+    assert len(dict(events)["session"]["gpus"]) == 2
