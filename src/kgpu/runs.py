@@ -16,7 +16,7 @@ import shutil
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -778,7 +778,3 @@ def leftovers(kaggle: Kaggle, root: Path, settings: Settings, everything: bool) 
 def manifest_in(dest: Path) -> dict[str, Any] | None:
     path = dest / JobPaths.MANIFEST
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-
-
-def iter_active(store: RunStore) -> Iterator[RunRecord]:
-    return (r for r in store.all() if not r.finished)

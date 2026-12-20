@@ -511,6 +511,27 @@ def cmd_pull(args: argparse.Namespace) -> int:
     return 0
 
 
+def _notebooks_in_use(kaggle: Kaggle, store: Any, notebooks: set[str]) -> set[str]:
+    """Which of these notebooks a run of this project is still using, as Kaggle says now.
+
+    The local records are not enough: a record stays PUSHED or RUNNING until a kgpu command looks at the run again
+    (a detached run that ended keeps it), and a chain link does not know the successor its job pushed until its
+    log is read. So each run that may still be going on is followed to its newest link, and Kaggle is asked."""
+    from kgpu import runs
+
+    in_use = set()
+    for record in store.all():
+        if record.notebook not in notebooks:
+            continue
+        unknown_successor = record.chain_index < record.chain_total and not record.successor and not record.log_read
+        if record.finished and not unknown_successor:
+            continue
+        newest = runs.latest_link(kaggle, store, record)
+        if not runs.refresh_state(kaggle, store, newest).finished:
+            in_use.add(newest.notebook)
+    return in_use
+
+
 def cmd_clean(args: argparse.Namespace) -> int:
     from kgpu import runs
 
@@ -523,7 +544,7 @@ def cmd_clean(args: argparse.Namespace) -> int:
         rep.info("nothing to clean: no kgpu notebooks or datasets " + ("in this account" if args.all else
                  "from this project (kgpu clean --all lists every kgpu-... item in the account)"))  # fmt: skip
         return 0
-    busy = {r.notebook for r in runs.iter_active(store)}
+    busy = _notebooks_in_use(kaggle, store, {item.ref for item in items})
     for item in items:
         size = f"  {runs._megabytes(item.size_bytes)}" if item.size_bytes is not None else ""
         note = "  (a run of this project is still active)" if item.ref in busy else ""

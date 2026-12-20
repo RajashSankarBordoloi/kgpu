@@ -6,6 +6,12 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `kgpu clean` no longer refuses with "A run of this project is still active" after a detached run has ended:
+  it asks Kaggle about each run it has recorded as active instead of trusting the record. It also follows a
+  chain to its newest run, so it no longer deletes a notebook whose chain is still going on.
+
 ## [0.2.4] - 2026-12-20
 
 ### Changed
