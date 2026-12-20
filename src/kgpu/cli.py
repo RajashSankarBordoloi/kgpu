@@ -466,16 +466,22 @@ def cmd_status(args: argparse.Namespace) -> int:
     root, settings = _project(args)
     store = runs.RunStore(root, settings)
     record = store.find(args.run)
-    if not record.finished or record.chain_index < record.chain_total:
+    if not record.finished or record.successor or record.may_have_successor:
         kaggle = _connect(rep)
         record = runs.latest_link(kaggle, store, record)
         runs.refresh_state(kaggle, store, record)
     handoff = record.handoff or {}
+    retried = record.gpu_attempt > 1 or record.no_gpu
     rep.result(
         {
             "run": record.run_id,
             "chain": f"run {record.chain_index} of up to {record.chain_total}" if record.chain_total > 1 else None,
-            "chain_stopped": handoff.get("reason"),
+            "chain_stopped": None if handoff.get("retry") else handoff.get("reason"),
+            "gpu_attempt": f"{record.gpu_attempt} of {record.gpu_retries + 1}" if retried else None,
+            "no_gpu": "Kaggle started this session without its GPUs; the program did not run"
+            if record.no_gpu
+            else None,
+            "not_queued_again": handoff.get("reason") if handoff.get("retry") else None,
             "state": record.state,
             "failure": record.failure or None,
             "exit_code": record.exit_code,
@@ -727,6 +733,13 @@ def cmd_stop(args: argparse.Namespace) -> int:
             break
         time.sleep(5)
     runs.record_quota_after(kaggle, store, record)
+    if (
+        record.state in TERMINAL_STATES
+    ):  # its job may have pushed a run before the cancel landed (a re-queue, a chain's next run)
+        newest = runs.latest_link(kaggle, store, record)
+        if newest.run_id != record.run_id and not newest.finished:
+            rep.warn(f"run {record.run_id} had already queued itself again: run {newest.run_id} (version "
+                     f"{newest.version}). To cancel that one too: kgpu stop {newest.run_id}")  # fmt: skip
     rep.result({"run": record.run_id, "state": record.state})
     return 0
 

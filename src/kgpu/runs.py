@@ -131,11 +131,11 @@ class RunRecord:
     @property
     def may_have_successor(self) -> bool:
         """Whether this run's job may have pushed a run that its record does not know of yet: a chain's next link,
-        or a re-queue after no GPU. The latter is known once the log was followed (session event seen), so only a
-        run never followed, or one that stopped for missing GPUs, is worth reading again."""
+        or a re-queue after no GPU. The latter is ruled out once the log was followed to its `done` event, so only
+        a run not followed that far, or one that stopped for missing GPUs, is worth reading again."""
         if self.successor or self.log_read:
             return False
-        retry = self.gpu and self.gpu_attempt <= self.gpu_retries and (self.no_gpu or self.session_id is None)
+        retry = self.gpu and self.gpu_attempt <= self.gpu_retries and (self.no_gpu or self.exit_code is None)
         return self.chain_index < self.chain_total or bool(retry)
 
     def note(self, what: str, **details: Any) -> None:
@@ -378,6 +378,12 @@ def stage(
         "competition": resolved.competition_sources,
         "model": resolved.model_sources,
     }
+
+    def add_push() -> None:  # the job pushes its own successor with these fields; they count toward the size
+        if config_headroom(config):
+            config["push"] = kaggle.save_fields(push_spec(prepared.ref, "", prepared.plan.gpu, settings, sources))
+
+    add_push()
     if inline_script(config, prepared.bundle, config_headroom(config)) is None:
         ref, name = upload_code(kaggle, prepared.bundle.zip_bytes, prepared.bundle.sha256, prepared.root.name,
                                 cache, info)  # fmt: skip
@@ -388,8 +394,7 @@ def stage(
             "sha256": prepared.bundle.sha256,
         }
         sources["dataset"] = [*sources["dataset"], ref]
-    if config_headroom(config):  # the job pushes its own successor with these fields
-        config["push"] = kaggle.save_fields(push_spec(prepared.ref, "", prepared.plan.gpu, settings, sources))
+        add_push()  # again: the code's dataset is now one of the sources
     return replace(prepared, script=_script(config, prepared.bundle), config=config, sources=sources)
 
 

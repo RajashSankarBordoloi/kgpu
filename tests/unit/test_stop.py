@@ -105,3 +105,61 @@ def test_ctrl_c_while_waiting_leaves_the_queued_run_alone_and_says_so(
     assert kaggle.cancelled == []
     err = capsys.readouterr().err
     assert "not cancelled" in err and f"kgpu stop {run_id}" in err  # says how to try again later
+
+
+class DeadAttempt:
+    """A GPU run on a session without its GPUs, which had already queued itself again when `stop` came."""
+
+    username = "alice"
+
+    def __init__(self) -> None:
+        self.cancelled: list[int] = []
+
+    def status(self, ref: Any, version: int) -> tuple[str, str]:
+        if version == 6:
+            return "QUEUED", ""
+        return ("CANCEL_ACKNOWLEDGED" if self.cancelled else "RUNNING"), ""
+
+    def stream_logs(self, ref: Any, version: int) -> Any:
+        from kgpu.kaggle_client import LogLine
+
+        events = [
+            {"type": "session", "session_id": 777, "gpus": []},
+            {"type": "no_gpu", "needed": 1, "found": 0, "action": "stop", "attempt": 1, "max": 2},
+            {"type": "handoff", "ok": True, "retry": True, "attempt": 2, "max": 2, "run_id": "20261220-000100-bbbb",
+             "version": 6},
+        ]  # fmt: skip
+        for i, event in enumerate(events):
+            yield LogLine(i, "stdout", protocol.EVENT_PREFIX + json.dumps({"v": 1, "t": 0, **event}), None)
+
+    def cancel(self, session_id: int) -> None:
+        self.cancelled.append(session_id)
+
+    def quota(self) -> Any:
+        from datetime import timedelta
+        from types import SimpleNamespace
+
+        return SimpleNamespace(used=timedelta(0))
+
+
+def test_stop_says_when_the_run_had_already_queued_itself_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from kgpu.config import Settings
+    from kgpu.runs import RunStore
+
+    run_id = _queued_run(tmp_path)
+    store = RunStore(tmp_path, Settings())
+    record = store.find(run_id)
+    record.state, record.gpu, record.gpu_retries = "RUNNING", True, 2
+    store.save(record)
+    kaggle = DeadAttempt()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_connect", lambda rep: kaggle)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    assert cli.main(["stop", run_id, "--yes", "--plain"]) == 0
+    assert kaggle.cancelled == [777]
+    err = capsys.readouterr().err
+    assert "had already queued itself again: run 20261220-000100-bbbb (version 6)" in err
+    assert "kgpu stop 20261220-000100-bbbb" in err

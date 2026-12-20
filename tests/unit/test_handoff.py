@@ -607,7 +607,7 @@ def test_a_finished_attached_gpu_run_is_not_read_again(tmp_path: Path) -> None:
     from kgpu.runs import RunStore, latest_link
 
     store = RunStore(tmp_path, Settings())
-    store.save(_record(chain_total=1, gpu_retries=2, session_id=11, state="COMPLETE"))  # its log was followed
+    store.save(_record(chain_total=1, gpu_retries=2, session_id=11, state="COMPLETE", exit_code=0))  # followed
     client = FakeClient({}, {4: "COMPLETE"})
     assert latest_link(client, store, store.find(None)).version == 4  # type: ignore[arg-type]
     assert client.log_reads == []
@@ -637,3 +637,51 @@ def test_follow_links_returns_5_when_retries_run_out(monkeypatch: pytest.MonkeyP
     rep = Rep()
     assert cli._follow_chain(None, store, last, rep, tmp_path, Settings()) == 5  # type: ignore[arg-type]
     assert rep.warnings == ["Kaggle gave no GPU after 3 attempt(s); try again later, or use --gpus 0 for a CPU run"]
+
+
+def test_a_project_just_over_the_limit_with_the_push_spec_goes_up_as_a_dataset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from kgpu import packing, runs
+    from kgpu.config import Settings
+    from kgpu.packing import utf16_units
+
+    settings = Settings(notebook="kgpu-demo")
+    inline = _staged(tmp_path, 1, settings)
+    assert inline.config["code"]["kind"] == "inline" and "push" in inline.config
+    # a limit that the script fits under without the push spec, but not with it (the push spec counts too)
+    monkeypatch.setattr(packing, "KAGGLE_SCRIPT_LIMIT", utf16_units(inline.script) + runs.CHAIN_CONFIG_HEADROOM - 1)
+    monkeypatch.setattr(runs, "upload_code", lambda *a: ("alice/kgpu-demo-code", "code.zip"))
+    staged = _staged(tmp_path, 1, settings)
+    assert staged.config["code"]["kind"] == "dataset"
+    assert "alice/kgpu-demo-code" in staged.config["push"]["datasetDataSources"]
+
+
+def test_a_retry_is_still_found_when_the_client_stopped_reading_after_the_session_event() -> None:
+    # detached or `kgpu stop` mid-follow: session seen, no_gpu and done not yet
+    cut_short = _record(chain_total=1, gpu_retries=2, session_id=11, state="ERROR")
+    assert cut_short.may_have_successor
+    assert not _record(chain_total=1, gpu_retries=2, session_id=11, state="ERROR", exit_code=0).may_have_successor
+
+
+def test_status_of_a_dead_attempt_shows_its_retry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from kgpu import cli
+    from kgpu.config import Settings
+    from kgpu.runs import RunStore
+
+    (tmp_path / "kgpu.toml").write_text("")
+    store = RunStore(tmp_path, Settings())
+    no_gpu = {"needed": 1, "found": 0, "action": "stop", "attempt": 1, "max": 2}
+    handoff = {"ok": True, "retry": True, "attempt": 2, "max": 2, "run_id": "20261221-010000-bbbb", "version": 6}
+    first = _record(chain_total=1, gpu_retries=2, state="ERROR", exit_code=1, no_gpu=no_gpu, log_read=True,
+                    successor=handoff["run_id"], handoff=handoff)  # fmt: skip
+    store.save(first)
+    store.add_successor(first)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_connect", lambda rep: FakeClient({}, {6: "QUEUED"}))
+    assert cli.main(["status", first.run_id, "--plain"]) == 0
+    out = capsys.readouterr().out
+    assert "run: 20261221-010000-bbbb" in out and "state: QUEUED" in out and "gpu_attempt: 2 of 3" in out, out
+    assert "chain_stopped" not in out
