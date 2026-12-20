@@ -36,8 +36,13 @@ class EventType:
     # Kaggle image differs from the previous run's
     RESUMED = "resumed"
     # The job pushed the next run of its chain itself. ok, index, total; when ok: run_id, version, files;
-    # otherwise reason (the chain stops here unless the attached client starts the next run instead)
+    # otherwise reason (the chain stops here unless the attached client starts the next run instead).
+    # With retry: true it re-queued itself after a session without its GPUs: attempt (the new run's), max (retries);
+    # index/total only in a chain (the chain index does not advance)
     HANDOFF = "handoff"
+    # The session has fewer GPUs than the run needs: needed, found, action ("stop": the program does not run;
+    # "warn": a one-process run got 1 of the session's 2 and continues), attempt, max
+    NO_GPU = "no_gpu"
     # loaded, missing: names only (values never leave the job's memory); errors: {name: Kaggle's answer} for the
     # missing; default_host: names read only after dropping Kaggle's host override; client_error if the client failed
     SECRETS = "secrets"

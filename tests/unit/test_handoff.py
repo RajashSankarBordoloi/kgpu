@@ -134,6 +134,16 @@ def test_handoff_pushes_the_next_run(monkeypatch: pytest.MonkeyPatch, job: tuple
     }
 
 
+def test_handoff_gives_the_next_link_fresh_gpu_retries(monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path]) -> None:
+    _work, script = job
+    fake = FakeKaggle(script.read_text(encoding="utf-8"))
+    monkeypatch.setattr(bootstrap, "rpc", fake)
+    config = {**_config(), "gpu": True, "gpu_retry": {"attempt": 3, "max": 2, "min_quota_s": 600}}
+    result = bootstrap.handoff(config, 0, True, str(script))
+    assert result is not None and result["ok"], result
+    assert _config_of(fake.saved[0]["text"])["gpu_retry"] == {"attempt": 1, "max": 2, "min_quota_s": 600}
+
+
 @pytest.mark.parametrize(
     ("exit_code", "reached", "index"),
     [(0, False, 1), (1, True, 1), (0, True, 3)],
@@ -175,6 +185,86 @@ def test_handoff_fails_when_this_run_is_not_among_the_versions(
     monkeypatch.setattr(bootstrap, "rpc", FakeKaggle("some other script"))
     result = bootstrap.handoff(_config(), 0, True, str(job[1]))
     assert result is not None and not result["ok"] and "could not find this run" in result["reason"]
+
+
+# -- re-queue when the session has no GPU -------------------------------------------------------------------------
+
+
+def _retry_config(attempt: int = 1, most: int = 2, chain: bool = False, **extra: Any) -> dict[str, Any]:
+    base = {k: v for k, v in _config().items() if chain or k != "chain"}
+    retry = {"attempt": attempt, "max": most, "min_quota_s": 600}
+    return {**base, "gpu": True, "launch": "python", "nproc": 1, "gpu_retry": retry, **extra}
+
+
+def test_gpus_needed_and_verdict() -> None:
+    torchrun = {"gpu": True, "launch": "torchrun", "nproc": 2}
+    assert bootstrap.gpus_needed(torchrun) == 2
+    assert [bootstrap.gpu_verdict(torchrun, n) for n in (0, 1, 2)] == ["stop", "stop", "ok"]
+    for launch in ("python", "ipython"):
+        single = {"gpu": True, "launch": launch, "nproc": 1}
+        assert bootstrap.gpus_needed(single) == 1
+        assert [bootstrap.gpu_verdict(single, n) for n in (0, 1, 2)] == ["stop", "warn", "ok"]
+    cpu = {"gpu": False, "launch": "python", "nproc": 1}
+    assert bootstrap.gpus_needed(cpu) == 0 and bootstrap.gpu_verdict(cpu, 0) == "ok"
+    assert bootstrap.gpus_needed({"launch": "python", "nproc": 1}) == 0  # configs from before the guard
+
+
+def test_requeue_pushes_a_copy_with_the_next_attempt(monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path]) -> None:
+    _work, script = job
+    fake = FakeKaggle(script.read_text(encoding="utf-8"))
+    monkeypatch.setattr(bootstrap, "rpc", fake)
+    config = _retry_config()
+    result = bootstrap.requeue(config, str(script))
+    assert result["ok"] and result["retry"] and result["attempt"] == 2 and result["max"] == 2, result
+    assert result["version"] == 6 and "index" not in result
+    (body,) = fake.saved
+    assert "dockerImage" not in body and body["slug"] == NOTEBOOK
+    nxt = _config_of(body["text"])
+    assert nxt["run_id"] == result["run_id"] != config["run_id"]
+    assert nxt == {**config, "run_id": result["run_id"], "gpu_retry": {**config["gpu_retry"], "attempt": 2}}
+
+
+def test_requeue_keeps_chain_index_and_resume(monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path]) -> None:
+    _work, script = job
+    fake = FakeKaggle(script.read_text(encoding="utf-8"))
+    monkeypatch.setattr(bootstrap, "rpc", fake)
+    resume = {"session_id": 9, "notebook": NOTEBOOK, "version": 3, "image": IMAGE, "files": {"a": "b"}}
+    config = _retry_config(chain=True, resume=resume)
+    config["chain"] = {**config["chain"], "index": 2}
+    result = bootstrap.requeue(config, str(script))
+    assert result["ok"] and result["index"] == 2 and result["total"] == 3
+    nxt = _config_of(fake.saved[0]["text"])
+    assert nxt["chain"] == config["chain"] and nxt["resume"] == resume
+
+
+def test_requeue_refuses_and_says_why(monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path]) -> None:
+    _work, script = job
+    fake = FakeKaggle(script.read_text(encoding="utf-8"), quota_used="107900s")
+    monkeypatch.setattr(bootstrap, "rpc", fake)
+    cases = [
+        (_retry_config(attempt=3, most=2), "retries used up"),
+        (_retry_config(most=0), "re-queue is off"),
+        ({k: v for k, v in _retry_config().items() if k != "push"}, "internet"),
+        (_retry_config(), "GPU quota"),
+    ]
+    for config, words in cases:
+        result = bootstrap.requeue(config, str(script))
+        assert not result["ok"] and words in result["reason"] and result["retry"], (words, result)
+    monkeypatch.delenv("KAGGLE_API_V1_TOKEN")
+    result = bootstrap.requeue(_retry_config(), str(script))
+    assert not result["ok"] and "token" in result["reason"]
+    assert not fake.saved
+
+
+def test_requeue_after_a_network_error_never_pushes_twice(
+    monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path]
+) -> None:
+    _work, script = job
+    fake = FakeKaggle(script.read_text(encoding="utf-8"))
+    fake.save_failures.append(bootstrap._Transient("connection reset"))  # the push landed, the answer was lost
+    monkeypatch.setattr(bootstrap, "rpc", fake)
+    result = bootstrap.requeue(_retry_config(), str(script))
+    assert result["ok"] and result["version"] == 6 and len(fake.saved) == 1
 
 
 def test_wait_for_previous(monkeypatch: pytest.MonkeyPatch) -> None:

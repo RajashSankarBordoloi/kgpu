@@ -670,6 +670,77 @@ def successor_script(source: str, config: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def push_successor(push: dict[str, Any], text: str, token: str) -> int | None:
+    """Push the next run (this job's script with a new config line). -> its version. Never pushes twice: after a
+    lost answer it checks whether the push landed anyway, because a second push would start a second run."""
+    notebook = push["slug"]
+    before = int(rpc(KaggleJobApi.GET_KERNEL, _kernel_body(notebook), token)["metadata"]["currentVersionNumber"])
+    try:
+        answer = rpc(KaggleJobApi.SAVE_KERNEL, {**push, "text": text}, token, 1)
+    except _Transient:
+        time.sleep(10)
+        after = rpc(KaggleJobApi.GET_KERNEL, _kernel_body(notebook), token)["metadata"]["currentVersionNumber"]
+        if int(after) <= before:
+            raise
+        answer = {"versionNumber": int(after)}
+    if answer.get("error"):
+        raise RuntimeError(f"Kaggle did not accept the push: {answer['error']}")
+    version = answer.get("versionNumber")
+    return int(version) if version is not None else None
+
+
+def gpus_needed(config: dict[str, Any]) -> int:
+    """GPUs the run cannot do without: both for torchrun, one for any other GPU run, none for a CPU run."""
+    if not config.get("gpu"):
+        return 0
+    return int(config.get("nproc") or 1) if config.get("launch") == "torchrun" else 1
+
+
+def gpu_verdict(config: dict[str, Any], found: int) -> str:
+    """ "stop" when the session lacks GPUs the run needs; "warn" when a one-process GPU run got 1 of the session's
+    2 (it can still run); otherwise "ok"."""
+    needed = gpus_needed(config)
+    if found < needed:
+        return "stop"
+    if needed == 1 and found == 1:
+        return "warn"
+    return "ok"
+
+
+def requeue(config: dict[str, Any], script_path: str) -> dict[str, Any]:
+    """After a session without its GPUs: push a copy of this run (same code, settings, inputs, chain position and
+    resume point; new run id; next attempt). -> the `handoff` event fields. Never raises: a refusal is reported."""
+    retry = config.get("gpu_retry") or {}
+    attempt, most = int(retry.get("attempt", 1)), int(retry.get("max", 0))
+    result: dict[str, Any] = {"ok": False, "retry": True, "attempt": attempt + 1, "max": most}
+    chain = config.get("chain")
+    if chain:
+        result.update(index=chain["index"], total=chain["total"])
+    try:
+        if most <= 0:
+            raise RuntimeError("re-queue is off (gpu_retries = 0, no internet in the job, or a --parallel run)")
+        if attempt > most:
+            raise RuntimeError(f"retries used up ({most})")
+        push = config.get("push")
+        if not push:
+            raise RuntimeError("the job cannot push a new run: that needs internet in the job")
+        token = job_token()
+        if not token:
+            raise RuntimeError(f"no Kaggle token in this session ({KaggleJobApi.TOKEN_ENV})")
+        if push.get("enableGpu"):
+            left = quota_left_s(token)
+            if left < float(retry.get("min_quota_s", 0)):
+                raise RuntimeError(f"only {left / 60:.0f} min of GPU quota left this week")
+        with open(script_path, encoding="utf-8") as fh:
+            source = fh.read()
+        successor = {**config, "run_id": new_run_id(), "gpu_retry": {**retry, "attempt": attempt + 1}}
+        version = push_successor(dict(push), successor_script(source, successor), token)
+        result.update(ok=True, run_id=successor["run_id"], version=version)
+    except Exception as exc:  # reported in the event; the run then stops with the no-GPU message
+        result["reason"] = f"{type(exc).__name__}: {exc}"
+    return result
+
+
 def handoff(config: dict[str, Any], exit_code: int, reached: bool, script_path: str) -> dict[str, Any] | None:
     """Push the chain's next run when this one stopped cleanly at its time limit. -> the `handoff` event fields,
     or None when the chain is not meant to continue. Never raises: a failed hand-off is reported, not fatal."""
@@ -699,24 +770,16 @@ def handoff(config: dict[str, Any], exit_code: int, reached: bool, script_path: 
             "resume": {"session_id": session_id(), "notebook": notebook, "version": version, "files": files},
             "chain": {**chain, "index": int(chain["index"]) + 1},
         }
+        if "gpu_retry" in config:  # a new link gets its own retries, whatever this link used
+            successor["gpu_retry"] = {**config["gpu_retry"], "attempt": 1}
         image = os.environ.get(KaggleJobApi.IMAGE_ENV)
         successor["resume"]["image"] = image
         if image:
             # Documented as pinning the image; NOT observably honoured by Kaggle (research: a made-up digest was
             # accepted and ignored), so the successor also compares images itself and reports a change.
             push["dockerImage"] = image
-        before = int(rpc(KaggleJobApi.GET_KERNEL, _kernel_body(notebook), token)["metadata"]["currentVersionNumber"])
-        try:
-            answer = rpc(KaggleJobApi.SAVE_KERNEL, {**push, "text": successor_script(source, successor)}, token, 1)
-        except _Transient:  # did it land anyway? (never push twice: that would start two runs)
-            time.sleep(10)
-            after = rpc(KaggleJobApi.GET_KERNEL, _kernel_body(notebook), token)["metadata"]["currentVersionNumber"]
-            if int(after) <= before:
-                raise
-            answer = {"versionNumber": int(after)}
-        if answer.get("error"):
-            raise RuntimeError(f"Kaggle did not accept the push: {answer['error']}")
-        result.update(ok=True, run_id=successor["run_id"], version=answer.get("versionNumber"), files=files)
+        pushed = push_successor(push, successor_script(source, successor), token)
+        result.update(ok=True, run_id=successor["run_id"], version=pushed, files=files)
         result["index"] = successor["chain"]["index"]
     except Exception as exc:  # reported in the event; the attached client may still start the next run
         result["reason"] = f"{type(exc).__name__}: {exc}"
