@@ -6,6 +6,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
 ### Added
 
 - GPU guard: when Kaggle starts a GPU run on a session without the GPUs it needs (users reported sessions with
@@ -16,6 +18,9 @@ All notable changes to kgpu are recorded here. The format follows
 - Setting `gpu_retries` (default 2, at most 5; `0` stops and reports): how many times a run queues itself again.
   Runs without internet in the job and `--parallel` runs stop and report instead. When every attempt gets no
   GPU, kgpu exits with code 5.
+- `kgpu status`, `attach` and `clean` follow a run that queued itself again, like a chain's next run; `status`
+  shows the attempt (`gpu_attempt: 2 of 3`). `kgpu stop` says when the run it cancelled had already queued itself
+  again, and how to cancel that one too.
 
 ## [0.2.5] - 2026-12-20
 
@@ -130,7 +135,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.5...v0.3.0
 [0.2.5]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.2...v0.2.3
