@@ -18,7 +18,7 @@ from typing import Any
 from kgpu import __version__
 from kgpu.config import Settings, default_warn_margin, load_settings, parse_duration
 from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter
-from kgpu.errors import EXIT_DETACHED, KgpuError, QuotaError, UsageError
+from kgpu.errors import EXIT_DETACHED, EXIT_NO_GPU, KgpuError, QuotaError, UsageError
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle
 from kgpu.packing import check_project_folder, find_project_root
 from kgpu.protocol import EventType, chain_continues
@@ -395,9 +395,18 @@ def _follow_links(
         if code == EXIT_DETACHED:
             return code, record
         if record.successor:
+            retried = bool((record.handoff or {}).get("retry"))
             record = store.find(record.successor)
-            rep.info(f"following chain run {record.chain_index}/{record.chain_total}: version {record.version}")
+            if retried:
+                rep.info(f"following the re-queued run, attempt {record.gpu_attempt} of {record.gpu_retries + 1}: "
+                         f"version {record.version}")  # fmt: skip
+            else:
+                rep.info(f"following chain run {record.chain_index}/{record.chain_total}: version {record.version}")
             continue
+        if record.no_gpu:
+            rep.warn(f"Kaggle gave no GPU after {record.gpu_attempt} attempt(s); try again later, or use --gpus 0 "
+                     "for a CPU run")  # fmt: skip
+            return EXIT_NO_GPU, record
         if code != 0 or not chain_continues(record.exit_code, record.time_limit_reached, record.chain_index,
                                             record.chain_total):  # fmt: skip
             return code, record  # failed, finished on its own, or the chain is used up
@@ -523,8 +532,7 @@ def _notebooks_in_use(kaggle: Kaggle, store: Any, notebooks: set[str]) -> set[st
     for record in store.all():
         if record.notebook not in notebooks:
             continue
-        unknown_successor = record.chain_index < record.chain_total and not record.successor and not record.log_read
-        if record.finished and not unknown_successor:
+        if record.finished and not record.may_have_successor:
             continue
         newest = runs.latest_link(kaggle, store, record)
         if not runs.refresh_state(kaggle, store, newest).finished:

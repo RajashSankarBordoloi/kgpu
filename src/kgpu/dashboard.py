@@ -111,6 +111,16 @@ def chain_notices(event: Event) -> list[tuple[str, str]]:
                                   "on kaggle.com: open the notebook, Edit, Add-ons > Secrets"))  # fmt: skip
             notes.extend(("warn", f"  {name}: Kaggle answered {why}") for name, why in (d.get("errors") or {}).items())
         return notes
+    if event.type == EventType.NO_GPU:
+        if d.get("action") == "stop":
+            return [("warn", f"Kaggle started this session without a GPU (needed {d.get('needed')}, found "
+                             f"{d.get('found')})")]  # fmt: skip
+        return [("warn", "this session has 1 of its 2 GPUs; the run continues on one")]
+    if event.type == EventType.HANDOFF and d.get("retry"):
+        if d.get("ok"):
+            return [("info", f"queued again: attempt {d.get('attempt')} of {int(d.get('max') or 0) + 1} "
+                             f"(version {d.get('version')})")]  # fmt: skip
+        return [("warn", f"not queued again: {d.get('reason')}")]
     if event.type == EventType.HANDOFF:
         where = f"chain run {d.get('index')}/{d.get('total')}"
         if d.get("ok"):

@@ -58,5 +58,8 @@ class NetworkError(KgpuError):
     exit_code = 6
 
 
+EXIT_NO_GPU = KaggleRefusedError.exit_code
+"""Exit code when Kaggle started every attempt of a GPU run without its GPUs (documented with code 5)."""
+
 EXIT_DETACHED = 130
 """Exit code after the user pressed Ctrl-C to detach from a running job (128 + SIGINT, shell convention)."""

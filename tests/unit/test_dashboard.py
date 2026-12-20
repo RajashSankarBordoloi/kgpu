@@ -280,3 +280,20 @@ def test_plain_and_json_output_keep_one_line_per_queue_notice() -> None:
     JsonReporter(out=out).queued(150.0)
     assert err.getvalue().startswith("kgpu: waiting for a Kaggle machine: queued 2 min")
     assert json.loads(out.getvalue())["message"].startswith("waiting for a Kaggle machine: queued 2 min")
+
+
+def test_no_gpu_notices() -> None:
+    from kgpu.dashboard import chain_notices
+    from kgpu.events import Event
+
+    def ev(kind: str, **data: object) -> Event:
+        return Event(kind, {"v": 1, "type": kind, **data})
+
+    stop = ev("no_gpu", needed=2, found=0, action="stop", attempt=1, max=2)
+    assert chain_notices(stop) == [("warn", "Kaggle started this session without a GPU (needed 2, found 0)")]
+    warn = ev("no_gpu", needed=1, found=1, action="warn", attempt=1, max=2)
+    assert chain_notices(warn) == [("warn", "this session has 1 of its 2 GPUs; the run continues on one")]
+    ok = ev("handoff", ok=True, retry=True, attempt=2, max=2, version=6)
+    assert chain_notices(ok) == [("info", "queued again: attempt 2 of 3 (version 6)")]
+    refused = ev("handoff", ok=False, retry=True, attempt=4, max=2, reason="RuntimeError: retries used up (2)")
+    assert chain_notices(refused) == [("warn", "not queued again: RuntimeError: retries used up (2)")]

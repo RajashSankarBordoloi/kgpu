@@ -109,6 +109,9 @@ class RunRecord:
     chain_total: int = 1  # runs the chain may have (kgpu run --chain N)
     successor: str | None = None  # run id of the chain's next run, once known
     handoff: dict[str, Any] | None = None  # the job's `handoff` event: how it pushed the next run, or why not
+    gpu_attempt: int = 1  # 2, 3, ...: the job re-queued itself after a session without its GPUs
+    gpu_retries: int = 0  # re-queues this run may make (the job's gpu_retry.max)
+    no_gpu: dict[str, Any] | None = None  # the job's `no_gpu` event when it stopped for missing GPUs
     image: str | None = None  # Kaggle image digest the session ran on
     smoke: bool = False  # a --smoke check (free CPU, short time limit)
     log_read: bool = False
@@ -124,6 +127,16 @@ class RunRecord:
     @property
     def finished(self) -> bool:
         return self.state in TERMINAL_STATES
+
+    @property
+    def may_have_successor(self) -> bool:
+        """Whether this run's job may have pushed a run that its record does not know of yet: a chain's next link,
+        or a re-queue after no GPU. The latter is known once the log was followed (session event seen), so only a
+        run never followed, or one that stopped for missing GPUs, is worth reading again."""
+        if self.successor or self.log_read:
+            return False
+        retry = self.gpu and self.gpu_attempt <= self.gpu_retries and (self.no_gpu or self.session_id is None)
+        return self.chain_index < self.chain_total or bool(retry)
 
     def note(self, what: str, **details: Any) -> None:
         self.history.append({"at": now_utc(), "what": what, **details})
@@ -148,10 +161,12 @@ class RunStore:
         return self.record_path(run_id).is_file()
 
     def add_successor(self, parent: RunRecord) -> RunRecord:
-        """Record the run a chained job pushed itself (from its `handoff` event), once."""
+        """Record the run a job pushed itself (from its `handoff` event: a chain's next link, or a re-queue after a
+        session without its GPUs, which keeps its chain position and resume point), once."""
         assert parent.successor and parent.handoff
         if self.exists(parent.successor):
             return self._read(self.record_path(parent.successor))
+        retry = bool(parent.handoff.get("retry"))
         child = replace(
             parent,
             run_id=parent.successor,
@@ -165,8 +180,10 @@ class RunStore:
             quota_before_s=None,
             quota_after_s=None,
             outputs_dir=None,
-            chain_parent=parent.run_id,
-            chain_index=int(parent.handoff["index"]),
+            chain_parent=parent.chain_parent if retry else parent.run_id,
+            chain_index=int(parent.handoff.get("index", parent.chain_index)),
+            gpu_attempt=int(parent.handoff["attempt"]) if retry else 1,
+            no_gpu=None,
             successor=None,
             handoff=None,
             image=None,
@@ -175,7 +192,10 @@ class RunStore:
             output_bytes=None,
             history=[],
         )
-        child.note("pushed", version=child.version, by_run=parent.run_id)
+        if retry:
+            child.note("pushed", version=child.version, by_run=parent.run_id, retry_of=parent.run_id)
+        else:
+            child.note("pushed", version=child.version, by_run=parent.run_id)
         self.save(child)
         return child
 
@@ -498,6 +518,7 @@ def submit(
         spec = replace(spec, docker_image=parent.image)  # see protocol: requested, not guaranteed; compared in-job
     version = kaggle.push(spec)
     chain = prepared.config.get("chain") or {}
+    retry = prepared.config.get("gpu_retry") or {}
     record = RunRecord(
         run_id=prepared.run_id,
         notebook=str(prepared.ref),
@@ -515,6 +536,8 @@ def submit(
         chain_parent=parent.run_id if parent else None,
         chain_index=int(chain.get("index", 1)),
         chain_total=int(chain.get("total", 1)),
+        gpu_attempt=int(retry.get("attempt", 1)),
+        gpu_retries=int(retry.get("max", 0)),
         smoke=(prepared.config.get("env") or {}).get(Env.SMOKE) == "1",
     )
     record.note("pushed", version=version)
@@ -552,6 +575,12 @@ def _apply_event(record: RunRecord, event: Event) -> bool:
         if event.data.get("ok") and event.data.get("run_id"):
             record.successor = str(event.data["run_id"])
         record.note("handoff", **event.data)
+        return True
+    if event.type == EventType.NO_GPU:
+        fields = {k: v for k, v in event.data.items() if k not in ("v", "type", "t")}
+        if fields.get("action") == "stop":
+            record.no_gpu = fields
+        record.note("no_gpu", **fields)
         return True
     if event.type == EventType.ERROR:
         record.note("bootstrap_error", message=event.data.get("message"))
@@ -649,7 +678,7 @@ def read_whole_log(kaggle: Kaggle, store: RunStore, record: RunRecord) -> None:
 def latest_link(kaggle: Kaggle, store: RunStore, record: RunRecord) -> RunRecord:
     """Walk a chain from this run to its newest known run (the jobs push their successors themselves)."""
     while True:
-        if not record.successor and record.chain_index < record.chain_total and not record.log_read:
+        if record.may_have_successor:
             refresh_state(kaggle, store, record)
             if record.finished:
                 read_whole_log(kaggle, store, record)

@@ -556,3 +556,84 @@ def test_parallel_argument_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         args.script_args = []
         with pytest.raises(UsageError, match=words):
             cli.cmd_run(args)
+
+
+# -- the client's view of a GPU retry -----------------------------------------------------------------------------
+
+
+def test_old_records_load_with_retry_defaults(tmp_path: Path) -> None:
+    from dataclasses import asdict
+
+    from kgpu.config import Settings
+    from kgpu.runs import RunStore
+
+    store = RunStore(tmp_path, Settings())
+    data = asdict(_record())
+    for key in ("gpu_attempt", "gpu_retries", "no_gpu"):
+        data.pop(key)
+    store.dir.mkdir(parents=True)
+    store.record_path(data["run_id"]).write_text(json.dumps(data), encoding="utf-8")
+    loaded = store.find(None)
+    assert (loaded.gpu_attempt, loaded.gpu_retries, loaded.no_gpu) == (1, 0, None)
+
+
+def test_latest_link_follows_a_gpu_retry(tmp_path: Path) -> None:
+    from kgpu.config import Settings
+    from kgpu.runs import RunStore, latest_link
+
+    store = RunStore(tmp_path, Settings())
+    first = _record(chain_total=1, gpu_retries=2, launch="python", nproc=1)
+    store.save(first)
+    logs = {
+        4: [
+            _event_line("session", session_id=11, gpus=[]),
+            _event_line("no_gpu", needed=1, found=0, action="stop", attempt=1, max=2),
+            _event_line("handoff", ok=True, retry=True, attempt=2, max=2, run_id="20261221-010000-bbbb", version=6),
+            _event_line("done", exit=1, no_gpu=True),
+        ],
+        6: [_event_line("session", session_id=12)],
+    }
+    newest = latest_link(FakeClient(logs, {4: "ERROR", 6: "QUEUED"}), store, store.find(None))  # type: ignore[arg-type]
+    assert (newest.run_id, newest.version, newest.gpu_attempt) == ("20261221-010000-bbbb", 6, 2)
+    assert newest.chain_index == 1 and newest.chain_parent is None and newest.no_gpu is None
+    assert newest.history[0]["retry_of"] == first.run_id
+    saved_first = store.find(first.run_id)
+    assert saved_first.no_gpu == {"needed": 1, "found": 0, "action": "stop", "attempt": 1, "max": 2}
+    assert saved_first.successor == newest.run_id
+
+
+def test_a_finished_attached_gpu_run_is_not_read_again(tmp_path: Path) -> None:
+    from kgpu.config import Settings
+    from kgpu.runs import RunStore, latest_link
+
+    store = RunStore(tmp_path, Settings())
+    store.save(_record(chain_total=1, gpu_retries=2, session_id=11, state="COMPLETE"))  # its log was followed
+    client = FakeClient({}, {4: "COMPLETE"})
+    assert latest_link(client, store, store.find(None)).version == 4  # type: ignore[arg-type]
+    assert client.log_reads == []
+
+
+def test_follow_links_returns_5_when_retries_run_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from kgpu import cli
+    from kgpu.config import Settings
+    from kgpu.runs import RunStore
+
+    store = RunStore(tmp_path, Settings())
+    last = _record(chain_total=1, gpu_retries=2, gpu_attempt=3, no_gpu={"needed": 1, "found": 0, "action": "stop"})
+    store.save(last)
+    monkeypatch.setattr(cli, "_follow_to_end", lambda *a, **k: (1, None))
+
+    class Rep:
+        def __init__(self) -> None:
+            self.warnings: list[str] = []
+
+        def info(self, message: str) -> None: ...
+
+        def warn(self, message: str) -> None:
+            self.warnings.append(message)
+
+        def result(self, data: dict[str, Any]) -> None: ...
+
+    rep = Rep()
+    assert cli._follow_chain(None, store, last, rep, tmp_path, Settings()) == 5  # type: ignore[arg-type]
+    assert rep.warnings == ["Kaggle gave no GPU after 3 attempt(s); try again later, or use --gpus 0 for a CPU run"]
