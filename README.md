@@ -159,7 +159,7 @@ Your program finds its inputs through environment variables, so the same code ru
 ```python
 import json, os
 
-data_dir = os.environ.get("KGPU_DATA", "./data")          # the first --data input
+data_dir = os.environ.get("KGPU_DATA", "./data")  # the first --data input
 inputs = json.loads(os.environ.get("KGPU_INPUTS", "{}"))  # all inputs: {name: path}
 ```
 
@@ -178,8 +178,8 @@ ckpt = kgpu.Checkpointer(every="30m")
 start = ckpt.load_latest(model=model, optimizer=opt, scaler=scaler)  # 0 when there is nothing to resume
 for step in range(start, total_steps):
     ...
-    kgpu.log(step=step, loss=loss.item())   # live chart in the dashboard; also saved to metrics.jsonl
-    if ckpt.due(step):                      # every 30 minutes, and when the time limit is near
+    kgpu.log(step=step, loss=loss.item())  # live chart in the dashboard; also saved to metrics.jsonl
+    if ckpt.due(step):  # every 30 minutes, and when the time limit is near
         ckpt.save(step, model=model, optimizer=opt, scaler=scaler)
     if ckpt.should_stop():
         break
