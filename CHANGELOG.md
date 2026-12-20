@@ -6,6 +6,17 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- GPU guard: when Kaggle starts a GPU run on a session without the GPUs it needs (users reported sessions with
+  no GPU attached in December 2026), the run stops within seconds, before anything is unpacked, installed or run,
+  instead of running on CPU until the time limit. The job then queues a copy of itself, so this works attached,
+  detached and with the computer off. A run on both GPUs (torchrun) needs 2; any other GPU run needs 1, and gets a
+  warning when it has only 1 of the session's 2.
+- Setting `gpu_retries` (default 2, at most 5; `0` stops and reports): how many times a run queues itself again.
+  Runs without internet in the job and `--parallel` runs stop and report instead. When every attempt gets no
+  GPU, kgpu exits with code 5.
+
 ## [0.2.5] - 2026-12-20
 
 ### Fixed

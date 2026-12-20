@@ -297,3 +297,15 @@ def test_no_gpu_notices() -> None:
     assert chain_notices(ok) == [("info", "queued again: attempt 2 of 3 (version 6)")]
     refused = ev("handoff", ok=False, retry=True, attempt=4, max=2, reason="RuntimeError: retries used up (2)")
     assert chain_notices(refused) == [("warn", "not queued again: RuntimeError: retries used up (2)")]
+
+
+def test_a_run_stopped_for_no_gpu_does_not_claim_the_program_exited() -> None:
+    done = {"v": 1, "type": "done", "exit": 1, "seconds": 3.6, "no_gpu": True}
+    out, err = io.StringIO(), io.StringIO()
+    feed(PlainReporter(out=out, err=err), SESSION, done)
+    live = RichReporter()
+    live_err = io.StringIO()
+    live.err = Console(file=live_err, width=200, color_system=None)
+    feed(live, SESSION, done)
+    for text in (err.getvalue() + out.getvalue(), live_err.getvalue()):
+        assert "program not started: no GPU in this session" in text and "exited" not in text, text

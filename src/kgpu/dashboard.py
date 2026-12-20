@@ -47,6 +47,13 @@ def _exit_words(code: Any) -> str:
     return f"exited with code {code}"
 
 
+def _done_words(d: dict[str, Any]) -> str:
+    """The `done` event as words: how the program ended, or that it never started (a session without its GPUs)."""
+    if d.get("no_gpu"):
+        return "program not started: no GPU in this session"
+    return f"program {_exit_words(d.get('exit'))} after {d.get('seconds')} s"
+
+
 def throttle_words(mask: str | int | None) -> str:
     try:
         value = int(mask, 16) if isinstance(mask, str) else int(mask or 0)
@@ -210,7 +217,7 @@ class PlainReporter:
         elif event.type == EventType.ERROR:
             self.warn(f"job setup failed: {d.get('message')}")
         elif event.type == EventType.DONE:
-            self.info(f"program {_exit_words(d.get('exit'))} after {d.get('seconds')} s")
+            self.info(_done_words(d))
 
     def result(self, data: dict[str, Any]) -> None:
         for key, value in data.items():
@@ -373,7 +380,7 @@ class RichReporter:
             if self._last:
                 at = f" (step {self._step})" if self._step is not None else ""
                 self.info(f"last metrics{at}: " + ", ".join(f"{k} {v:.4g}" for k, v in self._last.items()))
-            self.info(f"program {_exit_words(d.get('exit'))} after {d.get('seconds')} s")
+            self.info(_done_words(d))
 
     def result(self, data: dict[str, Any]) -> None:
         self.close()

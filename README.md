@@ -121,7 +121,8 @@ Good to know:
    `--gpus 0|1|2` overrides the choice. `0` is a free CPU session.
 3. **Runs it on Kaggle.** It pushes the project, installs the dependencies, and streams the output with live GPU
    readings and your own metrics. It also warns about common waste, such as one GPU idle, the GPU waiting on data,
-   memory full, bf16 or `nn.DataParallel` on a T4.
+   memory full, bf16 or `nn.DataParallel` on a T4. If Kaggle starts the session without its GPUs, the run stops at
+   once and queues itself again (setting `gpu_retries`, default 2) instead of running on CPU.
 4. **Downloads the outputs** to `outputs/<run id>/`.
 
 Every run is recorded in `.kgpu/` in your project. Use `kgpu runs`, `kgpu status`, `kgpu logs` and `kgpu pull`
@@ -249,6 +250,7 @@ Start with `kgpu doctor`. It checks your login, your quota and your terminal.
 | Kaggle refuses the request (exit code `5`) | Read the message. Usually it is a limit: 2 GPU sessions at once, a rate limit, a size limit or a permission. For the 2-session limit, wait for a running job to finish or stop it with `kgpu stop`. |
 | Network error (exit code `6`) | Check your connection, then run the same command again. |
 | "No files to send in ..." or "... is the top of a drive" | You are in an empty folder, your home folder or the top of a drive. Run kgpu from your project folder. |
+| "Kaggle started this session without a GPU" | kgpu queued the run again by itself (up to `gpu_retries` times). If every attempt gets no GPU, it exits with code `5`: try again later, or use `--gpus 0` for a CPU run. |
 | A file is too large | Use `--data` for big files, or list them in `.gitignore`. |
 | A secret is missing | Attach it in the notebook's Add-ons > Secrets (see [Secrets](#secrets)). |
 | The run is still waiting | It is in Kaggle's queue. Use `kgpu attach` to watch it, or `kgpu stop` to cancel it. |
@@ -267,7 +269,7 @@ Exit codes:
 | `2` | usage error |
 | `3` | login problem |
 | `4` | not enough quota |
-| `5` | Kaggle refused the request |
+| `5` | Kaggle refused the request, or started every attempt of a GPU run without a GPU |
 | `6` | network problem |
 | `130` | you detached with Ctrl-C |
 
