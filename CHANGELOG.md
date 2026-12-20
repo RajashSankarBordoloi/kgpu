@@ -6,6 +6,12 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- While a run waits for a Kaggle machine, the live view shows one line with a running clock
+  (`waiting for a Kaggle machine: queued 0:12:34`) instead of a new line every two minutes. The line turns into
+  the run's status when the job starts. Plain and JSON output keep one line per notice.
+
 ## [0.2.3] - 2026-12-20
 
 ### Fixed

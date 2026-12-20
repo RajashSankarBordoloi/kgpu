@@ -243,3 +243,40 @@ def test_a_chunk_of_several_lines_keeps_every_line() -> None:
     text = "epoch 1\nTraining:  50%|#####\rTraining: 100%|##########\n" + NESTED + "\nepoch 2"
     rep.line(LogLine(index=0, stream="stdout", text=text, time=None))
     assert out.getvalue() == "epoch 1\nTraining: 100%|##########\nepoch 2\n"
+
+
+def _quiet_live_view(monkeypatch: Any) -> tuple[RichReporter, io.StringIO]:
+    """A RichReporter whose printed lines are captured and whose live panel is not started (render() draws it)."""
+    rep = RichReporter()
+    printed = io.StringIO()
+    rep.console = rep.err = Console(file=printed, width=200, color_system=None)
+    monkeypatch.setattr(rep, "_start_live", lambda: None)
+    return rep, printed
+
+
+def test_live_view_shows_the_queue_wait_as_one_updating_line(monkeypatch: Any) -> None:
+    rep, printed = _quiet_live_view(monkeypatch)
+    for seconds in (30.0, 150.0, 270.0):  # the notices of a 4.5 min wait
+        rep.queued(seconds)
+    assert printed.getvalue() == ""  # nothing scrolls: one line in the panel instead of a line per notice
+    text = render(rep)
+    assert "waiting for a Kaggle machine: queued 0:04:3" in text and "no quota" in text
+    assert "the run stays in the queue" in text  # what Ctrl-C does while queued
+
+
+def test_live_view_queue_line_gives_way_to_the_running_status(monkeypatch: Any) -> None:
+    rep, _printed = _quiet_live_view(monkeypatch)
+    rep.queued(150.0)
+    parsed = parse_event("KGPU " + json.dumps(SESSION))
+    assert parsed is not None
+    rep.event(parsed)
+    text = render(rep)
+    assert "running (session 1)" in text and "queued" not in text
+
+
+def test_plain_and_json_output_keep_one_line_per_queue_notice() -> None:
+    err, out = io.StringIO(), io.StringIO()
+    PlainReporter(out=io.StringIO(), err=err).queued(150.0)
+    JsonReporter(out=out).queued(150.0)
+    assert err.getvalue().startswith("kgpu: waiting for a Kaggle machine: queued 2 min")
+    assert json.loads(out.getvalue())["message"].startswith("waiting for a Kaggle machine: queued 2 min")

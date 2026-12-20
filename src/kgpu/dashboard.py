@@ -58,6 +58,7 @@ def throttle_words(mask: str | int | None) -> str:
 class Reporter(Protocol):
     def info(self, message: str) -> None: ...
     def warn(self, message: str) -> None: ...
+    def queued(self, seconds: float) -> None: ...
     def line(self, line: LogLine) -> None: ...
     def event(self, event: Event) -> None: ...
     def result(self, data: dict[str, Any]) -> None: ...
@@ -74,6 +75,14 @@ def _gpu_summary(gpus: list[dict[str, Any]]) -> str:
             + (f" [{thr}]" if thr else "")
         )
     return " | ".join(parts)
+
+
+def queue_notice(seconds: float) -> str:
+    """The line plain and JSON output give now and then while a run waits for a Kaggle machine."""
+    return (
+        f"waiting for a Kaggle machine: queued {seconds / 60:.0f} min (queue time uses no quota; "
+        "Ctrl-C detaches and the run stays in the queue)"
+    )
 
 
 def chain_notices(event: Event) -> list[tuple[str, str]]:
@@ -155,6 +164,9 @@ class PlainReporter:
     def warn(self, message: str) -> None:
         self._print(f"kgpu: warning: {redact(message)}", self.err)
 
+    def queued(self, seconds: float) -> None:
+        self.info(queue_notice(seconds))
+
     def line(self, line: LogLine) -> None:
         text = as_shown(line.text)
         if text is not None:
@@ -217,6 +229,9 @@ class JsonReporter:
 
     def warn(self, message: str) -> None:
         self._emit({"kind": "warn", "message": message})
+
+    def queued(self, seconds: float) -> None:
+        self.info(queue_notice(seconds))
 
     def line(self, line: LogLine) -> None:
         self._emit({"kind": "log", "stream": line.stream, "text": line.text})
@@ -283,6 +298,7 @@ class RichReporter:
         self._last: dict[str, float] = {}  # every metric's latest value, shown when the (transient) panel closes
         self._status = "waiting for Kaggle to start the session"
         self._started: float | None = None
+        self._queued_from: float | None = None  # while the run waits for a machine: when the wait began
         self._diagnoser = Diagnoser()
         self._diagnoses: list[Any] = []
         self._render_error: str | None = None  # the first panel failure, reported once when the panel closes
@@ -294,6 +310,11 @@ class RichReporter:
 
     def warn(self, message: str) -> None:
         self._print(f"[yellow]kgpu: warning:[/yellow] {_escape(redact(message))}", stderr=True)
+
+    def queued(self, seconds: float) -> None:
+        """One line in the panel with a running clock, instead of a new line every notice."""
+        self._queued_from = time.monotonic() - seconds
+        self._start_live()
 
     def line(self, line: LogLine) -> None:
         from rich.text import Text
@@ -313,6 +334,7 @@ class RichReporter:
         if event.type == EventType.SESSION:
             self._static = {int(g["index"]): g for g in d.get("gpus") or [] if "index" in g}
             self._status = f"running (session {d.get('session_id')})"
+            self._queued_from = None
             self._started = time.monotonic()
             self._start_live()
         elif event.type == EventType.PHASE and d.get("name") == "install":
@@ -384,16 +406,20 @@ class RichReporter:
     def _header(self) -> Any:
         from rich.text import Text
 
-        elapsed = ""
-        if self._started is not None:
-            secs = int(time.monotonic() - self._started)
-            elapsed = f"  {secs // 3600}:{secs // 60 % 60:02d}:{secs % 60:02d}"
+        if self._queued_from is not None:
+            waited = _clock(time.monotonic() - self._queued_from)
+            status = f"waiting for a Kaggle machine: queued {waited} (queue time uses no quota)"
+            return Text.assemble(("● ", "yellow"), (status, "bold"))
+        elapsed = f"  {_clock(time.monotonic() - self._started)}" if self._started is not None else ""
         return Text.assemble(("● ", "green"), (self._status, "bold"), (elapsed, "dim"))
 
-    @staticmethod
-    def _footer() -> Any:
+    def _footer(self) -> Any:
         from rich.text import Text
 
+        if self._queued_from is not None:
+            return Text(
+                "Ctrl-C detaches (the run stays in the queue)   kgpu stop cancels it once it starts", style="dim"
+            )
         return Text("Ctrl-C detaches (the job keeps running)   kgpu stop cancels it", style="dim")
 
     def _panel(self) -> Any:
@@ -436,6 +462,11 @@ class RichReporter:
             parts.append(Text(found.message, style="yellow" if found.level == "warn" else "dim"))
         parts.append(self._footer())
         return Group(*parts)
+
+
+def _clock(seconds: float) -> str:
+    secs = int(seconds)
+    return f"{secs // 3600}:{secs // 60 % 60:02d}:{secs % 60:02d}"
 
 
 def _escape(text: str) -> str:
