@@ -6,6 +6,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
 ### Added
 
 - `kgpu sweep sweep.toml`: two experiments of one script side by side in one Kaggle 2x T4 session (one quota charge,
