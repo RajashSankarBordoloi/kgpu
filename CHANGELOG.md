@@ -6,6 +6,13 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `kgpu sweep sweep.toml`: two experiments of one script side by side in one Kaggle 2x T4 session (one quota charge,
+  one queue). Each experiment gets its own project copy, its own T4 and its own output folder; output lines are marked
+  with the experiment name; the sweep exits 0 only when both experiments do.
+- The GPU guard requires both GPUs for a sweep, as it does for torchrun runs.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

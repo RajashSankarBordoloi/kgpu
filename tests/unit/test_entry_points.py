@@ -94,3 +94,9 @@ def test_doctor_says_how_runs_will_be_shown(
     monkeypatch.setattr(cli, "_connect", lambda rep: SimpleNamespace(username="alice", quota=lambda: quota))
     assert cli.main(["doctor", "--plain"]) == 0
     assert "output: plain lines" in capsys.readouterr().err  # pytest's stdout is not a terminal
+
+
+def test_version_is_the_sweep_release() -> None:
+    from kgpu import __version__
+
+    assert __version__ == "0.4.0"
