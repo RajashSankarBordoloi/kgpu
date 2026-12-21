@@ -360,6 +360,54 @@ def _run_parallel(
     return 0 if all(code == 0 for code in results.values()) and len(results) == len(variants) else 1
 
 
+def cmd_sweep(args: argparse.Namespace) -> int:
+    """Two experiments of one script, side by side in one Kaggle 2x T4 session: one session, one quota charge.
+    Plain labelled lines (JSON with --json); each experiment's line is marked with its name by the job."""
+    from kgpu import runs
+    from kgpu.sweep import read_sweep_file
+
+    rep: Reporter = JsonReporter() if args.json else PlainReporter()
+    overrides: dict[str, Any] = {}
+    if args.time:
+        overrides["time_limit_s"] = parse_duration(args.time)
+    if args.no_internet:
+        overrides["internet"] = False
+    if args.data:
+        overrides["data"] = list(args.data)
+    if args.secret:
+        overrides["secrets"] = list(args.secret)
+    root, settings = _project(args, overrides)
+    sweep = read_sweep_file(root / args.path)
+    check_project_folder(root)
+    rep.info(f"project folder: {root}")
+    kaggle = _connect(rep)
+    prepared = runs.prepare(kaggle, root, None, [], args.gpus, settings, sweep=sweep)
+    kb = prepared.bundle.raw_bytes / 1024
+    rep.info(f"project {root.name}: {len(prepared.bundle.files)} files, {kb:.0f} KB zipped")
+    for level, note in runs.install_notes(root, settings):
+        (rep.warn if level == "warn" else rep.info)(note)
+    rep.info(f"launch: {prepared.plan.reason}")
+    runs.check_quota(kaggle, prepared, settings)  # one session: one quota charge
+    prepared = runs.stage(kaggle, prepared, settings, rep.info)
+    store = runs.RunStore(root, settings)
+    rep.info(f"pushing to {prepared.ref.url}")
+    record = runs.submit(kaggle, store, prepared, settings)
+    for warning in prepared.warnings:
+        rep.warn(warning)
+    rep.info(f"run {record.run_id}: version {record.version} queued")
+    if args.detach:
+        rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
+        return 0
+    code, dest = _follow_to_end(kaggle, store, record, rep, root, settings)
+    manifest = runs.manifest_in(dest) if dest else None
+    if manifest and manifest.get("experiments"):
+        rep.result({
+            name: f"exit {e['exit_code']}  args: {' '.join(e['args'])}"
+            for name, e in manifest["experiments"].items()
+        })  # fmt: skip
+    return code
+
+
 def _follow_chain(
     kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings, prepared: Any = None
 ) -> int:
@@ -850,6 +898,17 @@ def build_parser() -> argparse.ArgumentParser:
         "The job finds it via KGPU_DATA (first input) and KGPU_INPUTS (all, as JSON)",
     )
 
+    sp = add("sweep", cmd_sweep, "run two experiments of one script side by side in one Kaggle 2x T4 session")
+    sp.add_argument("path", nargs="?", default="sweep.toml", help="the sweep file (default: sweep.toml)")
+    sp.add_argument("--gpus", type=int, choices=(0, 2), help="0 = CPU session; 2 = one T4 per experiment (default)")
+    sp.add_argument("--time", help="Kaggle-side time limit for the session, e.g. 2h (default and maximum 12 h)")
+    sp.add_argument("--detach", action="store_true", help="start the session and return immediately")
+    sp.add_argument("--no-internet", action="store_true", help="run without internet access")
+    sp.add_argument("--data", action="append", metavar="INPUT", help="input to mount for both experiments (repeatable)")
+    sp.add_argument(
+        "--secret", action="append", metavar="NAME", help="a Kaggle Secret for both experiments (repeatable)"
+    )
+    _add_output_options(sp)
     for name, func, text in (
         ("attach", cmd_attach, "follow a running job (latest if RUN is omitted)"),
         ("status", cmd_status, "show a run's state (latest if RUN is omitted)"),

@@ -1,0 +1,110 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from kgpu import cli, runs
+
+SWEEP_TOML = """script = "train.py"
+
+[[experiment]]
+name = "lr-1e-3"
+args = ["--lr", "1e-3"]
+
+[[experiment]]
+name = "lr-3e-4"
+args = ["--lr", "3e-4"]
+"""
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (tmp_path / "train.py").write_text("print('x')\n", encoding="utf-8")
+    (tmp_path / "sweep.toml").write_text(SWEEP_TOML, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_connect", lambda rep: SimpleNamespace(username="alice"))
+    monkeypatch.setattr(runs, "check_quota", lambda *a, **k: None)
+    monkeypatch.setattr(runs, "stage", lambda kaggle, prepared, settings, info, on_bytes=None: prepared)
+    return tmp_path
+
+
+def _fake_submit(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    submitted: list[Any] = []
+
+    def submit(kaggle: Any, store: Any, prepared: Any, settings: Any, parent: Any = None) -> SimpleNamespace:
+        submitted.append(prepared)
+        return SimpleNamespace(run_id="20261221-000000-aaaa", version=7)
+
+    monkeypatch.setattr(runs, "submit", submit)
+    return submitted
+
+
+def _fake_follow(monkeypatch: pytest.MonkeyPatch, code: int, dest: Path | None) -> list[Any]:
+    followed: list[Any] = []
+
+    def follow(kaggle: Any, store: Any, record: Any, rep: Any, root: Any, settings: Any) -> tuple[int, Path | None]:
+        followed.append(record)
+        return code, dest
+
+    monkeypatch.setattr(cli, "_follow_to_end", follow)
+    return followed
+
+
+def test_sweep_submits_one_session_and_follows_it(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    submitted = _fake_submit(monkeypatch)
+    followed = _fake_follow(monkeypatch, 0, None)
+    assert cli.main(["sweep", "--plain"]) == 0
+    assert len(submitted) == 1 and len(followed) == 1
+    assert submitted[0].plan.launch == "sweep" and submitted[0].plan.gpu is True
+
+
+def test_detach_starts_one_session_and_does_not_follow(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    submitted = _fake_submit(monkeypatch)
+    followed = _fake_follow(monkeypatch, 0, None)
+    assert cli.main(["sweep", "--detach", "--plain"]) == 0
+    assert len(submitted) == 1 and followed == []
+    assert "20261221-000000-aaaa" in capsys.readouterr().out
+
+
+def test_gpus_zero_runs_both_experiments_on_cpu(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    submitted = _fake_submit(monkeypatch)
+    _fake_follow(monkeypatch, 0, None)
+    assert cli.main(["sweep", "--gpus", "0", "--plain"]) == 0
+    assert submitted[0].plan.gpu is False
+
+
+def test_missing_sweep_file_is_a_usage_error(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (project / "sweep.toml").unlink()
+    _fake_submit(monkeypatch)
+    assert cli.main(["sweep", "--plain"]) != 0
+    assert "sweep.toml not found" in capsys.readouterr().err
+
+
+def test_each_experiments_result_is_printed(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dest = project / "out"
+    dest.mkdir()
+    manifest = {
+        "experiments": {
+            "lr-1e-3": {"exit_code": 0, "args": ["--lr", "1e-3"], "gpu": 0},
+            "lr-3e-4": {"exit_code": 3, "args": ["--lr", "3e-4"], "gpu": 1},
+        }
+    }
+    (dest / "kgpu_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    _fake_submit(monkeypatch)
+    _fake_follow(monkeypatch, 1, dest)
+    assert cli.main(["sweep", "--plain"]) == 1
+    out = capsys.readouterr().out
+    assert "exit 0" in out and "exit 3" in out and "lr-3e-4" in out
+
+
+def test_chain_is_not_a_sweep_option(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["sweep", "--chain", "2"])
