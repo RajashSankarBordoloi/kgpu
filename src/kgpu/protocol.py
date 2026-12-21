@@ -27,10 +27,10 @@ class EventType:
     UNPACKED = "unpacked"  # files, mounts
     PHASE = "phase"  # name: "install" | "run" | "wait_previous"; deadline/warn_at for "run"
     INSTALLED = "installed"  # exit, seconds
-    START = "start"  # cmd, cwd
+    START = "start"  # cmd, cwd; experiment (sweep only)
     SAMPLE = "sample"  # gpus (live readings), cpu, ram_used_mib, ram_total_mib
     METRIC = "metric"  # step, values
-    DEADLINE = "deadline"  # action: "SIGTERM" | "SIGKILL", seconds_left
+    DEADLINE = "deadline"  # action: "SIGTERM" | "SIGKILL", seconds_left; experiment (sweep only)
     ERROR = "error"  # message (failure inside the bootstrap itself)
     # from_session, files (checkpoint files fetched and verified for a chained run); image_from/image_to when the
     # Kaggle image differs from the previous run's

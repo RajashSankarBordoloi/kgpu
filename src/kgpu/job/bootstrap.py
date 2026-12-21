@@ -37,6 +37,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from dataclasses import dataclass
 from typing import Any
 
 try:  # names from kgpu/protocol.py, which the client prepends to this script
@@ -443,32 +444,74 @@ def prepare_experiment(config: dict[str, Any], name: str, files: list[str], root
     return dest_root
 
 
+@dataclass(frozen=True)
+class ChildSpec:
+    """One program to start in the job: `name` is the sweep experiment (None for a normal run's single program)."""
+
+    name: str | None
+    cmd: list[str]
+    env: dict[str, str]
+    cwd: str
+
+
+CHILD_POLL_S = 0.5  # how often the job checks its programs for an exit or a deadline
+
+
+def _tag(name: str | None) -> dict[str, str]:
+    return {} if name is None else {"experiment": name}
+
+
+def run_children(
+    children: list[ChildSpec], deadline: float, warn_at: float, launch: str = "python"
+) -> dict[str | None, tuple[int, bool]]:
+    """Run the programs side by side, each in its own process group. Each gets SIGTERM at warn_at and SIGKILL at
+    deadline if it is still running (the same rules for every child). -> {name: (exit code, got SIGTERM)}."""
+    procs: dict[str | None, subprocess.Popen[bytes]] = {}
+    warned: dict[str | None, bool] = {}
+    killed: dict[str | None, bool] = {}
+    for child in children:
+        emit(EventType.START, cmd=child.cmd, cwd=child.cwd, **_tag(child.name))
+        procs[child.name] = subprocess.Popen(child.cmd, cwd=child.cwd, env=child.env, start_new_session=True)
+        warned[child.name] = killed[child.name] = False
+    results: dict[str | None, tuple[int, bool]] = {}
+    while len(results) < len(procs):
+        for name, proc in procs.items():
+            if name in results:
+                continue
+            code = proc.poll()
+            if code is not None:
+                results[name] = (code, warned[name])
+                continue
+            now = time.time()
+            if not warned[name] and now >= warn_at:
+                warned[name] = True
+                targets = warn_targets(proc.pid, launch)
+                emit(EventType.DEADLINE, action="SIGTERM", seconds_left=round(deadline - now), pids=targets,
+                     **_tag(name))  # fmt: skip
+                for pid in targets:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGTERM)
+            elif warned[name] and not killed[name] and now >= deadline:
+                killed[name] = True
+                emit(EventType.DEADLINE, action="SIGKILL", **_tag(name))
+                _kill_group(proc)
+        if len(results) < len(procs):
+            time.sleep(CHILD_POLL_S)
+    return results
+
+
+def aggregate_exit(results: dict[str | None, tuple[int, bool]]) -> int:
+    """The job's exit code for several programs: 0 only when every one exits 0 (a SIGTERM warning is not a failure)."""
+    return 0 if all(code == 0 for code, _warned in results.values()) else 1
+
+
 def run_child(
     config: dict[str, Any], deadline: float, warn_at: float, secrets: dict[str, str] | None = None
 ) -> tuple[int, bool]:
     """Run the user's command; SIGTERM its processes at warn_at, SIGKILL the group at deadline. -> (exit, warned)."""
     env = child_env(config, deadline, warn_at, secrets)
-    cmd = child_command(config)
-    emit(EventType.START, cmd=cmd, cwd=WORK_DIR)
-    proc = subprocess.Popen(cmd, cwd=WORK_DIR, env=env, start_new_session=True)
-    warned = killed = False
-    while True:
-        try:
-            return proc.wait(timeout=5), warned
-        except subprocess.TimeoutExpired:
-            pass
-        now = time.time()
-        if not warned and now >= warn_at:
-            warned = True
-            targets = warn_targets(proc.pid, config["launch"])
-            emit(EventType.DEADLINE, action="SIGTERM", seconds_left=round(deadline - now), pids=targets)
-            for pid in targets:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGTERM)
-        elif warned and not killed and now >= deadline:
-            killed = True
-            emit(EventType.DEADLINE, action="SIGKILL")
-            _kill_group(proc)
+    child = ChildSpec(None, child_command(config), env, WORK_DIR)
+    return run_children([child], deadline, warn_at, config["launch"])[None]
 
 
 def child_pids(pid: int, proc_root: str = "/proc") -> list[int]:
