@@ -194,3 +194,40 @@ def test_queue_time_counts_from_the_push() -> None:
     notices: list[float] = []
     runs.wait_while_queued(FakeKaggle(), record, notices.append, clock=lambda: 0.0, sleep=lambda _s: None)  # type: ignore[arg-type]
     assert len(notices) == 1 and 39 * 60 <= notices[0] <= 41 * 60  # re-attached after 40 min: says 40, not 0
+
+
+def _sweep_record(tmp_path: Path) -> runs.RunRecord:
+    _store, record, _s = _setup(tmp_path)
+    record.launch = "sweep"
+    return record
+
+
+def test_sweep_copy_of_an_unchanged_project_file_is_skipped(tmp_path: Path) -> None:
+    record = _sweep_record(tmp_path)
+    dest = tmp_path / "out"
+    assert runs._keep(record, dest, "experiments/a/train.py", b"print(1)") is False
+    assert not (dest / "experiments").exists()
+
+
+def test_sweep_copy_of_a_changed_project_file_is_kept(tmp_path: Path) -> None:
+    record = _sweep_record(tmp_path)
+    dest = tmp_path / "out"
+    assert runs._keep(record, dest, "experiments/a/train.py", b"print(2)") is True
+    assert (dest / "experiments" / "a" / "train.py").read_bytes() == b"print(2)"
+
+
+def test_sweep_experiment_output_keeps_its_folder(tmp_path: Path) -> None:
+    record = _sweep_record(tmp_path)
+    dest = tmp_path / "out"
+    assert runs._keep(record, dest, "experiments/b/metrics.jsonl", b"{}") is True
+    assert (dest / "experiments" / "b" / "metrics.jsonl").read_bytes() == b"{}"
+
+
+def test_normal_run_does_not_map_nested_names_to_project_files(tmp_path: Path) -> None:
+    _store, record, _s = _setup(tmp_path)  # launch "python"
+    assert runs._keep(record, tmp_path / "out", "experiments/a/train.py", b"print(1)") is True
+
+
+def test_pull_patterns_apply_inside_experiment_folders() -> None:
+    assert runs.wanted("experiments/a/model.pt", ("*.pt",), ())
+    assert not runs.wanted("experiments/a/log.txt", ("*.pt",), ())

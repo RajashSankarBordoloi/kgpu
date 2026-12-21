@@ -759,12 +759,20 @@ def _safe(name: str) -> bool:
     return bool(name) and not path.is_absolute() and ".." not in path.parts and "\\" not in name
 
 
+def _project_name(record: RunRecord, name: str) -> str:
+    """The project file an output names: a sweep experiment's copy (experiments/<name>/<file>) is that file."""
+    parts = name.split("/", 2)
+    if record.launch == "sweep" and len(parts) == 3 and parts[0] == "experiments":
+        return parts[2]
+    return name
+
+
 def _keep(record: RunRecord, dest: Path, name: str, data: bytes) -> bool | None:
     """Write one output file. -> True written, False skipped (an unchanged project file), None unsafe name."""
     target = (dest / name).resolve()
     if dest.resolve() not in target.parents:
         return None  # never write outside the destination
-    if record.bundle_files.get(name) == hashlib.sha256(data).hexdigest():
+    if record.bundle_files.get(_project_name(record, name)) == hashlib.sha256(data).hexdigest():
         return False  # the job's copy of an unchanged project file
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
