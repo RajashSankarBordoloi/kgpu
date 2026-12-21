@@ -150,3 +150,12 @@ def test_sweep_on_one_gpu_stops_before_running_anything(monkeypatch: pytest.Monk
     assert bootstrap.main(config, "", {}, "script.py") == 1
     assert dict(events)["no_gpu"] == {"needed": 2, "found": 1, "action": "stop", "attempt": 1, "max": 2}
     assert "handoff" in [kind for kind, _ in events]
+
+
+def test_each_experiment_line_is_labelled_with_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _collect(monkeypatch)
+    now = time.time()
+    run_children([_child("lr-1e-3", "print('loss 0.5')", tmp_path)], now + 60, now + 50)
+    assert "[lr-1e-3] loss 0.5\n" in capsys.readouterr().out

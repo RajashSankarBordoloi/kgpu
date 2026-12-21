@@ -38,7 +38,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from dataclasses import dataclass
-from typing import Any
+from typing import IO, Any
 
 try:  # names from kgpu/protocol.py, which the client prepends to this script
     EVENT_PREFIX, SCHEMA_VERSION, EventType, Env, JobPaths, KaggleJobApi  # noqa: B018
@@ -455,6 +455,17 @@ class ChildSpec:
 
 
 CHILD_POLL_S = 0.5  # how often the job checks its programs for an exit or a deadline
+RELAY_JOIN_S = 5.0  # how long the job waits for an experiment's last output lines after it exits
+
+
+def _relay(name: str, stream: IO[bytes]) -> None:
+    """Copy one experiment's output to the job's stdout, every line marked with the experiment's name."""
+    for raw in iter(stream.readline, b""):
+        text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        with _emit_lock:
+            sys.stdout.write(f"[{name}] {text}\n")
+            sys.stdout.flush()
+    stream.close()
 
 
 def _tag(name: str | None) -> dict[str, str]:
@@ -469,10 +480,24 @@ def run_children(
     procs: dict[str | None, subprocess.Popen[bytes]] = {}
     warned: dict[str | None, bool] = {}
     killed: dict[str | None, bool] = {}
+    relays: list[threading.Thread] = []
     for child in children:
         emit(EventType.START, cmd=child.cmd, cwd=child.cwd, **_tag(child.name))
-        procs[child.name] = subprocess.Popen(child.cmd, cwd=child.cwd, env=child.env, start_new_session=True)
+        labelled = child.name is not None  # a sweep experiment: its lines are relayed with the name in front
+        proc = subprocess.Popen(
+            child.cmd,
+            cwd=child.cwd,
+            env=child.env,
+            start_new_session=True,
+            stdout=subprocess.PIPE if labelled else None,
+            stderr=subprocess.STDOUT if labelled else None,
+        )
+        procs[child.name] = proc
         warned[child.name] = killed[child.name] = False
+        if labelled and proc.stdout is not None:
+            relay = threading.Thread(target=_relay, args=(child.name, proc.stdout), daemon=True)
+            relay.start()
+            relays.append(relay)
     results: dict[str | None, tuple[int, bool]] = {}
     while len(results) < len(procs):
         for name, proc in procs.items():
@@ -497,6 +522,8 @@ def run_children(
                 _kill_group(proc)
         if len(results) < len(procs):
             time.sleep(CHILD_POLL_S)
+    for relay in relays:  # a grandchild that outlives its program can hold the pipe: do not wait for it forever
+        relay.join(timeout=RELAY_JOIN_S)
     return results
 
 
