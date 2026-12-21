@@ -28,6 +28,7 @@ import json
 import os
 import posixpath
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -293,7 +294,9 @@ def notebook_script(text: str) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-def child_command(config: dict[str, Any]) -> list[str]:
+def child_command(config: dict[str, Any], experiment: dict[str, Any] | None = None) -> list[str]:
+    if experiment is not None:  # a sweep: the experiment's own copy of the script, with its own arguments
+        return [sys.executable, posixpath.join(WORK_DIR, experiment["dir"], config["entry"]), *experiment["args"]]
     entry = posixpath.join(WORK_DIR, config["entry"])
     module = config.get("module")  # `kgpu run -m pkg.train`: run as `python -m pkg.train`
     if config["launch"] == "ipython":
@@ -402,9 +405,14 @@ def install_dependencies(config: dict[str, Any]) -> None:
 
 
 def child_env(
-    config: dict[str, Any], deadline: float, warn_at: float, secrets: dict[str, str] | None = None
+    config: dict[str, Any],
+    deadline: float,
+    warn_at: float,
+    secrets: dict[str, str] | None = None,
+    experiment: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """The program's environment: kgpu's runtime and the project importable, kgpu's variables, then secrets."""
+    """The program's environment: kgpu's runtime and the project importable, kgpu's variables, then secrets.
+    For a sweep experiment: its own output folder, and only its own GPU (CUDA_VISIBLE_DEVICES; empty on CPU)."""
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     project = [posixpath.join(WORK_DIR, p) for p in config.get("paths", [])]
@@ -414,8 +422,25 @@ def child_env(
     env[Env.OUTPUT_DIR] = WORK_DIR
     for key, value in config.get("env", {}).items():
         env[key] = value
+    if experiment is not None:
+        env[Env.OUTPUT_DIR] = posixpath.join(WORK_DIR, experiment["dir"])
+        gpu = experiment.get("gpu")
+        env["CUDA_VISIBLE_DEVICES"] = "" if gpu is None else str(gpu)  # set last: the user's env cannot move it
     env.update(secrets or {})  # kept out of config: config is written into the script and the next chained run
     return env
+
+
+def prepare_experiment(config: dict[str, Any], name: str, files: list[str], root: str = WORK_DIR) -> str:
+    """A sweep experiment's own copy of the unpacked project, in <root>/experiments/<name>/. -> that folder.
+    `files` are the archive's names; the experiments folder itself is never copied."""
+    dest_root = posixpath.join(root, "experiments", name)
+    for rel in files:
+        if rel.endswith("/") or rel.split("/", 1)[0] == "experiments":
+            continue
+        dst = posixpath.join(dest_root, rel)
+        os.makedirs(posixpath.dirname(dst), exist_ok=True)
+        shutil.copy2(posixpath.join(root, rel), dst)
+    return dest_root
 
 
 def run_child(
