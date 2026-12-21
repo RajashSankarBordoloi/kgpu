@@ -251,7 +251,8 @@ args = ["--lr", "3e-4"]
 
 - Each experiment runs in its own copy of the project folder on its own T4. Relative paths work as in a normal run, and
   `kgpu.Checkpointer` and the metrics go to that experiment's own folder.
-- Every output line is marked with its experiment: `[lr-1e-3] loss 0.5`.
+- Every output line is marked with its experiment: `[lr-1e-3] loss 0.5`. The live view shows plain lines, not a
+  panel per experiment (a later version may add one).
 - Results: `outputs/<run id>/experiments/<name>/`. The sweep exits 0 only when both experiments exit 0, and its summary
   lists each experiment's exit code.
 - In this version: exactly two experiments; no `--chain`, `--parallel`, `--smoke` or notebook entry; `--gpus 0` runs
