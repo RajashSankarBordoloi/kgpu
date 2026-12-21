@@ -500,6 +500,33 @@ def run_children(
     return results
 
 
+def sweep_children(
+    config: dict[str, Any], files: list[str], deadline: float, warn_at: float, secrets: dict[str, str]
+) -> list[ChildSpec]:
+    """One child per sweep experiment: its own copy of the project, its own command, environment and GPU."""
+    children = []
+    for experiment in config["sweep"]["experiments"]:
+        folder = prepare_experiment(config, experiment["name"], files, WORK_DIR)
+        env = child_env(config, deadline, warn_at, secrets, experiment)
+        children.append(ChildSpec(experiment["name"], child_command(config, experiment), env, folder))
+    return children
+
+
+def experiment_summary(config: dict[str, Any], results: dict[str | None, tuple[int, bool]]) -> dict[str, Any]:
+    """The manifest's record of each sweep experiment: its exit code, and whether it got the time-limit SIGTERM."""
+    summary = {}
+    for experiment in config["sweep"]["experiments"]:
+        code, warned = results.get(experiment["name"], (None, False))
+        summary[experiment["name"]] = {
+            "exit_code": code,
+            "time_limit_reached": warned,
+            "deadline_signal_sent": warned,
+            "args": experiment["args"],
+            "gpu": experiment["gpu"],
+        }
+    return summary
+
+
 def aggregate_exit(results: dict[str | None, tuple[int, bool]]) -> int:
     """The job's exit code for several programs: 0 only when every one exits 0 (a SIGTERM warning is not a failure)."""
     return 0 if all(code == 0 for code, _warned in results.values()) else 1
@@ -893,6 +920,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
     )
     exit_code = 1
     warned = reached = no_gpu = False
+    results: dict[str | None, tuple[int, bool]] = {}  # a sweep's experiments, by name
     sampler = Sampler(config.get("sample_s", 2.0), has_gpu=bool(static))
     files: list[str] = []
     try:
@@ -935,7 +963,15 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
         deadline = started + limit - 30  # Kaggle's clock started a little before this script did
         warn_at = deadline - float(config["warn_margin_s"])
         emit(EventType.PHASE, name="run", deadline=round(deadline), warn_at=round(warn_at))
-        exit_code, warned = run_child(config, deadline, warn_at, load_secrets(config.get("secrets", [])))
+        secrets = load_secrets(config.get("secrets", []))
+        if config["launch"] == "sweep":
+            results.update(
+                run_children(sweep_children(config, files, deadline, warn_at, secrets), deadline, warn_at, "sweep")
+            )
+            exit_code = aggregate_exit(results)
+            warned = any(got for _code, got in results.values())
+        else:
+            exit_code, warned = run_child(config, deadline, warn_at, secrets)
         reached = warned or time.time() >= program_deadline(deadline, warn_at)  # stopped for the time limit
         handed = handoff(original, exit_code, reached, script_path)
         if handed is not None:
@@ -968,6 +1004,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             "resumed_from": (config.get("resume") or {}).get("session_id"),
             "chain": {k: v for k, v in (config.get("chain") or {}).items() if k != "push"} or None,
             **({"no_gpu": True} if no_gpu else {}),
+            **({"experiments": experiment_summary(config, results)} if config.get("launch") == "sweep" else {}),
         }
         outputs = output_sizes()
         manifest["outputs"] = outputs

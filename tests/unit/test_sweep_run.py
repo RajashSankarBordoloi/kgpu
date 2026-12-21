@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import time
@@ -67,3 +68,85 @@ def test_aggregate_exit_is_zero_only_when_every_experiment_exits_zero() -> None:
     assert aggregate_exit({"a": (0, False), "b": (0, True)}) == 0
     assert aggregate_exit({"a": (0, False), "b": (3, False)}) == 1
     assert aggregate_exit({"a": (-9, True)}) == 1
+
+
+EXPERIMENTS = {
+    "experiments": [
+        {"name": "a", "args": ["--lr", "1e-3"], "dir": "experiments/a", "gpu": 0},
+        {"name": "b", "args": ["--lr", "3e-4"], "dir": "experiments/b", "gpu": 1},
+    ]
+}
+
+
+def _sweep_job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gpus: int) -> tuple[list, dict[str, Any]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(bootstrap, "emit", lambda kind, **fields: events.append((kind, fields)))
+    monkeypatch.setattr(bootstrap, "WORK_DIR", str(tmp_path))
+    monkeypatch.setattr(bootstrap.time, "sleep", lambda _s: None)  # the re-probe before a no-GPU stop
+    monkeypatch.setattr(bootstrap, "gpus_static", lambda: [{"index": i, "name": "Tesla T4"} for i in range(gpus)])
+    monkeypatch.setattr(bootstrap, "unpack", lambda config, payload: ["train.py"])
+    monkeypatch.setattr(bootstrap, "install_runtime", lambda files: None)
+    monkeypatch.setattr(bootstrap, "install_dependencies", lambda config: None)
+    monkeypatch.setattr(bootstrap, "load_secrets", lambda names: {})
+    monkeypatch.setattr(bootstrap.Sampler, "start", lambda self: None)
+    config = {
+        "run_id": "20261221-000000-aaaa",
+        "code": {"kind": "inline", "sha256": "0" * 64},
+        "entry": "train.py",
+        "args": [],
+        "launch": "sweep",
+        "nproc": 2,
+        "gpu": True,
+        "time_limit_s": 3600,
+        "warn_margin_s": 300,
+        "gpu_retry": {"attempt": 1, "max": 2, "min_quota_s": 600},
+        "sweep": EXPERIMENTS,
+    }
+    return events, config
+
+
+def test_sweep_runs_both_experiments_and_exits_zero(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    (tmp_path / "train.py").write_text("print('x')\n", encoding="utf-8")
+    events, config = _sweep_job(monkeypatch, tmp_path, gpus=2)
+    seen: list[ChildSpec] = []
+
+    def fake_run(children: list[ChildSpec], deadline: float, warn_at: float, launch: str = "python") -> dict:
+        seen.extend(children)
+        return {c.name: (0, False) for c in children}
+
+    monkeypatch.setattr(bootstrap, "run_children", fake_run)
+    assert bootstrap.main(config, "", {}, "script.py") == 0
+    assert [kind for kind, _ in events].count("unpacked") == 1
+    assert [c.name for c in seen] == ["a", "b"]
+    assert [Path(c.cwd) for c in seen] == [tmp_path / "experiments" / "a", tmp_path / "experiments" / "b"]
+    assert (tmp_path / "experiments" / "a" / "train.py").exists() and (
+        tmp_path / "experiments" / "b" / "train.py"
+    ).exists()
+    assert [c.env["CUDA_VISIBLE_DEVICES"] for c in seen] == ["0", "1"]
+    assert dict(events)["done"]["exit"] == 0
+    manifest = json.loads((tmp_path / "kgpu_manifest.json").read_text(encoding="utf-8"))
+    assert sorted(manifest["experiments"]) == ["a", "b"]
+    assert manifest["experiments"]["a"]["exit_code"] == 0 and manifest["experiments"]["b"]["gpu"] == 1
+
+
+def test_sweep_exits_one_when_one_experiment_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    (tmp_path / "train.py").write_text("print('x')\n", encoding="utf-8")
+    events, config = _sweep_job(monkeypatch, tmp_path, gpus=2)
+    monkeypatch.setattr(
+        bootstrap,
+        "run_children",
+        lambda children, deadline, warn_at, launch="python": {"a": (0, False), "b": (3, False)},
+    )
+    assert bootstrap.main(config, "", {}, "script.py") == 1
+    assert "error" not in [kind for kind, _ in events]  # a failed experiment is a result, not a bootstrap error
+    assert dict(events)["done"]["exit"] == 1
+
+
+def test_sweep_on_one_gpu_stops_before_running_anything(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    events, config = _sweep_job(monkeypatch, tmp_path, gpus=1)
+    pushed = {"ok": False, "retry": True, "attempt": 2, "max": 2, "reason": "no push in this test"}
+    monkeypatch.setattr(bootstrap, "requeue", lambda config, path: pushed)
+    monkeypatch.setattr(bootstrap, "run_children", lambda *a, **k: pytest.fail("a sweep ran on a session with one GPU"))
+    assert bootstrap.main(config, "", {}, "script.py") == 1
+    assert dict(events)["no_gpu"] == {"needed": 2, "found": 1, "action": "stop", "attempt": 1, "max": 2}
+    assert "handoff" in [kind for kind, _ in events]
