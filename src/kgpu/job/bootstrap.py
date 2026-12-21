@@ -697,6 +697,8 @@ def gpus_needed(config: dict[str, Any]) -> int:
     """GPUs the run cannot do without: both for torchrun, one for any other GPU run, none for a CPU run."""
     if not config.get("gpu"):
         return 0
+    if config.get("launch") == "sweep":  # two experiments, one T4 each
+        return 2
     return int(config.get("nproc") or 1) if config.get("launch") == "torchrun" else 1
 
 

@@ -732,3 +732,25 @@ def test_a_push_answer_without_a_version_number_is_looked_up(
     monkeypatch.setattr(bootstrap, "rpc", fake)
     result = bootstrap.requeue(_retry_config(), str(script))
     assert result["ok"] and result["version"] == 6, result
+
+
+def test_sweep_needs_both_gpus() -> None:
+    sweep = {"gpu": True, "launch": "sweep", "nproc": 2}
+    assert bootstrap.gpus_needed(sweep) == 2
+    assert [bootstrap.gpu_verdict(sweep, n) for n in (0, 1, 2)] == ["stop", "stop", "ok"]
+    cpu = {"gpu": False, "launch": "sweep", "nproc": 2}
+    assert bootstrap.gpus_needed(cpu) == 0 and bootstrap.gpu_verdict(cpu, 0) == "ok"
+
+
+def test_sweep_requeue_keeps_the_sweep_block(monkeypatch: pytest.MonkeyPatch, job: tuple[Path, Path]) -> None:
+    _work, script = job
+    fake = FakeKaggle(script.read_text(encoding="utf-8"))
+    monkeypatch.setattr(bootstrap, "rpc", fake)
+    sweep_block = {"experiments": [{"name": "a", "args": [], "dir": "experiments/a", "gpu": 0}]}
+    config = {**_retry_config(), "launch": "sweep", "nproc": 2, "sweep": sweep_block}
+    result = bootstrap.requeue(config, str(script))
+    assert result["ok"] and result["attempt"] == 2, result
+    (body,) = fake.saved
+    nxt = _config_of(body["text"])
+    assert nxt["sweep"] == sweep_block and nxt["launch"] == "sweep" and nxt["nproc"] == 2
+    assert nxt == {**config, "run_id": result["run_id"], "gpu_retry": {**config["gpu_retry"], "attempt": 2}}
