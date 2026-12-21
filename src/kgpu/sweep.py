@@ -35,7 +35,9 @@ def _experiment(table: Any, index: int) -> Experiment:
         raise UsageError(f"{where} must be a table.", _USAGE)
     for key in table:
         if key not in _EXPERIMENT_KEYS:
-            raise UsageError(f"Unknown key '{key}' in {where}.", f"Allowed keys: {', '.join(sorted(_EXPERIMENT_KEYS))}.")
+            raise UsageError(
+                f"Unknown key '{key}' in {where}.", f"Allowed keys: {', '.join(sorted(_EXPERIMENT_KEYS))}."
+            )
     name = table.get("name")
     if not isinstance(name, str) or not _NAME.match(name):
         raise UsageError(

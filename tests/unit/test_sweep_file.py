@@ -5,11 +5,7 @@ import pytest
 from kgpu.errors import UsageError
 from kgpu.sweep import read_sweep_file
 
-GOOD = (
-    'script = "train.py"\n'
-    '[[experiment]]\nname = "a"\nargs = ["--lr", "1e-3"]\n'
-    '[[experiment]]\nname = "b"\n'
-)
+GOOD = 'script = "train.py"\n[[experiment]]\nname = "a"\nargs = ["--lr", "1e-3"]\n[[experiment]]\nname = "b"\n'
 
 
 def _write(tmp_path: Path, text: str) -> Path:

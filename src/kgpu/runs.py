@@ -29,7 +29,7 @@ from kgpu.errors import GpuSlotsBusyError, QuotaError, UsageError
 from kgpu.events import Event, parse_event
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, OwnItem, PushSpec
-from kgpu.launch import LaunchPlan, plan_launch
+from kgpu.launch import LaunchPlan, plan_launch, plan_sweep
 from kgpu.packing import (
     Bundle,
     build_bundle,
@@ -41,6 +41,7 @@ from kgpu.packing import (
     render_job_script,
 )
 from kgpu.protocol import CHECKPOINT_DIRNAME, Env, EventType, JobPaths, KaggleJobApi, list_checkpoints, new_run_id
+from kgpu.sweep import SweepFile
 
 RECORD_SCHEMA = 1
 STATUS_POLL_S = 5.0
@@ -297,9 +298,19 @@ def prepare(
     chain: int = 1,
     smoke: bool = False,
     module: str | None = None,
+    sweep: SweepFile | None = None,
 ) -> Prepared:
     """Pack the project and plan the launch. Offline: nothing is sent (see stage()).
-    The program is the script `entry`, or with `module` the file `python -m module` would run."""
+    The program is the script `entry`, or with `module` the file `python -m module` would run.
+    With `sweep`, the program is the sweep's script, run once per experiment (see kgpu.sweep)."""
+    if sweep is not None:
+        if module:
+            raise UsageError("A sweep runs a script, not a module.", "Use kgpu run -m for a single module run.")
+        if smoke or chain > 1:
+            raise UsageError("A sweep is one session with two experiments: leave out --smoke and --chain.")
+        if gpus == 1:
+            raise UsageError("A sweep gives each experiment one GPU of the session.", "Use --gpus 2 (default) or 0.")
+        entry = root / sweep.script
     rel = ""
     if not module:
         if entry is None:
@@ -318,7 +329,11 @@ def prepare(
         rel = module_entry(bundle.files, module, import_paths(bundle.files))
     elif rel not in bundle.files:
         raise UsageError(f"{rel} is not part of the files kgpu sends (is it git-ignored?).")
-    plan = plan_launch(root, bundle.files, gpus, rel)
+    plan = (
+        plan_sweep(root, bundle.files, gpu=gpus != 0)
+        if sweep is not None
+        else plan_launch(root, bundle.files, gpus, rel)
+    )
     run_id = new_run_id()
     config = {
         "run_id": run_id,
@@ -354,6 +369,18 @@ def prepare(
                 "Leave out --no-internet (or set internet = true in kgpu.toml).",
             )
         config["chain"] = {"index": 1, "total": chain, "min_quota_s": settings.min_quota_s}
+    if sweep is not None:  # experiment i gets GPU i (0 or 1); CPU experiments get none
+        config["sweep"] = {
+            "experiments": [
+                {
+                    "name": experiment.name,
+                    "args": list(experiment.args),
+                    "dir": f"experiments/{experiment.name}",
+                    "gpu": index if plan.gpu else None,
+                }
+                for index, experiment in enumerate(sweep.experiments)
+            ]
+        }
     config["gpu"] = plan.gpu
     if plan.gpu:  # re-queue from inside the job when Kaggle starts it without its GPUs (needs internet to push)
         retries = settings.gpu_retries if settings.internet else 0

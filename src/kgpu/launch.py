@@ -77,3 +77,10 @@ def plan_launch(root: Path, files: tuple[str, ...], gpus: int | None, entry: str
             True, "python", 1, "--gpus 2, but the code has no multi-GPU setup: running it once (both GPUs visible)"
         )
     return LaunchPlan(True, "python", 1, "single process; add DistributedDataParallel to use both GPUs")
+
+
+def plan_sweep(root: Path, files: tuple[str, ...], gpu: bool) -> LaunchPlan:
+    """Two experiments in one session: each is one process on its own T4 (or on CPU with --gpus 0). Never torchrun."""
+    if not gpu:
+        return LaunchPlan(False, "sweep", 2, "sweep, --gpus 0: two experiments on CPU (uses no GPU quota)")
+    return LaunchPlan(True, "sweep", GPUS_PER_SESSION, "sweep: two single-GPU experiments, one T4 each")
