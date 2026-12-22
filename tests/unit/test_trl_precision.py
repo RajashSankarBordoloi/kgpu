@@ -21,7 +21,7 @@ def warning(root: Path, script: str, *args: str, **files: str) -> str:
     return crash_warning(root, names, "train.py", list(args)) or ""
 
 
-@pytest.mark.parametrize("name", ["SFT", "DPO", "KTO", "GRPO", "RLOO"])
+@pytest.mark.parametrize("name", ["SFT", "DPO", "KTO", "GRPO", "RLOO", "Distillation"])
 def test_the_default_precision_is_reported(tmp_path: Path, name: str) -> None:
     found = warning(tmp_path, SFT.format("").replace("SFT", name))
     assert f"{name}Trainer" in found and f"fp16=True in {name}Config" in found
@@ -80,6 +80,10 @@ LOADED = (
         (", dtype=torch.float32", "fp16=True", "", ""),
         (", dtype=torch.bfloat16", "fp16=True", ", peft_config=lora", ""),
         (", dtype=torch.float16, quantization_config=q", "fp16=True", "", ""),
+        (", dtype=torch.bfloat16", "bf16=False", ", peft_config=lora", "also set fp16=True"),
+        (", dtype=torch.bfloat16, quantization_config=q", "bf16=False", "", "also set fp16=True"),
+        (", dtype=torch.bfloat16", "", ", peft_config=lora", "fp16=True in SFTConfig"),
+        (", dtype=torch.float16", "bf16=False", "", ""),  # runs, though the loss may grow without a scaler
         ("", "fp16=True", "", ""),  # depends on how the model was saved: BERT-like models are float32
         (", dtype=torch.bfloat16", "fp16=not ok(), bf16=ok()", "", ""),
     ],

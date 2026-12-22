@@ -10,8 +10,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 - `kgpu run` and `kgpu sweep` warn when your script seems to use files that git ignores. kgpu does not send those, so the
   run would stop on Kaggle with "No such file". The warning names the files and says how to send them.
-- A warning when a TRL trainer (SFT, DPO, KTO, GRPO or RLOO) would stop on a T4 because of its precision settings: TRL
-  1.15 and newer use bf16 unless told otherwise. It says which settings work.
+- A warning when a TRL trainer (SFT, DPO, KTO, GRPO, RLOO or Distillation) would stop on a T4 because of its precision
+  settings: TRL 1.15 and newer use bf16 unless told otherwise. It says which settings work.
 - When a run fails on an error that is common on Kaggle, kgpu says how to fix it. The first ones are LoRA with Kaggle's
   outdated `torchao`, TRL's bf16, and fp16 training of a model that was loaded in bf16 or fp16.
 
