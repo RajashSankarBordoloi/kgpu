@@ -12,6 +12,7 @@ like plain single-process code, which is the safe answer (it runs once, and the 
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -20,6 +21,7 @@ from kgpu.packing import import_paths
 
 _Def = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_SHELL_LINE = re.compile(r"^([ \t]*)[!%].*$", re.MULTILINE)  # a notebook's `!pip install x` and `%magic` lines
 
 
 @dataclass(frozen=True)
@@ -56,7 +58,9 @@ class _Reader:
         self.root = root
         self.sources = {f for f in files if f.endswith(".py")}
         # The order Python searches in the job: the script's own folder, src/ of a src layout, the project folder.
-        self.bases = list(dict.fromkeys([_parent(entry), *import_paths(self.sources), ""]))
+        # Then the folders above the script, which scripts in tools/ or scripts/ often add to sys.path themselves.
+        above = [p.as_posix() for p in PurePosixPath(entry).parents if p.as_posix() != "."]
+        self.bases = list(dict.fromkeys([_parent(entry), *import_paths(self.sources), "", *above]))
         self.modules: dict[str, _Module | None] = {}
         self.unparsed: set[str] = set()
 
@@ -64,12 +68,20 @@ class _Reader:
         if rel not in self.modules:
             self.modules[rel] = None  # also ends import cycles
             try:
-                tree = ast.parse((self.root / rel).read_bytes())
+                tree = ast.parse(self._source(rel))
             except (OSError, SyntaxError, ValueError, RecursionError):
                 self.unparsed.add(rel)
                 return None
             self.modules[rel] = self._index(rel, tree)
         return self.modules[rel]
+
+    def _source(self, rel: str) -> str | bytes:
+        source = (self.root / rel).read_bytes()
+        if not rel.endswith(".ipynb"):
+            return source  # bytes: Python reads the file's own encoding line
+        from kgpu.job.bootstrap import notebook_script  # one conversion, shared with the job
+
+        return _SHELL_LINE.sub(r"\1pass", notebook_script(source.decode("utf-8")))
 
     def _index(self, rel: str, tree: ast.Module) -> _Module:
         module = _Module(rel, tree, _parent(rel).replace("/", "."))

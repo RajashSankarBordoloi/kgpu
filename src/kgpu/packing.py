@@ -29,7 +29,6 @@ from kgpu.errors import UsageError
 from kgpu.protocol import config_line
 
 KAGGLE_SCRIPT_LIMIT = 1_048_576  # UTF-16 code units; 1,048,577 is rejected
-MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_TOTAL_BYTES = 200 * 1024 * 1024
 PROJECT_MARKERS = ("kgpu.toml", "pyproject.toml", ".git")
 
@@ -133,9 +132,9 @@ def collect_files(root: Path, skip: tuple[Path, ...] = ()) -> list[str]:
                     continue
                 with contextlib.suppress(OSError):  # e.g. a broken link: reading it later reports the problem
                     total += os.path.getsize(os.path.join(dirpath, name))
-                if total > MAX_TOTAL_BYTES:
-                    raise _too_big()
                 candidates.append(rel)
+                if total > MAX_TOTAL_BYTES:
+                    raise _too_big(root, candidates)
     skipped = tuple(
         f"{d.resolve().relative_to(root.resolve()).as_posix()}/"
         for d in skip
@@ -144,9 +143,14 @@ def collect_files(root: Path, skip: tuple[Path, ...] = ()) -> list[str]:
     return sorted(p for p in candidates if not excluded(p) and not p.startswith(skipped))
 
 
-def _too_big() -> UsageError:
+def _too_big(root: Path, files: Iterable[str]) -> UsageError:
+    sizes: list[tuple[int, str]] = []
+    for rel in files:
+        with contextlib.suppress(OSError):
+            sizes.append(((root / rel).stat().st_size, rel))
+    largest = ", ".join(f"{rel} ({size / 2**20:.0f} MB)" for size, rel in sorted(sizes, reverse=True)[:3])
     return UsageError(
-        f"The project is over {MAX_TOTAL_BYTES // 2**20} MB of files.",
+        f"The project is over {MAX_TOTAL_BYTES // 2**20} MB of files. Largest: {largest}.",
         "Move data and checkpoints out (use --data), or add them to .gitignore.",
     )
 
@@ -162,14 +166,9 @@ def build_bundle(root: Path, skip: tuple[Path, ...] = ()) -> Bundle:
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for rel in files:
             data = (root / rel).read_bytes()
-            if len(data) > MAX_FILE_BYTES:
-                raise UsageError(
-                    f"{rel} is {len(data) / 2**20:.0f} MB; code bundles are for code.",
-                    "Pass data with --data DIR (uploaded once as a private dataset), or add it to .gitignore.",
-                )
             total += len(data)
             if total > MAX_TOTAL_BYTES:
-                raise _too_big()
+                raise _too_big(root, files)
             hashes[rel] = hashlib.sha256(data).hexdigest()
             info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
             info.external_attr = 0o644 << 16

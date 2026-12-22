@@ -144,3 +144,19 @@ def test_lint_false_hides_the_sweep_warnings(
     assert cli.main(["sweep", "--detach"]) == 0
     out = capsys.readouterr()
     assert "bfloat16" not in out.out + out.err
+
+
+@pytest.mark.parametrize("command", [["sweep"], ["run", "train.py"]])
+def test_slow_code_warnings_are_about_the_script_and_grouped(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: list[str]
+) -> None:
+    (project / "train.py").write_text("import helpers\n" + BF16_LINE * 3, encoding="utf-8")
+    (project / "helpers.py").write_text(BF16_LINE, encoding="utf-8")
+    (project / "unrelated.py").write_text(BF16_LINE * 50, encoding="utf-8")
+    _fake_submit(monkeypatch)
+    assert cli.main([*command, "--detach", "--plain"]) == 0
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert text.count("bfloat16 is emulated") == 1
+    assert "train.py:2: bfloat16 is emulated" in text and "and 3 more places" in text
+    assert "unrelated.py" not in text

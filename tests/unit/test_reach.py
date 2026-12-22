@@ -1,5 +1,6 @@
 """What a script really runs decides how it is started: each case mirrors a public project that went wrong."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,15 @@ def test_ddp_inside_a_class_of_a_src_layout(tmp_path: Path) -> None:
         "scripts/train.py": "from pkg.engine import Engine\ne = Engine()\ne.run()\n",
     }
     assert _launch(tmp_path, "scripts/train.py", files) == "torchrun"
+
+
+def test_a_script_that_adds_a_folder_above_it_to_the_path(tmp_path: Path) -> None:  # RT-DETR
+    files = {
+        "v2/src/__init__.py": "",
+        "v2/src/dist.py": SETUP,
+        "v2/tools/train.py": "import sys\nsys.path.insert(0, '..')\nfrom src import dist\ndist.setup()\n",
+    }
+    assert _launch(tmp_path, "v2/tools/train.py", files) == "torchrun"
 
 
 def test_a_projects_own_trainer_is_not_hugging_faces(tmp_path: Path) -> None:  # minGPT
@@ -146,3 +156,9 @@ def test_files_are_the_entry_and_what_it_imports(tmp_path: Path) -> None:
         "pkg/a.py",
         "train.py",
     )
+
+
+def test_a_notebooks_imports_are_followed(tmp_path: Path) -> None:
+    cells = [{"cell_type": "code", "source": "!pip install x\n%matplotlib inline\nimport helpers\n"}]
+    files = _project(tmp_path, {"nb.ipynb": json.dumps({"cells": cells}), "helpers.py": "", "other.py": ""})
+    assert reach(tmp_path, files, "nb.ipynb").files == ("helpers.py", "nb.ipynb")

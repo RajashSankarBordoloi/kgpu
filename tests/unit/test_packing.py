@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from kgpu import packing
 from kgpu.errors import UsageError
 from kgpu.packing import (
     KAGGLE_SCRIPT_LIMIT,
@@ -50,13 +51,6 @@ def test_project_root_marker(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text("")
     (tmp_path / "src" / "deep").mkdir(parents=True)
     assert find_project_root(tmp_path / "src" / "deep") == tmp_path.resolve()
-
-
-def test_big_file_rejected(tmp_path: Path) -> None:
-    (tmp_path / "data.bin").write_bytes(b"\0" * (20 * 1024 * 1024 + 1))
-    with pytest.raises(UsageError) as err:
-        build_bundle(tmp_path)
-    assert err.value.hint is not None and "--data" in err.value.hint
 
 
 def test_utf16_units_counts_like_kaggle() -> None:
@@ -151,3 +145,18 @@ def test_listing_stops_once_the_files_pass_the_size_limit(tmp_path: Path, monkey
     with pytest.raises(UsageError) as err:
         collect_files(tmp_path)
     assert "over" in err.value.message
+
+
+def test_one_large_file_does_not_stop_a_project_that_fits(tmp_path: Path) -> None:  # facebookresearch/dino's 21 MB GIF
+    (tmp_path / "train.py").write_text("print(1)\n")
+    (tmp_path / "demo.gif").write_bytes(b"\0" * (21 * 2**20))
+    assert packing.build_bundle(tmp_path).files == ("demo.gif", "train.py")
+
+
+def test_a_project_over_the_limit_names_its_largest_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(packing, "MAX_TOTAL_BYTES", 3 * 2**20)
+    (tmp_path / "train.py").write_text("print(1)\n")
+    (tmp_path / "weights.pt").write_bytes(b"\0" * (4 * 2**20))
+    with pytest.raises(UsageError, match=r"over 3 MB") as error:
+        packing.build_bundle(tmp_path)
+    assert "weights.pt (4 MB)" in str(error.value) + str(error.value.hint)

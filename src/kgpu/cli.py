@@ -208,13 +208,21 @@ def _follow_to_end(
 
 
 def _warn_slow_code(rep: Reporter, root: Path, prepared: Any, settings: Settings) -> None:
-    """Before a GPU run or sweep: point out code that is slow on a T4 (bf16, nn.DataParallel, no mixed precision)."""
+    """Before a GPU run or sweep: point out code that is slow on a T4 (bf16, nn.DataParallel, no mixed precision).
+    Only in the script and the project files it imports, and once for each kind of problem."""
     if not (prepared.plan.gpu and settings.lint):
         return
     from kgpu.lint import lint
+    from kgpu.reach import reach
 
-    for finding in lint(root, list(prepared.bundle.files)):
-        rep.warn(f"{finding}  (set lint = false in kgpu.toml to hide)")
+    entry = prepared.entry
+    others = [f for f in reach(root, prepared.bundle.files, entry).files if f != entry]
+    places: dict[str, list[Any]] = {}
+    for finding in lint(root, [entry, *others]):
+        places.setdefault(finding.message, []).append(finding)
+    for first, *more in places.values():
+        also = f" (and {len(more)} more place{'s' if len(more) > 1 else ''})" if more else ""
+        rep.warn(f"{first}{also}  (set lint = false in kgpu.toml to hide)")
 
 
 def cmd_run(args: argparse.Namespace) -> int:
