@@ -186,9 +186,10 @@ def _follow_to_end(
     outputs = (
         f"{pulled[0]} ({pulled[1]} files; {pulled[2]} unchanged project files skipped)" if pulled else "none saved"
     )
+    # The figure is the account's use since the push. A run that never started (no session) used none of it.
     used = (
         _fmt_hours(record.quota_after_s - record.quota_before_s)
-        if own_quota and record.quota_after_s is not None and record.quota_before_s is not None
+        if own_quota and record.session_id and record.quota_after_s is not None and record.quota_before_s is not None
         else None
     )
     rep.result(
@@ -578,8 +579,13 @@ def cmd_logs(args: argparse.Namespace) -> int:
     store = runs.RunStore(root, settings)
     record = store.find(args.run)
     kaggle = _connect(rep)
+    empty = True
     for line in kaggle.stream_logs(record.ref, record.version):
         rep.line(line)
+        empty = False
+    if empty:
+        state = runs.refresh_state(kaggle, store, record).state
+        rep.info(f"run {record.run_id} has no log ({state})")
     return 0
 
 

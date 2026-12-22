@@ -6,6 +6,16 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-22
+
+### Fixed
+
+- A run cancelled while it was still queued (for example on kaggle.com) no longer crashes `kgpu run`, `attach`, `status`
+  and `logs` with "unexpected error: JSONDecodeError". They report that the run was cancelled, and `logs` says that it
+  has no log.
+- A run that never started no longer shows GPU time used by other runs.
+- An unreadable reply to a log request is asked for again, like other connection problems.
+
 ## [0.4.2] - 2026-12-22
 
 ### Added
@@ -173,7 +183,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.3.0...v0.4.0

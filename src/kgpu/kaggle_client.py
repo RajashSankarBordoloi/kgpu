@@ -178,6 +178,10 @@ def _translate(exc: requests.HTTPError) -> KaggleRefusedError:
     return KaggleRefusedError(f"{headline} Kaggle said: {message}", hint, status=status)
 
 
+class _EmptyLogReply(Exception):
+    """Kaggle answered a log request with HTTP 200 and no content."""
+
+
 def _is_transient(exc: Exception) -> bool:
     if isinstance(exc, requests.ConnectionError | requests.Timeout):
         return True
@@ -425,8 +429,13 @@ class Kaggle:
         req = ApiGetKernelSessionLogsStreamRequest()
         req.user_name, req.kernel_slug, req.version_label = ref.owner, ref.slug, f"v{version}"
         req.wait_for_logs_url_seconds = LOG_WAIT_FOR_URL_S
-        with _read_timeout_of(STREAM_READ_TIMEOUT_S):
-            resp: requests.Response = self._kernels.get_kernel_session_logs_stream(req)
+        try:
+            with _read_timeout_of(STREAM_READ_TIMEOUT_S):
+                resp: requests.Response = self._kernels.get_kernel_session_logs_stream(req)
+        except requests.exceptions.JSONDecodeError as exc:  # the SDK parses a JSON reply as it arrives
+            if not exc.doc:
+                raise _EmptyLogReply from exc
+            raise requests.ConnectionError("Kaggle's log reply was not readable") from exc
         return resp
 
     @staticmethod
@@ -465,6 +474,7 @@ class Kaggle:
         """
         delivered = 0
         failures = 0
+        ended_without_log = False
         while True:
             try:
                 resp = self._call(lambda: self._open_log_stream(ref, version), retry=True)
@@ -484,14 +494,22 @@ class Kaggle:
                         delivered = i + 1
                         failures = 0
                 return
+            except _EmptyLogReply as exc:
+                # A run cancelled while it was queued has no log, ever. An empty reply about a run that is still going
+                # says nothing, so ask again; also once more after the end, in case the log was only just saved.
+                if ended_without_log:
+                    return
+                ended_without_log = self.status(ref, version)[0] in TERMINAL_STATES
+                error: Exception = exc
             except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
-                failures += 1
-                if failures > max_failures:
-                    raise NetworkError(
-                        "Lost the live log connection and could not restore it.",
-                        "The job keeps running on Kaggle. Re-attach with `kgpu attach RUN`.",
-                    ) from exc
-                time.sleep(backoff_delay(failures))
+                error = exc
+            failures += 1
+            if failures > max_failures:
+                raise NetworkError(
+                    "Lost the live log connection and could not restore it.",
+                    "The job keeps running on Kaggle. Re-attach with `kgpu attach RUN`.",
+                ) from error
+            time.sleep(backoff_delay(failures))
 
     # -- outputs ----------------------------------------------------------------------------------------------
 

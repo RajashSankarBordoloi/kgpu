@@ -163,3 +163,57 @@ def test_stop_says_when_the_run_had_already_queued_itself_again(
     err = capsys.readouterr().err
     assert "had already queued itself again: run 20261220-000100-bbbb (version 6)" in err
     assert "kgpu stop 20261220-000100-bbbb" in err
+
+
+class CancelledWhileQueued(QueuedThenRunning):
+    """A run cancelled on kaggle.com before it got a machine: it ended without ever writing a log."""
+
+    def __init__(self) -> None:
+        super().__init__(0)
+
+    def status(self, ref: Any, version: int) -> tuple[str, str]:
+        return "CANCEL_ACKNOWLEDGED", "Canceled by request."
+
+    def stream_logs(self, ref: Any, version: int) -> Any:
+        return iter(())
+
+
+def test_logs_says_when_a_run_never_wrote_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_id = _queued_run(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_connect", lambda rep: CancelledWhileQueued())
+    assert cli.main(["logs", run_id, "--plain"]) == 0
+    out = capsys.readouterr()
+    assert f"run {run_id} has no log (CANCEL_ACKNOWLEDGED)" in out.out + out.err
+
+
+@pytest.mark.parametrize(("session_id", "shown"), [(None, False), (777, True)])
+def test_a_run_that_never_started_shows_no_gpu_use(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    session_id: int | None,
+    shown: bool,
+) -> None:
+    """The account's quota moved while the run waited, because of other runs."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from kgpu import runs
+    from kgpu.config import Settings
+
+    run_id = _queued_run(tmp_path)
+    store = runs.RunStore(tmp_path, Settings())
+    record = store.find(run_id)
+    record.gpu, record.quota_before_s, record.session_id = True, 3600.0, session_id
+    store.save(record)
+    kaggle = CancelledWhileQueued()
+    monkeypatch.setattr(kaggle, "quota", lambda: SimpleNamespace(used=timedelta(hours=2)), raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_connect", lambda rep: kaggle)
+    monkeypatch.setattr(runs, "pull", lambda *a, **k: None)
+    assert cli.main(["attach", run_id, "--plain"]) == 1
+    out = capsys.readouterr().out
+    assert ("gpu_quota_used: 1.00 h" in out) is shown and "Canceled by request." in out
