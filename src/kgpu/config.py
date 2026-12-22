@@ -44,7 +44,7 @@ class Settings:
     min_quota_s: int = _setting(600, "refuse a GPU run when less GPU quota than this (seconds) is left")
     gpu_retries: int = _setting(2, "times a GPU run re-queues itself when Kaggle starts it without its GPUs "
                                 "(0: stop and report)")  # fmt: skip
-    lint: bool = _setting(True, "warn before a GPU run about bf16, nn.DataParallel and missing mixed precision")
+    lint: bool = _setting(True, "warn before a run about files that are not sent and code that is slow on a T4")
     data: tuple[str, ...] = _setting((), "inputs, like --data: local folders, owner/dataset, competition:<slug>, "
                                      "model:<owner>/<model>/<framework>/<variation>[/<version>]")  # fmt: skip
     pull: tuple[str, ...] = _setting((), 'output files to download, like --pull (glob patterns, e.g. "*.pt"); '

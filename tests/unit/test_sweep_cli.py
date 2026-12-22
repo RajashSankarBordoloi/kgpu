@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -177,3 +178,33 @@ def test_run_passes_the_chosen_launch_to_the_job(
     _fake_follow(monkeypatch, cli.EXIT_DETACHED, None)
     cli.main(["run", "train.py", "--plain", *options, *([] if "--smoke" in options else ["--detach"])])
     assert (submitted[0].config["launch"], submitted[0].plan.gpu) == (launch, gpu)
+
+
+@pytest.mark.parametrize(
+    ("command", "warned"),
+    [
+        (["run", "train.py", "--gpus", "0"], "data/a.csv"),  # a free CPU session would fail as well
+        (["run", "train.py", "--", "--weights", "w.pt"], "data/a.csv and 1 more file"),
+        (["run", "train.py", "--parallel", "--weights w.pt", "--parallel", "--lr 1"], "data/a.csv and 1 more file"),
+        (["sweep"], "data/a.csv"),
+    ],
+)
+def test_git_ignored_files_the_script_uses_are_pointed_out(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: list[str], warned: str
+) -> None:
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    (project / ".gitignore").write_text("data/\n*.pt\n", encoding="utf-8")
+    (project / "data").mkdir()
+    (project / "data" / "a.csv").write_text("1", encoding="utf-8")
+    (project / "w.pt").write_text("1", encoding="utf-8")
+    (project / "train.py").write_text("open('data/a.csv')\n", encoding="utf-8")
+    _fake_submit(monkeypatch)
+    at = command.index("--") if "--" in command else len(command)
+    assert cli.main([*command[:at], "--detach", "--plain", *command[at:]]) == 0
+    out = capsys.readouterr()
+    assert f"{warned} (0.0 KB)" in out.out + out.err
+
+    (project / "kgpu.toml").write_text("lint = false\n", encoding="utf-8")
+    assert cli.main([*command[:at], "--detach", "--plain", *command[at:]]) == 0
+    out = capsys.readouterr()
+    assert "does not send" not in out.out + out.err

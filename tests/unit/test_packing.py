@@ -1,5 +1,6 @@
 import base64
 import io
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -37,6 +38,19 @@ def make_project(root: Path) -> None:
 def test_collect_excludes_envs_caches_outputs_and_secrets(tmp_path: Path) -> None:
     make_project(tmp_path)
     assert collect_files(tmp_path) == ["pkg/model.py", "train.py"]
+
+
+def test_a_git_repository_inside_the_project_is_sent(tmp_path: Path) -> None:
+    """git lists a clone or a submodule as one folder name; its files were left out."""
+    for folder in (tmp_path, tmp_path / "libs" / "tool"):
+        subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    (tmp_path / "train.py").write_text("print(1)\n")
+    tool = tmp_path / "libs" / "tool"
+    (tool / "tool.py").write_text("X = 1\n")
+    (tool / ".gitignore").write_text("*.log\n")
+    (tool / "old.log").write_text("x")
+    (tool / ".env").write_text("SECRET=1\n")
+    assert collect_files(tmp_path) == ["libs/tool/.gitignore", "libs/tool/tool.py", "train.py"]
 
 
 def test_bundle_is_deterministic(tmp_path: Path) -> None:

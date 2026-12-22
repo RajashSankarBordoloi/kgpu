@@ -15,6 +15,7 @@ import ast
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 from kgpu.packing import import_paths
@@ -22,6 +23,10 @@ from kgpu.packing import import_paths
 _Def = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _SHELL_LINE = re.compile(r"^([ \t]*)[!%].*$", re.MULTILINE)  # a notebook's `!pip install x` and `%magic` lines
+OUTPUT_NAME = re.compile(r"(^|[-_])(outputs?|out|save|logs?|logging|results?|runs?|cache)([-_]|$)", re.IGNORECASE)
+_WRITES = re.compile(
+    r"save|dump|write|^to_(csv|json|parquet|pickle|feather)$|^(makedirs|mkdir|FileHandler|urlretrieve)$"
+)
 
 
 @dataclass(frozen=True)
@@ -30,6 +35,7 @@ class Reach:
     calls: frozenset[str]  # library names called in the code that runs, e.g. "torch.distributed.init_process_group"
     options: frozenset[tuple[str, str]]  # text passed by keyword in that code, e.g. ("device_map", "auto")
     strings: frozenset[str]  # every string in that code, e.g. "LOCAL_RANK"
+    written: frozenset[str]  # the strings among them that name something the code writes or downloads
     unparsed: tuple[str, ...]  # files this Python cannot parse; their code is not in `calls`
 
 
@@ -41,6 +47,8 @@ class _Module:
     defs: dict[str, _Def] = field(default_factory=dict)
     names: dict[str, tuple[str, str]] = field(default_factory=dict)  # name -> (module, attribute or "")
     stars: list[str] = field(default_factory=list)  # modules imported with *
+    imports: list[str] = field(default_factory=list)  # every module it imports, and `from` names (maybe modules)
+    assigned: dict[str, list[ast.expr]] = field(default_factory=dict)  # variable -> every value it is given
 
 
 @dataclass(frozen=True)
@@ -61,6 +69,7 @@ class _Reader:
         # Then the folders above the script, which scripts in tools/ or scripts/ often add to sys.path themselves.
         above = [p.as_posix() for p in PurePosixPath(entry).parents if p.as_posix() != "."]
         self.bases = list(dict.fromkeys([_parent(entry), *import_paths(self.sources), "", *above]))
+        self.folders = {parent.as_posix() for f in self.sources for parent in PurePosixPath(f).parents}
         self.modules: dict[str, _Module | None] = {}
         self.unparsed: set[str] = set()
 
@@ -87,6 +96,7 @@ class _Reader:
         module = _Module(rel, tree, _parent(rel).replace("/", "."))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
+                module.imports += [alias.name for alias in node.names]
                 for alias in node.names:
                     if alias.asname:
                         module.names[alias.asname] = (alias.name, "")
@@ -95,11 +105,16 @@ class _Reader:
                         module.names[top] = (top, "")
             elif isinstance(node, ast.ImportFrom):
                 source = self._absolute(module, node)
+                module.imports += [source, *(f"{source}.{alias.name}" for alias in node.names)]
                 for alias in node.names:
                     if alias.name == "*":
                         module.stars.append(source)
                     else:
                         module.names[alias.asname or alias.name] = (source, alias.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        module.assigned.setdefault(target.id, []).append(node.value)
         for statement in _top_level(tree):
             if isinstance(statement, _DEFS):
                 module.defs[statement.name] = statement
@@ -129,7 +144,7 @@ class _Reader:
         """A project folder without __init__.py is importable too (a namespace package)."""
         path = dotted.lstrip("/").replace(".", "/")
         bases = [""] if dotted.startswith("/") else self.bases
-        return any(f.startswith(f"{base}/{path}/".lstrip("/")) for base in bases for f in self.sources)
+        return any(f"{base}/{path}".strip("/") in self.folders for base in bases)
 
     def member(self, module_name: str, attribute: str, depth: int = 0) -> _Ref | None:
         """What `attribute` of the module `module_name` is."""
@@ -199,36 +214,86 @@ class _Reader:
         if not isinstance(node, ast.Name) or module is None:
             return None
         values = {
-            n.value.value if isinstance(n.value, ast.Constant) else None
-            for n in ast.walk(module.tree)
-            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == node.id for t in n.targets)
+            value.value if isinstance(value, ast.Constant) else None for value in module.assigned.get(node.id, [])
         }
         value = values.pop() if len(values) == 1 else None
         return value if isinstance(value, str) else None
+
+    def texts(self, rel: str, node: ast.AST) -> Iterator[str]:
+        """The strings in an expression, and in what its variables are assigned in the file."""
+        module = self.module(rel)
+        for part in ast.walk(node):
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                yield part.value
+            elif isinstance(part, ast.Name) and module:
+                for value in module.assigned.get(part.id, []):
+                    yield from (
+                        c.value for c in ast.walk(value) if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                    )
+
+    def written(self, rel: str, node: ast.AST) -> Iterator[str]:
+        """The strings that `node` shows to be outputs: passed to a call that saves or downloads, or given to a
+        variable, parameter or option with a name like output_dir."""
+        labelled: list[tuple[str, ast.expr | None]] = []
+        if isinstance(node, ast.Assign):
+            labelled = [(t.id, node.value) for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            labelled = [(node.target.id, node.value)]
+        elif isinstance(node, ast.arguments):
+            positional = [*node.posonlyargs, *node.args]
+            given = positional[len(positional) - len(node.defaults) :]
+            labelled = [
+                (a.arg, d) for a, d in zip([*given, *node.kwonlyargs], [*node.defaults, *node.kw_defaults], strict=True)
+            ]
+        elif isinstance(node, ast.Call):
+            labelled = [(k.arg or "", k.value) for k in node.keywords]
+        joined = [node.left, node.right] if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) else []
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "join":
+            joined = node.args
+        if joined:  # output_dir / "x.pt", os.path.join(args.output_dir, "x.pt")
+            folder = joined[0]
+            label = folder.attr if isinstance(folder, ast.Attribute) else getattr(folder, "id", "")
+            labelled += [(label, part) for part in joined[1:]]
+        for label, expression in labelled:
+            if expression is not None and OUTPUT_NAME.search(label):
+                yield from self.texts(rel, expression)
+        if not isinstance(node, ast.Call):
+            return
+        function = node.func
+        name = function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", "")
+        options = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        values = [*node.args, *(k.value for k in node.keywords)]
+        mode = [v.value for v in values if isinstance(v, ast.Constant) and isinstance(v.value, str)]
+        writes = (
+            bool(_WRITES.search(name))
+            or (name == "open" and any(re.fullmatch(r"[rbt]*[wax][wabxt+]*", m) for m in mode))
+            or (name == "add_argument" and any(OUTPUT_NAME.search(o.lstrip("-")) for o in options))
+            or any(k.arg == "download" and getattr(k.value, "value", None) is True for k in node.keywords)
+        )
+        if writes:
+            for part in [*values, *([function.value] if isinstance(function, ast.Attribute) else [])]:
+                yield from self.texts(rel, part)
 
     def imported(self, rel: str) -> Iterator[str]:
         """The project files that `rel` imports, with the packages they are in (Python runs their __init__.py)."""
         module = self.module(rel)
         if module is None:
             return
-        for node in ast.walk(module.tree):
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                source = self._absolute(module, node)
-                names = [source, *(f"{source}.{alias.name}" for alias in node.names)]
-            else:
-                continue
-            for name in names:
-                parts = name.split(".")
-                for end in range(1, len(parts) + 1):
-                    target = self.find(".".join(parts[:end]))
-                    if target:
-                        yield target
+        for name in module.imports:
+            parts = name.split(".")
+            for end in range(1, len(parts) + 1):
+                target = self.find(".".join(parts[:end]))
+                if target:
+                    yield target
 
 
 def reach(root: Path, files: Iterable[str], entry: str) -> Reach:
-    """Follow the script `entry` through the project's files."""
+    """Follow the script `entry` through the project's files. Asked several times before a run, read once."""
+    return _reach(root.resolve(), tuple(sorted({f for f in files if f.endswith(".py")})), entry)
+
+
+@lru_cache(maxsize=2)
+def _reach(root: Path, files: tuple[str, ...], entry: str) -> Reach:
     reader = _Reader(root, files, entry)
     reader.sources.add(entry)
     reached: dict[str, None] = {}
@@ -242,6 +307,7 @@ def reach(root: Path, files: Iterable[str], entry: str) -> Reach:
     calls: set[str] = set()
     options: set[tuple[str, str]] = set()
     strings: set[str] = set()
+    written: set[str] = set()
     seen: set[tuple[str, str]] = set()
     work: list[tuple[str, ast.AST]] = []
     script = reader.module(entry)
@@ -270,13 +336,19 @@ def reach(root: Path, files: Iterable[str], entry: str) -> Reach:
                     calls.add(f"?.{expression.attr}")  # a method of an object that is not known, e.g. self.dist.x()
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 strings.add(node.value)
+            written.update(reader.written(rel, node))
             if isinstance(node, ast.Call):
                 for keyword in node.keywords:
                     value = reader.constant(rel, keyword.value)
                     if keyword.arg and value is not None:
                         options.add((keyword.arg, value))
     return Reach(
-        tuple(sorted(reached)), frozenset(calls), frozenset(options), frozenset(strings), tuple(sorted(reader.unparsed))
+        tuple(sorted(reached)),
+        frozenset(calls),
+        frozenset(options),
+        frozenset(strings),
+        frozenset(written),
+        tuple(sorted(reader.unparsed)),
     )
 
 

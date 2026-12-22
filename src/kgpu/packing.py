@@ -115,7 +115,13 @@ def _git_files(root: Path) -> list[str] | None:
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return None
-    return [p for p in out.decode("utf-8", "replace").split("\0") if p and (root / p).is_file()]
+    files: list[str] = []
+    for rel in out.decode("utf-8", "replace").split("\0"):
+        if rel and (root / rel).is_file():
+            files.append(rel)
+        elif rel and (root / rel / ".git").exists():  # a submodule or a clone: git names only its folder
+            files += [f"{rel.rstrip('/')}/{f}" for f in _git_files(root / rel) or []]
+    return files
 
 
 def collect_files(root: Path, skip: tuple[Path, ...] = ()) -> list[str]:

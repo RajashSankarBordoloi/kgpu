@@ -110,8 +110,8 @@ Good to know:
 
 ## What `kgpu run` does
 
-1. **Packs your project.** If it is a git repository, kgpu sends the git-tracked files. Otherwise it sends the
-   folder. It never sends virtual environments, caches, `outputs/` or credential files (`kaggle.json`, `.env`,
+1. **Packs your project.** If it is a git repository, kgpu sends every file that `.gitignore` does not list, and warns
+   you when your script seems to need one that it does (it reads your code and arguments, not config files). Otherwise it sends the folder. It never sends virtual environments, caches, `outputs/` or credential files (`kaggle.json`, `.env`,
    `*.pem`, and similar).
 2. **Chooses how to start it** from what your code does:
 
@@ -291,7 +291,7 @@ git add -f data/shakespeare_char            # lets kgpu send those files
 ```
 
 The last line matters. In a git repository, kgpu skips files that `.gitignore` lists, and nanoGPT's lists the data files.
-Adding them with `-f` includes them; you don't need to commit. This suits small files like these. For bigger data, use
+Adding them with `-f` includes them; you don't need to commit. If you forget, kgpu warns before the run. This suits small files like these. For bigger data, use
 [`--data`](#data).
 
 ### 2. Describe the two experiments

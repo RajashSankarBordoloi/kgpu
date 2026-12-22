@@ -6,6 +6,16 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `kgpu run` and `kgpu sweep` warn when your script seems to use files that git ignores. kgpu does not send those, so the
+  run would stop on Kaggle with "No such file". The warning names the files and says how to send them.
+
+### Fixed
+
+- A git repository inside your project (a clone or a submodule) is now sent. It was left out without a message.
+- Checking a large project before a run is much faster.
+
 ## [0.4.3] - 2026-12-22
 
 ### Fixed
