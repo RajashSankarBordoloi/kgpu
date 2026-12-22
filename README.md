@@ -419,6 +419,9 @@ Start with `kgpu doctor`. It checks your login, your quota and your terminal.
 | Network error (exit code `6`) | Check your connection, then run the same command again. |
 | "No files to send in ..." or "... is the top of a drive" | You are in an empty folder, your home folder or the top of a drive. Run kgpu from your project folder. |
 | "Kaggle started this session without a GPU" | kgpu queued the run again by itself (up to `gpu_retries` times). If every attempt gets no GPU, it exits with code `5`: try again later, or use `--gpus 0` for a CPU run. |
+| "Found an incompatible version of torchao" (LoRA) | Kaggle's own packages do not match (seen 2026-12-23). Add the line `torchao>=0.16` to `requirements.txt`. |
+| "gemm input type at::BFloat16" (TRL) | TRL's default bf16 does not work on a T4. Set `fp16=True` in the trainer's config. A model that you load yourself without LoRA or 4-bit also needs `dtype=torch.float32`. |
+| "Attempting to unscale FP16 gradients" | Load the model with `dtype=torch.float32`. `fp16=True` still computes in fp16. |
 | A file is too large | Use `--data` for big files, or list them in `.gitignore`. |
 | A secret is missing | Attach it in the notebook's Add-ons > Secrets (see [Secrets](#secrets)). |
 | The run is still waiting | It is in Kaggle's queue. Use `kgpu attach` to watch it, or `kgpu stop` to cancel it. |

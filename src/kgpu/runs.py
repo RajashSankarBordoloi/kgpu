@@ -58,6 +58,7 @@ SMOKE_TIME_S = 300  # a --smoke run's default time limit: long enough to import,
 GPU_ONLY_ERRORS = (
     "Torch not compiled with CUDA enabled",  # .cuda(), device="cuda"
     "environment variable RANK expected, but not set",  # init_process_group outside torchrun
+    "Your setup doesn't support bf16/gpu",  # TrainingArguments(bf16=True)
 )
 
 

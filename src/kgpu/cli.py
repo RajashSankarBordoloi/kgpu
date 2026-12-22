@@ -20,8 +20,9 @@ from kgpu.config import Settings, default_warn_margin, load_settings, parse_dura
 from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter
 from kgpu.errors import EXIT_DETACHED, EXIT_NO_GPU, KgpuError, QuotaError, UsageError
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle
+from kgpu.known_errors import advice
 from kgpu.packing import check_project_folder, find_project_root
-from kgpu.protocol import EventType, chain_continues
+from kgpu.protocol import Env, EventType, chain_continues
 from kgpu.redact import redact
 
 INLINE_HINT_BYTES = 512 * 1024  # a bundle this large may go up as a dataset: check quota before uploading it
@@ -205,6 +206,10 @@ def _follow_to_end(
     dest = pulled[0] if pulled else None
     if record.state == "COMPLETE" and record.exit_code in (0, None):
         return 0, dest
+    log = store.log_path(record.run_id)
+    fix = advice(log.read_text(encoding="utf-8", errors="replace")) if log.is_file() else None
+    if fix:
+        rep.info(f"how to fix this error: {fix}")
     return 1, dest
 
 
@@ -212,7 +217,8 @@ def _warn_slow_code(rep: Reporter, root: Path, prepared: Any, settings: Settings
     """Before a GPU run or sweep: point out code that is slow on a T4 (bf16, nn.DataParallel, no mixed precision)
     or that stops there (TRL's default precision).
     Only in the script and the project files it imports, and once for each kind of problem."""
-    if not (prepared.plan.gpu and settings.lint):
+    smoke = Env.SMOKE in prepared.config.get("env", {})  # on CPU, but to find out whether a GPU run would work
+    if not (settings.lint and (prepared.plan.gpu or smoke)):
         return
     from kgpu.lint import BF16_MESSAGE, NO_AMP_MESSAGE, lint
     from kgpu.reach import reach
@@ -223,6 +229,8 @@ def _warn_slow_code(rep: Reporter, root: Path, prepared: Any, settings: Settings
     crash = crash_warning(root, prepared.bundle.files, entry, _script_args(prepared, variants))
     if crash:
         rep.warn(f"{crash}  (set lint = false in kgpu.toml to hide)")
+    if smoke:
+        return
     places: dict[str, list[Any]] = {}
     for finding in lint(root, [entry, *others]):
         if not (crash and finding.message in (BF16_MESSAGE, NO_AMP_MESSAGE)):  # it already says what to change

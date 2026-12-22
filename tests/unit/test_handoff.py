@@ -505,6 +505,8 @@ def test_smoke_verdict() -> None:
     gpu_only = "Traceback ...\nAssertionError: Torch not compiled with CUDA enabled\n"
     ok, why = smoke_verdict(_record(state="ERROR", exit_code=1), gpu_only)
     assert ok and "first GPU-only step" in why
+    bf16 = "ValueError: Your setup doesn't support bf16/gpu. You need to assign use_cpu if you want to train on CPU.\n"
+    assert smoke_verdict(_record(state="ERROR", exit_code=1), bf16)[0]  # bf16=True: says nothing about the GPU run
     stopped = _record(state="ERROR", exit_code=-15, deadline_signal_sent=True)
     ok, why = smoke_verdict(stopped, "downloading...\n")
     assert ok and "did not finish" in why

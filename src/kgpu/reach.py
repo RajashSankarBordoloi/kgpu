@@ -33,7 +33,7 @@ _WRITES = re.compile(
 class Reach:
     files: tuple[str, ...]  # the entry and every project file it imports, directly or not
     calls: frozenset[str]  # library names called in the code that runs, e.g. "torch.distributed.init_process_group"
-    options: frozenset[tuple[str, str]]  # text passed by keyword in that code, e.g. ("device_map", "auto")
+    options: frozenset[tuple[str, str]]  # text or a library name passed by keyword in it, e.g. ("device_map", "auto")
     switches: frozenset[tuple[str, bool | None]]  # on/off settings in it, e.g. ("fp16", True); None: not a plain value
     strings: frozenset[str]  # every string in that code, e.g. "LOCAL_RANK"
     written: frozenset[str]  # the strings among them that name something the code writes or downloads
@@ -355,6 +355,9 @@ def _reach(root: Path, stamped: tuple[tuple[str, int, int], ...], entry: str) ->
             if isinstance(node, ast.Call):
                 for keyword in node.keywords:
                     value = reader.constant(rel, keyword.value)
+                    if keyword.arg and value is None and isinstance(keyword.value, ast.Attribute):
+                        ref = reader.resolve(rel, keyword.value)
+                        value = ref.dotted if ref and ref.dotted else None  # dtype=torch.float32
                     if keyword.arg and value is not None:
                         options.add((keyword.arg, value))
     return Reach(

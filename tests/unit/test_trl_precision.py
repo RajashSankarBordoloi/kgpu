@@ -24,7 +24,7 @@ def warning(root: Path, script: str, *args: str, **files: str) -> str:
 @pytest.mark.parametrize("name", ["SFT", "DPO", "KTO", "GRPO", "RLOO"])
 def test_the_default_precision_is_reported(tmp_path: Path, name: str) -> None:
     found = warning(tmp_path, SFT.format("").replace("SFT", name))
-    assert f"{name}Trainer" in found and f"fp16=True in {name}Config" in found and "float32" in found
+    assert f"{name}Trainer" in found and f"fp16=True in {name}Config" in found
 
 
 @pytest.mark.parametrize("setting", ["bf16=True", "fp16=False", "fp16=False, bf16=True"])
@@ -61,6 +61,32 @@ def test_quiet_for_a_function_that_is_not_called(tmp_path: Path) -> None:
     helpers = "from trl import SFTTrainer\ndef fine_tune():\n    SFTTrainer(model='m').train()\n"
     assert warning(tmp_path, "import helpers\n", helpers__py=helpers) == ""
     assert warning(tmp_path, "import helpers\nhelpers.fine_tune()\n", helpers__py=helpers)
+
+
+LOADED = (
+    "import torch\nfrom transformers import AutoModelForCausalLM\nfrom trl import SFTConfig, SFTTrainer\n"
+    "model = AutoModelForCausalLM.from_pretrained('m'{})\n"
+    "SFTTrainer(model=model, args=SFTConfig({}){}).train()\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("load", "settings", "more", "said"),
+    [  # each line was run on a Kaggle T4
+        (", dtype=torch.bfloat16", "", "", "fp16=True in SFTConfig and load the model with dtype=torch.float32"),
+        (", dtype=torch.bfloat16", "fp16=True", "", "loaded in bf16"),
+        (", torch_dtype='float16'", "fp16=True", "", "loaded in fp16"),
+        (", dtype=torch.bfloat16", "bf16=False", "", "and set fp16=True"),
+        (", dtype=torch.float32", "fp16=True", "", ""),
+        (", dtype=torch.bfloat16", "fp16=True", ", peft_config=lora", ""),
+        (", dtype=torch.float16, quantization_config=q", "fp16=True", "", ""),
+        ("", "fp16=True", "", ""),  # depends on how the model was saved: BERT-like models are float32
+        (", dtype=torch.bfloat16", "fp16=not ok(), bf16=ok()", "", ""),
+    ],
+)
+def test_a_model_the_script_loads_itself(tmp_path: Path, load: str, settings: str, more: str, said: str) -> None:
+    found = warning(tmp_path, LOADED.format(load, settings, more))
+    assert said in found and bool(found) == bool(said)
 
 
 def test_a_subclass_in_another_file(tmp_path: Path) -> None:

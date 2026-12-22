@@ -4,8 +4,8 @@ TRL's configs switch bf16 on unless fp16 is set, and its loss code then uses a m
 newer GPUs: "gemm input type at::BFloat16 ... only supported for CUDA devices with compute capability 8.0 or higher"
 (https://github.com/huggingface/trl/issues/7889, open on 2026-12-22). Measured on Kaggle's T4 with TRL 1.20.0
 (research/raw/trl-precision-2026-12-22): SFT, DPO, KTO, GRPO and RLOO stop, the reward trainer trains, and TRL 1.14.2
-trains. fp16=True trains when TRL loads the model or it is loaded in 4-bit. A model that the script loads itself, in
-bf16 or fp16, also needs dtype=torch.float32: GradScaler refuses its gradients otherwise.
+trains. fp16=True trains when TRL loads the model, or with LoRA or 4-bit. A model that the script loads itself and
+trains in full must be float32: GradScaler refuses bf16 and fp16 gradients, and bf16 without fp16 stops as above.
 
 When the settings cannot be read from the code, nothing is reported.
 """
@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from kgpu.packing import pyproject_dependencies
-from kgpu.reach import reach
+from kgpu.reach import Reach, reach
 
 TRAINERS = ("SFTTrainer", "DPOTrainer", "KTOTrainer", "GRPOTrainer", "RLOOTrainer")
 FIRST_AFFECTED = (1, 15)
@@ -84,11 +84,33 @@ def crash_warning(root: Path, files: Iterable[str], entry: str, args: list[str])
             chosen[name].add(value)
     for name, value in _from_arguments(root, args).items():
         chosen[name] = {value}
-    if chosen["fp16"] - {False} or chosen["bf16"] - {True} or _older_version(root):
+    if _older_version(root):
         return None
     config = trainers[0].replace("Trainer", "Config")
-    return (
-        f"TRL's {trainers[0]} uses bf16 by default, which stops with an error on a T4 (TRL 1.15 and newer, checked up "
-        f"to 1.20): set fp16=True in {config}. If you load the model yourself and not in 4-bit, also load it with "
-        "dtype=torch.float32"
-    )
+    half = _trains_a_half_precision_model(code)
+    if not (chosen["fp16"] - {False} or chosen["bf16"] - {True}):
+        load = "" if not half else " and load the model with dtype=torch.float32"
+        return (
+            f"TRL's {trainers[0]} uses bf16 by default, which stops with an error on a T4 (TRL 1.15 and newer, checked "
+            f"up to 1.20): set fp16=True in {config}{load}"
+        )
+    if half and None not in chosen["fp16"] | chosen["bf16"]:
+        also = "" if True in chosen["fp16"] else f", and set fp16=True in {config}"
+        return (
+            f"the model is loaded in {half}, and training all of it then stops with an error on a T4: load it with "
+            f"dtype=torch.float32{also} (with LoRA or 4-bit this is not needed)"
+        )
+    return None
+
+
+def _trains_a_half_precision_model(code: Reach) -> str:
+    """ "bf16" or "fp16" when the script loads a model that way and trains all of it, else ""."""
+    named = {name for name, _ in code.switches}
+    if named & {"peft_config", "quantization_config", "load_in_4bit", "load_in_8bit"}:
+        return ""
+    if any(c.startswith("peft.") for c in code.calls):
+        return ""
+    if not any(c.startswith("transformers.AutoModel") and c.endswith(".from_pretrained") for c in code.calls):
+        return ""
+    types = {value.rsplit(".", 1)[-1] for name, value in code.options if name in ("dtype", "torch_dtype")}
+    return {"bfloat16": "bf16", "float16": "fp16", "half": "fp16"}.get(types.pop(), "") if len(types) == 1 else ""

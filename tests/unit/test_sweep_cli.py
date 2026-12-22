@@ -215,7 +215,7 @@ def test_git_ignored_files_the_script_uses_are_pointed_out(
     [
         (["run", "train.py"], True),
         (["sweep"], True),
-        (["run", "train.py", "--gpus", "0"], False),  # TRL's bf16 trains on a CPU
+        (["run", "train.py", "--gpus", "0"], False),  # not a T4
         (["run", "train.py", "--", "--fp16", "True"], False),
     ],
 )
@@ -232,3 +232,14 @@ def test_trl_default_precision_is_pointed_out_once(
     assert text.count("set fp16=True in SFTConfig") == int(warned)
     if warned:
         assert "bfloat16 is emulated" not in text and "no mixed precision" not in text
+
+
+def test_a_smoke_check_tells_about_trl_too(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (project / "train.py").write_text("from trl import SFTTrainer\nSFTTrainer(model='m').train()\n", encoding="utf-8")
+    prepared = SimpleNamespace(
+        plan=SimpleNamespace(gpu=False), config={"env": {"KGPU_SMOKE": "1"}}, args=[], entry="train.py",
+        bundle=SimpleNamespace(files=("train.py",)),
+    )  # fmt: skip
+    cli._warn_slow_code(cli.PlainReporter(), project, prepared, cli.Settings())
+    out = capsys.readouterr()
+    assert (out.out + out.err).count("set fp16=True in SFTConfig") == 1
