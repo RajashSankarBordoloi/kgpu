@@ -9,9 +9,11 @@ would run twice. Rules (design decision 2, each checked against the framework's 
 - PyTorch Lightning: starts its own DDP worker processes (default strategy "ddp") -> plain python
 - torch.multiprocessing.spawn: the script starts its own processes; torchrun would start them twice -> plain python
 - written for MPI or for the old torch.distributed.launch (--local_rank): torchrun is the wrong launcher -> plain python
-- Trainer with device_map="auto": Transformers refuses it under torchrun (checked on Kaggle) -> plain python
+- Trainer with device_map="auto": Transformers refuses a model spread over GPUs under torchrun -> plain python. The
+  reverse holds for a model that fits on one GPU, and the size is not in the code: the reason names --launch torchrun
 - anything else: plain python; it sees both GPUs but likely uses one (the dashboard points this out)
-`--gpus` overrides: 0 = CPU session, 1 = one process, 2 = torchrun only when the code is DDP-capable.
+`--launch python|torchrun` replaces the choice. `--gpus`: 0 = CPU session, 1 = one process, 2 = torchrun only when
+the code is DDP-capable.
 A notebook (.ipynb) runs its code cells in order with IPython, one process, so `!pip ...` and `%magic` lines work
 as they do in Jupyter, and output streams live (job/bootstrap.py converts it).
 """
@@ -70,16 +72,26 @@ def _multi_gpu(root: Path, files: tuple[str, ...], entry: str) -> tuple[str, str
         return "torchrun", "a library the code calls sets up DistributedDataParallel"
     if any(lib in ("transformers", "trl") and n.endswith("Trainer") for lib, n in libraries):
         if any(option == "device_map" and value in _SPREAD for option, value in found.options):
-            return "other", 'device_map="auto" spreads one model over both GPUs from one process'
+            return "other", (
+                'one process, so device_map="auto" can spread a large model over both GPUs '
+                "(if the model fits on one GPU, use --launch torchrun)"
+            )
         return "torchrun", "Hugging Face Trainer (launched this way it uses DDP instead of the slower DataParallel)"
     if ("accelerate", "Accelerator") in libraries:
         return "torchrun", "Hugging Face Accelerate"
     return "", ""
 
 
-def plan_launch(root: Path, files: tuple[str, ...], gpus: int | None, entry: str = "") -> LaunchPlan:
+def plan_launch(
+    root: Path, files: tuple[str, ...], gpus: int | None, entry: str = "", launch: str | None = None
+) -> LaunchPlan:
+    """`launch` ("python" or "torchrun") is the user's own choice and replaces the one made from reading the code."""
     if gpus is not None and gpus not in (0, 1, 2):
         raise UsageError("--gpus must be 0 (CPU), 1 or 2.")
+    if launch == "torchrun" and entry.endswith(".ipynb"):
+        raise UsageError("--launch torchrun needs a script or a module; a notebook runs as one process.")
+    if launch == "torchrun" and gpus in (0, 1):
+        raise UsageError(f"--launch torchrun starts one process on each of the two GPUs; leave out --gpus {gpus}.")
     if entry.endswith(".ipynb"):
         if gpus == 2:
             raise UsageError("A notebook runs as one process; for both GPUs, move the training code into a script.")
@@ -87,6 +99,10 @@ def plan_launch(root: Path, files: tuple[str, ...], gpus: int | None, entry: str
         return LaunchPlan(gpus != 0, "ipython", 1, f"notebook: {cells}" + (", CPU session" if gpus == 0 else ""))
     if gpus == 0:
         return LaunchPlan(False, "python", 1, "--gpus 0: CPU session (uses no GPU quota)")
+    if launch == "torchrun":
+        return LaunchPlan(True, "torchrun", GPUS_PER_SESSION, "--launch torchrun: one process per GPU")
+    if launch == "python":
+        return LaunchPlan(True, "python", 1, "--launch python: one process")
     how, kind = _multi_gpu(root, files, entry or files[0])
     if how in ("own", "other"):
         return LaunchPlan(True, "python", 1, kind)

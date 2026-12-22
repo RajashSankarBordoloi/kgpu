@@ -299,6 +299,7 @@ def prepare(
     smoke: bool = False,
     module: str | None = None,
     sweep: SweepFile | None = None,
+    launch: str | None = None,
 ) -> Prepared:
     """Pack the project and plan the launch. Offline: nothing is sent (see stage()).
     The program is the script `entry`, or with `module` the file `python -m module` would run.
@@ -332,7 +333,7 @@ def prepare(
     plan = (
         plan_sweep(root, bundle.files, gpu=gpus != 0)
         if sweep is not None
-        else plan_launch(root, bundle.files, gpus, rel)
+        else plan_launch(root, bundle.files, gpus, rel, launch)
     )
     run_id = new_run_id()
     config = {

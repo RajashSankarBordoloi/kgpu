@@ -126,7 +126,10 @@ Good to know:
    Only the code your script runs counts, not other scripts in the project. kgpu reads the code and can miss a setup
    hidden in a config file: your script then runs once, and kgpu points out the idle GPU.
 
-   `--gpus 0|1|2` overrides the choice. `0` is a free CPU session.
+   `--launch python` (one process) or `--launch torchrun` (one per GPU) replaces the choice. `--gpus 0` runs in a free
+   CPU session.
+
+   `device_map="auto"` is one case to choose yourself: if the model fits on one GPU, use `--launch torchrun`.
 3. **Runs it on Kaggle.** It pushes the project, installs the dependencies, and streams the output with live GPU
    readings and your own metrics. It also warns about common waste, such as one GPU idle, the GPU waiting on data,
    memory full, bf16 or `nn.DataParallel` on a T4. If Kaggle starts the session without its GPUs, the run stops at

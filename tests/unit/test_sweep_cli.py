@@ -160,3 +160,20 @@ def test_slow_code_warnings_are_about_the_script_and_grouped(
     assert text.count("bfloat16 is emulated") == 1
     assert "train.py:2: bfloat16 is emulated" in text and "and 3 more places" in text
     assert "unrelated.py" not in text
+
+
+@pytest.mark.parametrize(
+    ("options", "launch", "gpu"),
+    [
+        (["--launch", "torchrun"], "torchrun", True),
+        ([], "python", True),
+        (["--launch", "torchrun", "--smoke"], "python", False),  # the CPU check of the same command
+    ],
+)
+def test_run_passes_the_chosen_launch_to_the_job(
+    project: Path, monkeypatch: pytest.MonkeyPatch, options: list[str], launch: str, gpu: bool
+) -> None:
+    submitted = _fake_submit(monkeypatch)
+    _fake_follow(monkeypatch, cli.EXIT_DETACHED, None)
+    cli.main(["run", "train.py", "--plain", *options, *([] if "--smoke" in options else ["--detach"])])
+    assert (submitted[0].config["launch"], submitted[0].plan.gpu) == (launch, gpu)

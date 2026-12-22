@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from kgpu.errors import UsageError
 from kgpu.launch import plan_launch
 from kgpu.reach import reach
 
@@ -162,3 +163,27 @@ def test_a_notebooks_imports_are_followed(tmp_path: Path) -> None:
     cells = [{"cell_type": "code", "source": "!pip install x\n%matplotlib inline\nimport helpers\n"}]
     files = _project(tmp_path, {"nb.ipynb": json.dumps({"cells": cells}), "helpers.py": "", "other.py": ""})
     assert reach(tmp_path, files, "nb.ipynb").files == ("helpers.py", "nb.ipynb")
+
+
+def test_device_map_auto_names_the_choice_for_small_models(tmp_path: Path) -> None:
+    code = "from trl import SFTTrainer\nm = load(device_map='auto')\nSFTTrainer(model=m)\n"
+    plan = plan_launch(tmp_path, _project(tmp_path, {"train.py": code}), None, "train.py")
+    assert plan.launch == "python" and "--launch torchrun" in plan.reason
+
+
+def test_launch_can_be_chosen_by_hand(tmp_path: Path) -> None:
+    files = _project(tmp_path, {"plain.py": "print(1)\n", "ddp.py": SETUP + "setup()\n", "nb.ipynb": '{"cells": []}'})
+    forced = plan_launch(tmp_path, files, None, "plain.py", "torchrun")
+    assert (forced.gpu, forced.launch, forced.nproc) == (True, "torchrun", 2) and "--launch" in forced.reason
+    single = plan_launch(tmp_path, files, None, "ddp.py", "python")
+    assert (single.gpu, single.launch, single.nproc) == (True, "python", 1) and "--launch" in single.reason
+    assert plan_launch(tmp_path, files, 2, "ddp.py", "python").launch == "python"
+
+
+@pytest.mark.parametrize(
+    ("entry", "gpus", "launch"), [("ddp.py", 0, "torchrun"), ("ddp.py", 1, "torchrun"), ("nb.ipynb", None, "torchrun")]
+)
+def test_torchrun_needs_a_script_and_both_gpus(tmp_path: Path, entry: str, gpus: int | None, launch: str) -> None:
+    files = _project(tmp_path, {"ddp.py": SETUP + "setup()\n", "nb.ipynb": '{"cells": []}'})
+    with pytest.raises(UsageError):
+        plan_launch(tmp_path, files, gpus, entry, launch)

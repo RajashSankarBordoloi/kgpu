@@ -266,7 +266,16 @@ def cmd_run(args: argparse.Namespace) -> int:
     kaggle = _connect(rep)
     gpus = 0 if args.smoke else args.gpus
     prepared = runs.prepare(
-        kaggle, root, entry, list(args.script_args), gpus, settings, args.chain, args.smoke, module=args.module
+        kaggle,
+        root,
+        entry,
+        list(args.script_args),
+        gpus,
+        settings,
+        args.chain,
+        args.smoke,
+        module=args.module,
+        launch=None if args.smoke else args.launch,
     )
     rep.info(
         f"project {root.name}: {len(prepared.bundle.files)} files, {prepared.bundle.raw_bytes / 1024:.0f} KB zipped"
@@ -872,6 +881,11 @@ def build_parser() -> argparse.ArgumentParser:
     program.add_argument("path", nargs="?", help="the script or notebook to run (inside this project)")
     program.add_argument("-m", "--module", metavar="MODULE", help="run a module, like python -m (e.g. -m pkg.train)")
     sp.add_argument("--gpus", type=int, choices=(0, 1, 2), help="0 = CPU session, 1 or 2 (default: automatic)")
+    sp.add_argument(
+        "--launch",
+        choices=("python", "torchrun"),
+        help="start one process (python) or one per GPU (torchrun) instead of the automatic choice",
+    )
     sp.add_argument("--time", help="Kaggle-side time limit, e.g. 2h or 45m (default 12h, Kaggle's maximum)")
     sp.add_argument("--detach", action="store_true", help="start the run and return immediately")
     sp.add_argument(

@@ -6,6 +6,12 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-22
+
+### Added
+
+- `kgpu run --launch python|torchrun` chooses how the program is started, for when the automatic choice is wrong.
+
 ### Fixed
 
 - How a program is started now depends on the code the script itself runs. Before, any file in the project counted, even
@@ -167,7 +173,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.5...v0.3.0
