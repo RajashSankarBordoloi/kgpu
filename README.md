@@ -118,9 +118,13 @@ Good to know:
    | Your code | Started with |
    |---|---|
    | DistributedDataParallel / `init_process_group`, Hugging Face Trainer, Accelerate | `torchrun`, one process per GPU |
-   | PyTorch Lightning | `python` (Lightning starts its own processes) |
+   | Hugging Face Trainer with `device_map="auto"` | `python` (one process spreads the model over both GPUs) |
+   | PyTorch Lightning, `torch.multiprocessing.spawn` | `python` (they start their own processes) |
    | anything else | `python`, on one GPU |
    | a notebook (`.ipynb`) | IPython, so `!pip` and `%magic` lines work |
+
+   Only the code your script runs counts, not other scripts in the project. kgpu reads the code and can miss a setup
+   hidden in a config file: your script then runs once, and kgpu points out the idle GPU.
 
    `--gpus 0|1|2` overrides the choice. `0` is a free CPU session.
 3. **Runs it on Kaggle.** It pushes the project, installs the dependencies, and streams the output with live GPU

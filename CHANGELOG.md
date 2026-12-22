@@ -6,6 +6,17 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- How a program is started now depends on the code the script itself runs. Before, any file in the project counted, even
+  a comment, so a single-GPU script next to a DistributedDataParallel one was started twice on the same GPU.
+- `SFTTrainer`, the other TRL trainers and your own `Trainer` subclasses are now recognized and use both GPUs.
+- Scripts that would fail or run twice under `torchrun` now start with plain `python`: a Trainer with
+  `device_map="auto"`, `torch.multiprocessing.spawn`, MPI (`mpi4py`), and the old `--local_rank` launcher.
+- Warnings about slow code cover only the script and the project files it imports, once per kind of problem.
+- A single file over 20 MB no longer stops a run. The project limit is still 200 MB, and its error now names the largest
+  files.
+
 ## [0.4.1] - 2026-12-22
 
 ### Fixed
