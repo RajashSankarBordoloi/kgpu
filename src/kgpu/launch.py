@@ -1,10 +1,15 @@
 """Decide how to start the user's program on Kaggle's 2x T4, by reading the code (never running it).
 
-Rules (design decision 2, each checked against the framework's own source):
+Only the code the script itself runs counts (kgpu.reach), not the rest of the project. The default is what
+`python script.py` does; two processes need evidence that the script expects them, because a script that does not
+would run twice. Rules (design decision 2, each checked against the framework's own source):
 - the script sets up DistributedDataParallel itself (init_process_group)       -> torchrun, 2 processes
 - Hugging Face Trainer or Accelerate: launched with plain python on 2 visible GPUs, Trainer wraps the model in
   nn.DataParallel (transformers trainer.py), measured 6-41% slower than DDP on Kaggle -> torchrun, 2 processes
 - PyTorch Lightning: starts its own DDP worker processes (default strategy "ddp") -> plain python
+- torch.multiprocessing.spawn: the script starts its own processes; torchrun would start them twice -> plain python
+- written for MPI or for the old torch.distributed.launch (--local_rank): torchrun is the wrong launcher -> plain python
+- Trainer with device_map="auto": Transformers refuses it under torchrun (checked on Kaggle) -> plain python
 - anything else: plain python; it sees both GPUs but likely uses one (the dashboard points this out)
 `--gpus` overrides: 0 = CPU session, 1 = one process, 2 = torchrun only when the code is DDP-capable.
 A notebook (.ipynb) runs its code cells in order with IPython, one process, so `!pip ...` and `%magic` lines work
@@ -18,14 +23,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kgpu.errors import UsageError
+from kgpu.reach import reach
 
 GPUS_PER_SESSION = 2  # Kaggle's "GPU T4 x2"
 
-_LIGHTNING = re.compile(r"^\s*(?:import|from)\s+(?:lightning|pytorch_lightning)\b", re.MULTILINE)
-_DDP = re.compile(r"\binit_process_group\s*\(")
-_HF_TRAINER = re.compile(r"\b(?:Seq2Seq)?Trainer\s*\(")
-_TRANSFORMERS = re.compile(r"^\s*(?:import|from)\s+(?:transformers|trl)\b", re.MULTILINE)
-_ACCELERATE = re.compile(r"\bAccelerator\s*\(")
+_DDP_TEXT = re.compile(r"\binit_process_group\s*\(")  # only for a script this Python cannot parse
+_SPREAD = {"auto", "balanced", "balanced_low_0", "sequential"}  # device_map values that place layers on every GPU
 
 
 @dataclass(frozen=True)
@@ -36,15 +39,42 @@ class LaunchPlan:
     reason: str
 
 
-def _sources(root: Path, files: tuple[str, ...]) -> str:
-    texts = []
-    for rel in files:
-        if rel.endswith(".py"):
-            try:
-                texts.append((root / rel).read_text(encoding="utf-8", errors="replace"))
-            except OSError:
-                continue
-    return "\n".join(texts)
+def _multi_gpu(root: Path, files: tuple[str, ...], entry: str) -> tuple[str, str]:
+    """-> (kind, how the program that `entry` runs uses several GPUs). Kinds: "own" starts its own processes,
+    "torchrun" needs one process per GPU, "other" must not be started by torchrun, "" shows no multi-GPU setup."""
+    found = reach(root, files, entry)
+    calls = found.calls
+    names = {c.rsplit(".", 1)[-1] for c in calls}
+    libraries = {(c.split(".")[0], c.rsplit(".", 1)[-1]) for c in calls}
+    if any(
+        lib in ("lightning", "pytorch_lightning") and n in ("Trainer", "Fabric", "LightningCLI") for lib, n in libraries
+    ):
+        return "own", "PyTorch Lightning starts its own multi-GPU workers"
+    if any(c.endswith(("multiprocessing.spawn", "multiprocessing.start_processes")) for c in calls):
+        return "own", "the code starts its own processes (torch.multiprocessing.spawn)"
+    if entry in found.unparsed:
+        text = (root / entry).read_text(encoding="utf-8", errors="replace")
+        names |= {"init_process_group"} if _DDP_TEXT.search(text) else set()
+    if "init_process_group" in names:
+        # torchrun tells each process its rank in environment variables. Code written for another launcher does not
+        # look there, so each copy would train on its own and overwrite the other's files.
+        if any(lib == "mpi4py" for lib, _ in libraries):
+            return "other", "the code gets its ranks from MPI (mpi4py), which kgpu does not start: one process"
+        if {"--local_rank", "--local-rank"} & found.strings and "LOCAL_RANK" not in found.strings:
+            return "other", (
+                "the code expects --local_rank from the old torch.distributed.launch, not torchrun's LOCAL_RANK: "
+                "one process"
+            )
+        return "torchrun", "the code calls init_process_group (DistributedDataParallel)"
+    if any(n.startswith("init_distributed") for lib, n in libraries if lib != "?"):
+        return "torchrun", "a library the code calls sets up DistributedDataParallel"
+    if any(lib in ("transformers", "trl") and n.endswith("Trainer") for lib, n in libraries):
+        if any(option == "device_map" and value in _SPREAD for option, value in found.options):
+            return "other", 'device_map="auto" spreads one model over both GPUs from one process'
+        return "torchrun", "Hugging Face Trainer (launched this way it uses DDP instead of the slower DataParallel)"
+    if ("accelerate", "Accelerator") in libraries:
+        return "torchrun", "Hugging Face Accelerate"
+    return "", ""
 
 
 def plan_launch(root: Path, files: tuple[str, ...], gpus: int | None, entry: str = "") -> LaunchPlan:
@@ -57,17 +87,9 @@ def plan_launch(root: Path, files: tuple[str, ...], gpus: int | None, entry: str
         return LaunchPlan(gpus != 0, "ipython", 1, f"notebook: {cells}" + (", CPU session" if gpus == 0 else ""))
     if gpus == 0:
         return LaunchPlan(False, "python", 1, "--gpus 0: CPU session (uses no GPU quota)")
-    code = _sources(root, files)
-    if _LIGHTNING.search(code):
-        return LaunchPlan(True, "python", 1, "PyTorch Lightning starts its own multi-GPU workers")
-    if _DDP.search(code):
-        kind = "the code calls init_process_group (DistributedDataParallel)"
-    elif _TRANSFORMERS.search(code) and _HF_TRAINER.search(code):
-        kind = "Hugging Face Trainer (launched this way it uses DDP instead of the slower DataParallel)"
-    elif _ACCELERATE.search(code):
-        kind = "Hugging Face Accelerate"
-    else:
-        kind = ""
+    how, kind = _multi_gpu(root, files, entry or files[0])
+    if how in ("own", "other"):
+        return LaunchPlan(True, "python", 1, kind)
     if kind and gpus != 1:
         return LaunchPlan(True, "torchrun", GPUS_PER_SESSION, f"torchrun on both GPUs: {kind}")
     if kind:
