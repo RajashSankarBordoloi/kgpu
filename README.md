@@ -324,6 +324,9 @@ kgpu sends the project to Kaggle, starts one experiment on each T4, and prints b
 [lr-3e-3] step 1750: train loss 1.1527, val loss 1.4643
 ```
 
+Before it starts, kgpu 0.4.1 and newer warn that `train.py` mentions bf16, which is slow on a T4. You can ignore that
+here: kgpu checks the code, not the `args`, and `--dtype=float16` already avoids bf16.
+
 You can press Ctrl-C or close the terminal: the run continues on Kaggle. `kgpu attach` picks it up again and downloads
 the results when it ends.
 
