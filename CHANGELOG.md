@@ -158,6 +158,7 @@ First release.
 
 [Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.1...HEAD
 [0.4.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.5...v0.3.0
 [0.2.5]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.2.3...v0.2.4
