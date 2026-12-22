@@ -34,6 +34,7 @@ class Reach:
     files: tuple[str, ...]  # the entry and every project file it imports, directly or not
     calls: frozenset[str]  # library names called in the code that runs, e.g. "torch.distributed.init_process_group"
     options: frozenset[tuple[str, str]]  # text passed by keyword in that code, e.g. ("device_map", "auto")
+    switches: frozenset[tuple[str, bool | None]]  # on/off settings in it, e.g. ("fp16", True); None: not a plain value
     strings: frozenset[str]  # every string in that code, e.g. "LOCAL_RANK"
     written: frozenset[str]  # the strings among them that name something the code writes or downloads
     unparsed: tuple[str, ...]  # files this Python cannot parse; their code is not in `calls`
@@ -289,11 +290,23 @@ class _Reader:
 
 def reach(root: Path, files: Iterable[str], entry: str) -> Reach:
     """Follow the script `entry` through the project's files. Asked several times before a run, read once."""
-    return _reach(root.resolve(), tuple(sorted({f for f in files if f.endswith(".py")})), entry)
+    root = root.resolve()
+    sources = sorted({entry, *(f for f in files if f.endswith(".py"))})
+    return _reach(root, tuple((f, *_stamp(root / f)) for f in sources), entry)
+
+
+def _stamp(path: Path) -> tuple[int, int]:
+    """Changes when the file does."""
+    try:
+        found = path.stat()
+    except OSError:
+        return 0, 0
+    return found.st_mtime_ns, found.st_size
 
 
 @lru_cache(maxsize=2)
-def _reach(root: Path, files: tuple[str, ...], entry: str) -> Reach:
+def _reach(root: Path, stamped: tuple[tuple[str, int, int], ...], entry: str) -> Reach:
+    files = [f for f, _, _ in stamped if f.endswith(".py")]
     reader = _Reader(root, files, entry)
     reader.sources.add(entry)
     reached: dict[str, None] = {}
@@ -306,6 +319,7 @@ def _reach(root: Path, files: tuple[str, ...], entry: str) -> Reach:
 
     calls: set[str] = set()
     options: set[tuple[str, str]] = set()
+    switches: set[tuple[str, bool | None]] = set()
     strings: set[str] = set()
     written: set[str] = set()
     seen: set[tuple[str, str]] = set()
@@ -337,6 +351,7 @@ def _reach(root: Path, files: tuple[str, ...], entry: str) -> Reach:
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 strings.add(node.value)
             written.update(reader.written(rel, node))
+            switches.update(_switches(node))
             if isinstance(node, ast.Call):
                 for keyword in node.keywords:
                     value = reader.constant(rel, keyword.value)
@@ -346,10 +361,28 @@ def _reach(root: Path, files: tuple[str, ...], entry: str) -> Reach:
         tuple(sorted(reached)),
         frozenset(calls),
         frozenset(options),
+        frozenset(switches),
         frozenset(strings),
         frozenset(written),
         tuple(sorted(reader.unparsed)),
     )
+
+
+def _switches(node: ast.AST) -> Iterator[tuple[str, bool | None]]:
+    """name=True in a call, {"name": True} and config.name = True."""
+    pairs: list[tuple[str | None, ast.expr]] = []
+    if isinstance(node, ast.Call):
+        pairs = [(k.arg, k.value) for k in node.keywords]
+    elif isinstance(node, ast.Dict):
+        pairs = [(k.value, v) for k, v in zip(node.keys, node.values, strict=True)
+                 if isinstance(k, ast.Constant) and isinstance(k.value, str)]  # fmt: skip
+    elif isinstance(node, ast.Assign):
+        pairs = [(t.attr, node.value) for t in node.targets if isinstance(t, ast.Attribute)]
+    for name, value in pairs:
+        if name and not isinstance(value, ast.Constant):
+            yield name, None
+        elif name and isinstance(value, ast.Constant) and isinstance(value.value, bool):
+            yield name, value.value
 
 
 def _parent(rel: str) -> str:

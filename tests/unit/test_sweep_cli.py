@@ -208,3 +208,27 @@ def test_git_ignored_files_the_script_uses_are_pointed_out(
     assert cli.main([*command[:at], "--detach", "--plain", *command[at:]]) == 0
     out = capsys.readouterr()
     assert "does not send" not in out.out + out.err
+
+
+@pytest.mark.parametrize(
+    ("command", "warned"),
+    [
+        (["run", "train.py"], True),
+        (["sweep"], True),
+        (["run", "train.py", "--gpus", "0"], False),  # TRL's bf16 trains on a CPU
+        (["run", "train.py", "--", "--fp16", "True"], False),
+    ],
+)
+def test_trl_default_precision_is_pointed_out_once(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: list[str], warned: bool
+) -> None:
+    script = "from trl import SFTConfig, SFTTrainer\nSFTTrainer(model='m', args=SFTConfig(bf16=True)).train()\n"
+    (project / "train.py").write_text(script, encoding="utf-8")
+    _fake_submit(monkeypatch)
+    at = command.index("--") if "--" in command else len(command)
+    assert cli.main([*command[:at], "--detach", "--plain", *command[at:]]) == 0
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert text.count("set fp16=True in SFTConfig") == int(warned)
+    if warned:
+        assert "bfloat16 is emulated" not in text and "no mixed precision" not in text

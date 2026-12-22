@@ -187,3 +187,10 @@ def test_torchrun_needs_a_script_and_both_gpus(tmp_path: Path, entry: str, gpus:
     files = _project(tmp_path, {"ddp.py": SETUP + "setup()\n", "nb.ipynb": '{"cells": []}'})
     with pytest.raises(UsageError):
         plan_launch(tmp_path, files, gpus, entry, launch)
+
+
+def test_a_changed_file_is_read_again(tmp_path: Path) -> None:
+    (tmp_path / "train.py").write_text("import torch\ntorch.a()\n")
+    assert reach(tmp_path, ["train.py"], "train.py").calls == {"torch.a"}
+    (tmp_path / "train.py").write_text("import torch\ntorch.changed()\n")
+    assert reach(tmp_path, ["train.py"], "train.py").calls == {"torch.changed"}
