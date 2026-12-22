@@ -217,3 +217,24 @@ def test_a_run_that_never_started_shows_no_gpu_use(
     assert cli.main(["attach", run_id, "--plain"]) == 1
     out = capsys.readouterr().out
     assert ("gpu_quota_used: 1.00 h" in out) is shown and "Canceled by request." in out
+
+
+@pytest.mark.parametrize(
+    ("error", "advised"),
+    [("ImportError: Found an incompatible version of torchao. Found version 0.10.0", True), ("KeyError: 'x'", False)],
+)
+def test_a_failed_run_with_a_known_error_says_how_to_fix_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error: str, advised: bool
+) -> None:
+    from kgpu import runs
+    from kgpu.config import Settings
+
+    run_id = _queued_run(tmp_path)
+    log = runs.RunStore(tmp_path, Settings()).log_path(run_id)
+    monkeypatch.setattr(runs, "follow", lambda *a, **k: log.write_text(f"Traceback:\n{error}\n", encoding="utf-8"))
+    monkeypatch.setattr(runs, "pull", lambda *a, **k: None)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_connect", lambda rep: CancelledWhileQueued())
+    assert cli.main(["attach", run_id, "--plain"]) == 1
+    out = capsys.readouterr()
+    assert ("how to fix this error" in out.out + out.err) is advised

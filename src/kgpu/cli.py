@@ -22,7 +22,7 @@ from kgpu.errors import EXIT_DETACHED, EXIT_NO_GPU, KgpuError, QuotaError, Usage
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle
 from kgpu.known_errors import advice
 from kgpu.packing import check_project_folder, find_project_root
-from kgpu.protocol import Env, EventType, chain_continues
+from kgpu.protocol import EventType, chain_continues
 from kgpu.redact import redact
 
 INLINE_HINT_BYTES = 512 * 1024  # a bundle this large may go up as a dataset: check quota before uploading it
@@ -213,51 +213,39 @@ def _follow_to_end(
     return 1, dest
 
 
-def _warn_slow_code(rep: Reporter, root: Path, prepared: Any, settings: Settings, variants: Sequence[str] = ()) -> None:
-    """Before a GPU run or sweep: point out code that is slow on a T4 (bf16, nn.DataParallel, no mixed precision)
-    or that stops there (TRL's default precision).
+def _warn_slow_code(rep: Reporter, root: Path, prepared: Any, settings: Settings) -> None:
+    """Before a GPU run or sweep: point out code that is slow on a T4 (bf16, nn.DataParallel, no mixed precision).
     Only in the script and the project files it imports, and once for each kind of problem."""
-    smoke = Env.SMOKE in prepared.config.get("env", {})  # on CPU, but to find out whether a GPU run would work
-    if not (settings.lint and (prepared.plan.gpu or smoke)):
+    if not (prepared.plan.gpu and settings.lint):
         return
-    from kgpu.lint import BF16_MESSAGE, NO_AMP_MESSAGE, lint
+    from kgpu.lint import lint
     from kgpu.reach import reach
-    from kgpu.trl_precision import crash_warning
 
     entry = prepared.entry
     others = [f for f in reach(root, prepared.bundle.files, entry).files if f != entry]
-    crash = crash_warning(root, prepared.bundle.files, entry, _script_args(prepared, variants))
-    if crash:
-        rep.warn(f"{crash}  (set lint = false in kgpu.toml to hide)")
-    if smoke:
-        return
     places: dict[str, list[Any]] = {}
     for finding in lint(root, [entry, *others]):
-        if not (crash and finding.message in (BF16_MESSAGE, NO_AMP_MESSAGE)):  # it already says what to change
-            places.setdefault(finding.message, []).append(finding)
+        places.setdefault(finding.message, []).append(finding)
     for first, *more in places.values():
         also = f" (and {len(more)} more place{'s' if len(more) > 1 else ''})" if more else ""
         rep.warn(f"{first}{also}  (set lint = false in kgpu.toml to hide)")
 
 
-def _script_args(prepared: Any, variants: Sequence[str]) -> list[str]:
-    """Every argument the script gets, with those of a sweep's experiments and of --parallel runs (`variants`)."""
-    experiments = prepared.config.get("sweep", {}).get("experiments", [])
-    return [
-        *prepared.args,
-        *(arg for experiment in experiments for arg in experiment["args"]),
-        *(arg for text in variants for arg in shlex.split(text)),
-    ]
-
-
 def _warn_not_sent(rep: Reporter, root: Path, prepared: Any, settings: Settings, variants: Sequence[str] = ()) -> None:
-    """Before a run or sweep, on CPU too: point out git-ignored files that the script seems to need."""
+    """Before a run or sweep, on CPU too: point out git-ignored files that the script seems to need.
+    `variants`: the extra arguments of each --parallel run."""
     if not settings.lint:
         return
     from kgpu.not_sent import find_not_sent
 
+    experiments = prepared.config.get("sweep", {}).get("experiments", [])
+    script_args = [
+        *prepared.args,
+        *(arg for experiment in experiments for arg in experiment["args"]),
+        *(arg for text in variants for arg in shlex.split(text)),
+    ]
     folders = tuple(Path(i.ref) for i in prepared.inputs if i.kind == "local")
-    found = find_not_sent(root, prepared.bundle.files, prepared.entry, _script_args(prepared, variants), folders)
+    found = find_not_sent(root, prepared.bundle.files, prepared.entry, script_args, folders)
     if found:
         rep.warn(f"{found}  (set lint = false in kgpu.toml to hide)")
 
@@ -321,7 +309,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         (rep.warn if level == "warn" else rep.info)(note)
     rep.info(f"launch: {prepared.plan.reason}")
     _warn_not_sent(rep, root, prepared, settings, args.parallel or ())
-    _warn_slow_code(rep, root, prepared, settings, args.parallel or ())
+    _warn_slow_code(rep, root, prepared, settings)
     count = len(args.parallel or [None])
     if prepared.inputs or prepared.bundle.raw_bytes > INLINE_HINT_BYTES or count > 1:
         runs.check_quota(kaggle, prepared, settings, count)  # before any upload: a refused run should not upload
