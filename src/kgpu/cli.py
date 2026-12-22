@@ -207,6 +207,16 @@ def _follow_to_end(
     return 1, dest
 
 
+def _warn_slow_code(rep: Reporter, root: Path, prepared: Any, settings: Settings) -> None:
+    """Before a GPU run or sweep: point out code that is slow on a T4 (bf16, nn.DataParallel, no mixed precision)."""
+    if not (prepared.plan.gpu and settings.lint):
+        return
+    from kgpu.lint import lint
+
+    for finding in lint(root, list(prepared.bundle.files)):
+        rep.warn(f"{finding}  (set lint = false in kgpu.toml to hide)")
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from kgpu import runs
 
@@ -256,11 +266,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     for level, note in runs.install_notes(root, settings):
         (rep.warn if level == "warn" else rep.info)(note)
     rep.info(f"launch: {prepared.plan.reason}")
-    if prepared.plan.gpu and settings.lint:
-        from kgpu.lint import lint
-
-        for finding in lint(root, list(prepared.bundle.files)):
-            rep.warn(f"{finding}  (set lint = false in kgpu.toml to hide)")
+    _warn_slow_code(rep, root, prepared, settings)
     count = len(args.parallel or [None])
     if prepared.inputs or prepared.bundle.raw_bytes > INLINE_HINT_BYTES or count > 1:
         runs.check_quota(kaggle, prepared, settings, count)  # before any upload: a refused run should not upload
@@ -387,6 +393,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     for level, note in runs.install_notes(root, settings):
         (rep.warn if level == "warn" else rep.info)(note)
     rep.info(f"launch: {prepared.plan.reason}")
+    _warn_slow_code(rep, root, prepared, settings)
     runs.check_quota(kaggle, prepared, settings)  # one session: one quota charge
     prepared = runs.stage(kaggle, prepared, settings, rep.info)
     store = runs.RunStore(root, settings)

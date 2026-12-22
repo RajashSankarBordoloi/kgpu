@@ -6,6 +6,15 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `kgpu sweep` now gives the same warnings about code that is slow on a T4 as `kgpu run` does (bf16, `nn.DataParallel`,
+  missing mixed precision). Before, a sweep started without them.
+
+### Documentation
+
+- README: a complete nanoGPT walkthrough, from `git clone` to generated text, with measured results.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added

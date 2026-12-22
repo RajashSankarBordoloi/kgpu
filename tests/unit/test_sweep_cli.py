@@ -108,3 +108,39 @@ def test_each_experiments_result_is_printed(
 def test_chain_is_not_a_sweep_option(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         cli.main(["sweep", "--chain", "2"])
+
+
+BF16_LINE = 'dtype = "bfloat16"\n'
+
+
+def test_gpu_sweep_warns_about_slow_code_before_it_starts(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (project / "train.py").write_text(BF16_LINE, encoding="utf-8")
+    _fake_submit(monkeypatch)
+    assert cli.main(["sweep", "--detach"]) == 0
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert text.count("train.py:1: bfloat16 is emulated on T4") == 1
+    assert text.index("bfloat16 is emulated") < text.index("pushing to")
+
+
+def test_cpu_sweep_does_not_warn_about_gpu_speed(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (project / "train.py").write_text(BF16_LINE, encoding="utf-8")
+    _fake_submit(monkeypatch)
+    assert cli.main(["sweep", "--gpus", "0", "--detach"]) == 0
+    out = capsys.readouterr()
+    assert "bfloat16" not in out.out + out.err
+
+
+def test_lint_false_hides_the_sweep_warnings(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (project / "train.py").write_text(BF16_LINE, encoding="utf-8")
+    (project / "kgpu.toml").write_text("lint = false\n", encoding="utf-8")
+    _fake_submit(monkeypatch)
+    assert cli.main(["sweep", "--detach"]) == 0
+    out = capsys.readouterr()
+    assert "bfloat16" not in out.out + out.err
