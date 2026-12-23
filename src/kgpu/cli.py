@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import difflib
+import errno
 import logging
 import os
 import sys
@@ -196,19 +197,29 @@ def _follow_to_end(
     """Stream until the run ends, then fetch its outputs. -> (exit code for kgpu, local outputs folder or None)."""
     from kgpu import runs, screens
 
-    rep.begin(store.number(record.run_id), queued=record.state in ("PUSHED", "QUEUED") and not record.session_id)
+    number = store.number(record.run_id)
+    rep.begin(number, queued=record.state in ("PUSHED", "QUEUED") and not record.session_id)
+    ended = False
     try:
-        runs.follow(kaggle, store, record, rep.line, rep.event, rep.queued)
+        runs.follow(kaggle, store, record, rep.line, rep.event, rep.queued, rep.offline)
+        ended = True
+        rep.busy("Kaggle is saving the files")
+        runs.wait_terminal(kaggle, store, record)
+        runs.record_quota_after(kaggle, store, record)
+        rep.busy("downloading the results")
+        pulled = runs.pull(kaggle, store, record, root, settings, rep.busy)
     except KeyboardInterrupt:
-        _say_goodbye(rep, store, record)
+        if not ended:
+            _say_goodbye(rep, store, record)
+        else:
+            rep.close()
+            rep.info(f"run {number} has ended; kgpu attach {number} fetches its results")
         return EXIT_DETACHED, None
+    except (KgpuError, OSError) as exc:
+        # Never "run it again": that would start a second run and cost the GPU hours twice.
+        raise _still_there(exc, number, ended) from exc
     finally:
         rep.close()
-    rep.busy("Kaggle is saving the files")
-    runs.wait_terminal(kaggle, store, record)
-    runs.record_quota_after(kaggle, store, record)
-    rep.busy("downloading the results")
-    pulled = runs.pull(kaggle, store, record, root, settings, rep.busy)
     dest = pulled[0] if pulled else None
     if isinstance(rep, JsonReporter):
         _report_end(rep, store, record, pulled)
@@ -217,6 +228,17 @@ def _follow_to_end(
         rep.show(screens.end(store, record, rep.marks, rep.width), result=True)
     ended_well = record.state == "COMPLETE" and record.exit_code in (0, None)
     return (0 if ended_well else 1), dest
+
+
+def _still_there(exc: KgpuError | OSError, number: int, ended: bool) -> KgpuError:
+    """What to say when following a run or fetching its results failed: nothing is lost, and how to go on."""
+    where = "has ended, and its results are safe on Kaggle" if ended else "goes on on Kaggle"
+    hint = f"Run {number} {where}. Go on with: kgpu attach {number}"
+    if isinstance(exc, KgpuError):
+        exc.hint = hint
+        return exc
+    said = "The disk is full" if exc.errno == errno.ENOSPC else "The results could not be written"
+    return KgpuError(f"{said}: {exc.strerror or exc}.", hint)
 
 
 def _report_end(rep: Reporter, store: RunStore, record: RunRecord, pulled: tuple[Path, int, int] | None) -> None:
@@ -878,7 +900,10 @@ def cmd_pull(args: argparse.Namespace) -> int:
     kaggle = _connect(rep)
     if args.run is None:
         record = runs.latest_link(kaggle, store, record)
-    pulled = runs.pull(kaggle, store, record, root, settings, rep.info)
+    try:
+        pulled = runs.pull(kaggle, store, record, root, settings, rep.info)
+    except OSError as exc:
+        raise _still_there(exc, store.number(record.run_id), ended=True) from exc
     if pulled is None:
         rep.info(f"run {store.number(record.run_id)} saved no outputs")
         return 0

@@ -58,6 +58,13 @@ All notable changes to kgpu are recorded here. The format follows
 - A few digits, as in `kgpu stop 2`, could match the start of a run id. They now always mean a run's number.
 - Two kgpu commands on the same run at the same time, such as `kgpu runs` while another window follows it, could undo
   each other's changes to its record or damage its saved log.
+- A lost connection no longer ends `kgpu run` and `kgpu attach`: they wait up to an hour for it to come back, and say so.
+  If kgpu has to give up, it says how to go on with this run. Before, it said "run the command again", which would have
+  started a second run and used the GPU hours twice.
+- A download that breaks off begins again by itself. A full disk is named, before the download if possible. Files appear
+  under their name only when they are whole, and big checkpoints no longer have to fit into memory.
+- A run is no longer started when kgpu cannot note it down, for example on a full disk.
+- kgpu ignores and keeps what a newer version adds to a run's record, instead of failing in the whole project.
 - The log among the results had an extra line for every redraw of a progress bar.
 
 ## [0.6.0] - 2026-12-23

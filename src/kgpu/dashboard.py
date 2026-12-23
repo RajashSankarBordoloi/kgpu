@@ -52,6 +52,7 @@ class Reporter(Protocol):
     def busy(self, doing: str) -> None: ...  # what kgpu itself does now; replaced by whatever comes next
     def begin(self, number: int, queued: bool) -> None: ...  # from here on, this run is followed
     def queued(self, seconds: float) -> None: ...
+    def offline(self, seconds: float | None) -> None: ...  # no connection to Kaggle for so long; None: it is back
     def line(self, line: LogLine) -> None: ...
     def event(self, event: Event) -> None: ...
     def show(self, lines: Iterable[Line], result: bool = False) -> None: ...  # `result`: what a command is run for
@@ -66,6 +67,12 @@ def _gpu_words(gpu: dict[str, Any], total_mib: float | None) -> str:
 def queue_notice(seconds: float) -> str:
     """The line plain and JSON output give now and then while a run waits for a Kaggle machine."""
     return f"waiting for a Kaggle machine for {duration(seconds)} (waiting is free; Ctrl-C leaves the run in the queue)"
+
+
+def offline_words(seconds: float | None) -> str:
+    if seconds is None:
+        return "connected to Kaggle again"
+    return "no connection to Kaggle; the run goes on there, and kgpu tries again until the connection is back"
 
 
 def chain_notices(event: Event) -> list[tuple[str, str]]:
@@ -179,6 +186,7 @@ class PlainReporter:
         self.marks = style.symbols(getattr(self.out, "encoding", None))
         self._number = 0
         self._memory: dict[int, float] = {}  # each GPU's memory in MiB
+        self._offline = False
         self._last_sample = -math.inf  # never: monotonic() starts near 0 when the computer does
         self._diagnoser = Diagnoser()
         self._progress = Progress()
@@ -205,6 +213,11 @@ class PlainReporter:
 
     def queued(self, seconds: float) -> None:
         self.info(queue_notice(seconds))
+
+    def offline(self, seconds: float | None) -> None:
+        if seconds is None or not self._offline:  # once when it is lost, once when it is back
+            self.info(offline_words(seconds))
+        self._offline = seconds is not None
 
     def line(self, line: LogLine) -> None:
         text = as_shown(line.text)
@@ -273,6 +286,7 @@ class JsonReporter:
         self._progress = Progress()
         self._sweep = SweepStatus()
         self._last_progress = -math.inf
+        self._offline = False
 
     def _emit(self, record: dict[str, Any]) -> None:
         print(redact(json.dumps(_json_safe(record), default=str)), file=self.out, flush=True)
@@ -294,6 +308,11 @@ class JsonReporter:
 
     def queued(self, seconds: float) -> None:
         self.info(queue_notice(seconds))
+
+    def offline(self, seconds: float | None) -> None:
+        if seconds is None or not self._offline:  # once when it is lost, once when it is back
+            self.info(offline_words(seconds))
+        self._offline = seconds is not None
 
     def line(self, line: LogLine) -> None:
         self._emit({"kind": "log", "stream": line.stream, "text": line.text})
@@ -379,6 +398,7 @@ class RichReporter:
         self._state = "is starting"
         self._progress = Progress()
         self._sweep = SweepStatus()
+        self._offline_from: float | None = None  # while there is no connection to Kaggle: since when
         self._queued_from: float | None = None  # while the run waits for a machine: when the wait began
         self._diagnoser = Diagnoser()
         self._diagnoses: list[Any] = []
@@ -416,6 +436,9 @@ class RichReporter:
         """One line in the panel with a running clock, instead of a new line every notice."""
         self._busy, self._queued_from = None, time.monotonic() - seconds
         self._start_live()
+
+    def offline(self, seconds: float | None) -> None:
+        self._offline_from = None if seconds is None else time.monotonic() - seconds
 
     def line(self, line: LogLine) -> None:
         from rich.text import Text
@@ -507,6 +530,10 @@ class RichReporter:
         mark = self.marks[LIVE] + " "
         if self._busy is not None:
             return Text(f"{mark}{self._busy}...", style=QUIET)
+        if self._offline_from is not None:
+            gone = _clock(time.monotonic() - self._offline_from)
+            title = f"   {gone}   run {self._number} goes on there; trying again"
+            return Text.assemble((mark, STYLES[PARTLY]), ("No connection to Kaggle", "bold"), title)
         if self._queued_from is not None:
             waited = _clock(time.monotonic() - self._queued_from)
             title = f"Run {self._number} waits for a Kaggle machine"
@@ -531,7 +558,7 @@ class RichReporter:
 
         if self._busy is not None:
             return self._header()
-        if self._queued_from is not None:
+        if self._queued_from is not None or self._offline_from is not None:
             return Group(self._header(), self._footer())
         rows: list[tuple[str, Any]] = []
         gpus = self._sample.get("gpus") or []

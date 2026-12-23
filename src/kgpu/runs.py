@@ -9,8 +9,10 @@ run can be traced and debugged afterwards, and re-attached after the client cras
 from __future__ import annotations
 
 import contextlib
+import errno
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -19,14 +21,14 @@ import time
 import zipfile
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, TextIO
+from typing import IO, TYPE_CHECKING, Any, TextIO
 
 from kgpu import __version__
 from kgpu.config import Settings
-from kgpu.errors import KgpuError, QuotaError, UsageError
+from kgpu.errors import KgpuError, NetworkError, QuotaError, UsageError
 from kgpu.events import Event, parse_event
 from kgpu.files import atomic_write_text, locked, read_file, replace_file
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
@@ -43,6 +45,7 @@ from kgpu.packing import (
     pyproject_dependencies,
     render_job_script,
 )
+from kgpu.patience import Patience
 from kgpu.protocol import CHECKPOINT_DIRNAME, Env, EventType, JobPaths, KaggleJobApi, list_checkpoints, new_run_id
 from kgpu.sweep import SweepFile
 
@@ -57,6 +60,7 @@ QUEUE_POLL_S = 15.0
 QUEUE_FIRST_NOTICE_S = 30.0  # a normal start leaves the queue within seconds: say nothing before this
 QUEUE_NOTICE_EVERY_S = 120.0
 AS_READ = "_as_read"  # on a record in use, not saved: its fields when it was read, to know what changed since
+COPY_BYTES = 1 << 20
 OLD_PART_S = 24 * 3600.0  # a log part this old belongs to a command that was killed: a run lasts 12 h at most
 INPUTS_CACHE = "inputs.json"  # in the state dir: file hashes and what each dataset holds (inputs.HashCache)
 SMOKE_TIME_S = (
@@ -112,7 +116,6 @@ class RunRecord:
     experiments: list[dict[str, Any]] | None = None  # a sweep's: name and args (None: made by kgpu before 0.6.0)
     rest_of: str | None = None  # `kgpu sweep --rest`: the run id of the sweep it continues
     outputs_dir: str | None = None
-    command: str | None = None  # the kgpu command that started it, as typed (None: started by a kgpu before 0.7.0)
     chain_parent: str | None = None  # run id this run resumed from
     chain_index: int = 1  # position in its chain (1 = first)
     chain_total: int = 1  # runs the chain may have (kgpu run --chain N)
@@ -132,6 +135,12 @@ class RunRecord:
     def ref(self) -> KernelRef:
         owner, slug = self.notebook.split("/", 1)
         return KernelRef(owner, slug)
+
+    @property
+    def command(self) -> str | None:
+        """The kgpu command that started it, as typed. None: started by a kgpu before 0.7.0. It is in the history and
+        not a field, because kgpu up to 0.6.0 cannot read a record with a field it does not know."""
+        return next((h["command"] for h in self.history if h.get("command")), None)
 
     @property
     def finished(self) -> bool:
@@ -157,6 +166,9 @@ class RunRecord:
 
     def note(self, what: str, **details: Any) -> None:
         self.history.append({"at": now_utc(), "what": what, **details})
+
+
+RECORD_FIELDS = frozenset(f.name for f in fields(RunRecord))
 
 
 def _merged(saved: dict[str, Any], mine: dict[str, Any], as_read: dict[str, Any] | None) -> dict[str, Any]:
@@ -194,12 +206,15 @@ class RunStore:
         follows the run, `kgpu runs`) may have saved its own changes meanwhile: those stay, and `record` gets them."""
         path = self.record_path(record.run_id)
         with locked(self.dir.parent / "lock"):
-            mine = asdict(record)
+            mine, unknown = asdict(record), {}
             if path.is_file():
-                merged = _merged(json.loads(read_file(path)), mine, getattr(record, AS_READ, None))
-                for name, value in merged.items():
-                    setattr(record, name, value)
-            atomic_write_text(path, json.dumps(asdict(record), indent=1, sort_keys=True))
+                saved = json.loads(read_file(path))
+                for name, value in _merged(saved, mine, getattr(record, AS_READ, None)).items():
+                    if name in RECORD_FIELDS:
+                        setattr(record, name, value)
+                    else:
+                        unknown[name] = value  # of a newer kgpu: kept as it is
+            atomic_write_text(path, json.dumps({**unknown, **asdict(record)}, indent=1, sort_keys=True))
             self._remember(record)
 
     def _remember(self, record: RunRecord) -> None:
@@ -234,6 +249,14 @@ class RunStore:
                 with contextlib.suppress(OSError):
                     if time.time() - left.stat().st_mtime > OLD_PART_S:
                         left.unlink()
+
+    def check_writable(self) -> None:
+        test = self.dir / "test"
+        try:
+            atomic_write_text(test, "x" * 10_000)
+            test.unlink()
+        except OSError as exc:
+            raise UsageError(f"kgpu cannot write to {self.dir}: {exc}.", "Nothing was started.") from exc
 
     def exists(self, run_id: str) -> bool:
         return self.record_path(run_id).is_file()
@@ -287,10 +310,9 @@ class RunStore:
             output_bytes=None,
             history=[],
         )
-        if retry:
-            child.note("pushed", version=child.version, by_run=parent.run_id, retry_of=parent.run_id)
-        else:
-            child.note("pushed", version=child.version, by_run=parent.run_id)
+        more = {"retry_of": parent.run_id} if retry else {}
+        more |= {"command": parent.command} if parent.command else {}
+        child.note("pushed", version=child.version, by_run=parent.run_id, **more)
         self.save(child)
         return child
 
@@ -303,7 +325,7 @@ class RunStore:
         data = json.loads(read_file(path))
         if data.get("schema") != RECORD_SCHEMA:
             raise UsageError(f"{path} was written by an incompatible kgpu version.")
-        record = RunRecord(**data)
+        record = RunRecord(**{name: value for name, value in data.items() if name in RECORD_FIELDS})
         self._remember(record)
         return record
 
@@ -619,6 +641,7 @@ def submit(
     spec = push_spec(prepared.ref, prepared.script, prepared.plan.gpu, settings, prepared.sources)
     if parent is not None and parent.image:
         spec = replace(spec, docker_image=parent.image)  # see protocol: requested, not guaranteed; compared in-job
+    store.check_writable()  # before the push: a run that cannot be noted down would be lost to kgpu
     version = kaggle.push(spec)
     chain = prepared.config.get("chain") or {}
     retry = prepared.config.get("gpu_retry") or {}
@@ -640,7 +663,6 @@ def submit(
         inputs=prepared.config.get("inputs") or [],
         experiments=(prepared.config.get("sweep") or {}).get("experiments"),
         rest_of=prepared.rest_of,
-        command=store.command,
         chain_parent=parent.run_id if parent else None,
         chain_index=int(chain.get("index", 1)),
         chain_total=int(chain.get("total", 1)),
@@ -648,8 +670,14 @@ def submit(
         gpu_retries=int(retry.get("max", 0)),
         smoke=(prepared.config.get("env") or {}).get(Env.SMOKE) == "1",
     )
-    record.note("pushed", version=version)
-    store.save(record)
+    record.note("pushed", version=version, **({"command": store.command} if store.command else {}))
+    try:
+        store.save(record)
+    except OSError as exc:  # it runs, and without a record no kgpu command could find it again
+        raise KgpuError(
+            f"The run has started on Kaggle, but kgpu could not note it down here: {exc}.",
+            f"Watch or cancel it on its page: {record.ref.url} (version {version})",
+        ) from exc
     store.numbers()  # take the number now: runs are numbered in the order they start
     return record
 
@@ -712,6 +740,7 @@ def wait_while_queued(
     poll_s: float = QUEUE_POLL_S,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] | None = None,
+    patience: Patience | None = None,
 ) -> None:
     """Return once Kaggle no longer reports the run as QUEUED; on_wait(seconds queued) now and then meanwhile.
     Queue time counts from the push, so re-attaching later reports the whole wait."""
@@ -720,12 +749,38 @@ def wait_while_queued(
     already = max(0.0, (datetime.now(UTC) - datetime.fromisoformat(pushed)).total_seconds()) if pushed else 0.0
     start = clock() - already
     next_notice = QUEUE_FIRST_NOTICE_S
-    while kaggle.status(record.ref, record.version)[0] == "QUEUED":
+    while _state(kaggle, record, patience or Patience()) == "QUEUED":
         waited = clock() - start
         if on_wait is not None and waited >= next_notice:
             on_wait(waited)
             next_notice = waited + QUEUE_NOTICE_EVERY_S
         sleep(poll_s)
+
+
+def _state(kaggle: Kaggle, record: RunRecord, patience: Patience) -> str:
+    while True:
+        try:
+            state = kaggle.status(record.ref, record.version)[0]
+        except NetworkError as exc:
+            patience.lost(exc)
+            continue
+        patience.back()
+        return state
+
+
+def _lines(kaggle: Kaggle, record: RunRecord, patience: Patience) -> Iterator[LogLine]:
+    """The run's log to its end, each line once. After a lost connection Kaggle gives it from the start again."""
+    seen = 0
+    while True:
+        try:
+            for chunk in kaggle.stream_logs(record.ref, record.version):
+                if chunk.index >= seen:  # only news: a connection that breaks while repeating old lines is not back
+                    patience.back()
+                    seen = chunk.index + 1
+                    yield chunk
+            return
+        except NetworkError as exc:
+            patience.lost(exc)
 
 
 def follow(
@@ -735,16 +790,18 @@ def follow(
     on_line: Callable[[LogLine], None],
     on_event: Callable[[Event], None],
     on_wait: Callable[[float], None] | None = None,
+    on_offline: Callable[[float | None], None] | None = None,
 ) -> None:
-    """Stream the run's log until it ends; persist every line; keep the record current.
+    """Stream the run's log until it ends; persist every line; keep the record current. `on_offline`: see Patience.
 
     Lines after the `done` event come from Kaggle's own post-processing (notebook-to-HTML conversion and its
     warnings), not from the user's program: they are saved to the log file but not shown.
     """
-    wait_while_queued(kaggle, record, on_wait)
+    patience = Patience(on_offline)
+    wait_while_queued(kaggle, record, on_wait, patience=patience)
     program_done = False
     with store.writing_log(record.run_id) as log:
-        for chunk in kaggle.stream_logs(record.ref, record.version):
+        for chunk in _lines(kaggle, record, patience):
             if chunk.time is not None:
                 record.session_s = max(record.session_s or 0.0, chunk.time)
             for text in chunk.text.split("\n"):
@@ -767,9 +824,13 @@ def follow(
 
 def wait_terminal(kaggle: Kaggle, store: RunStore, record: RunRecord, timeout_s: float = 600) -> None:
     """After the log ends, Kaggle's status catches up within seconds; poll until it is final."""
-    deadline = time.monotonic() + timeout_s
+    deadline, patience = time.monotonic() + timeout_s, Patience()
     while True:
-        state, failure = kaggle.status(record.ref, record.version)
+        try:
+            state, failure = kaggle.status(record.ref, record.version)
+        except NetworkError as exc:
+            patience.lost(exc)
+            continue
         if state != record.state:
             record.state, record.failure = state, failure
             record.note("state", state=state, failure=failure or None)
@@ -866,9 +927,11 @@ def total_gpu_time(records: Iterable[RunRecord]) -> float | None:
 
 
 def record_quota_after(kaggle: Kaggle, store: RunStore, record: RunRecord) -> None:
+    """Good to know, but not worth losing the results over: a failure here is not the user's problem."""
     if record.gpu:
-        record.quota_after_s = kaggle.quota().used.total_seconds()
-        store.save(record)
+        with contextlib.suppress(KgpuError):
+            record.quota_after_s = kaggle.quota().used.total_seconds()
+            store.save(record)
 
 
 def _session_id_for_outputs(kaggle: Kaggle, record: RunRecord) -> int | None:
@@ -917,18 +980,38 @@ def _project_name(record: RunRecord, name: str) -> str:
 NOT_THE_USERS = (JobPaths.MANIFEST, "__huggingface_repos__.json")  # the second one is Kaggle's
 
 
-def _keep(record: RunRecord, dest: Path, name: str, data: bytes) -> bool | None:
-    """Write one output file. -> True written, False skipped (an unchanged project file), None unsafe name."""
+def _keep(record: RunRecord, dest: Path, name: str, source: IO[bytes]) -> bool | None:
+    """Write one output file. -> True written, False skipped (an unchanged project file), None unsafe name.
+    A file under its final name is always whole, and a checkpoint of many GB never has to fit into memory."""
     target = (dest / KGPU_FOLDER / name if name in NOT_THE_USERS else dest / name).resolve()
     if dest.resolve() not in target.parents:
         return None  # never write outside the destination
     if "__pycache__" in PurePosixPath(name).parts:
         return False  # Python's own cache, of no use here
-    if record.bundle_files.get(_project_name(record, name)) == hashlib.sha256(data).hexdigest():
-        return False  # the job's copy of an unchanged project file
+    sent = record.bundle_files.get(_project_name(record, name))
+    if sent is not None:  # a project file: small, as all of them went up together
+        data = source.read()
+        if hashlib.sha256(data).hexdigest() == sent:
+            return False  # the job's copy, unchanged
+        source = io.BytesIO(data)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data)
+    part = target.with_name(target.name + ".part")
+    try:
+        with part.open("wb") as fh:
+            shutil.copyfileobj(source, fh, COPY_BYTES)
+        replace_file(part, target)
+    finally:
+        part.unlink(missing_ok=True)
     return True
+
+
+def _check_space(folder: Path, needed: int | None) -> None:
+    if needed is None:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(folder).free
+    if free < needed:
+        raise OSError(errno.ENOSPC, f"the results need {_megabytes(needed)}, and {_megabytes(free)} are free")
 
 
 def pull(
@@ -962,19 +1045,22 @@ def pull(
             with ThreadPoolExecutor(DOWNLOAD_THREADS) as pool:
                 list(pool.map(lambda item: kaggle.download_url(item[1], staging / item[0]), selected))
             for name, _url in selected:
-                kept = _keep(record, dest, name, (staging / name).read_bytes())
+                with (staging / name).open("rb") as fh:
+                    kept = _keep(record, dest, name, fh)
                 written, skipped = written + (kept is True), skipped + (kept is False)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
     else:
         names = None if selected is None else {n for n, _u in selected}
+        _check_space(store.dir, record.output_bytes)
         zpath = kaggle.download_outputs_zip(session_id, store.dir / f"{record.run_id}.zip")
         try:
             with zipfile.ZipFile(zpath) as zf:
                 for member in zf.infolist():
                     if member.is_dir() or (names is not None and member.filename not in names):
                         continue
-                    kept = _keep(record, dest, member.filename, zf.read(member))
+                    with zf.open(member) as fh:
+                        kept = _keep(record, dest, member.filename, fh)
                     written, skipped = written + (kept is True), skipped + (kept is False)
         finally:
             zpath.unlink(missing_ok=True)

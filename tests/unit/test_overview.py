@@ -118,7 +118,8 @@ def test_one_run_in_detail(store: runs.RunStore) -> None:
     log = _event("session", gpus=[{"index": 0, "mem_total_mib": 15360.0}]) + METRICS
     log += _event("sample", gpus=[gpu]) + _event("sample", gpus=[{**gpu, "util": 100.0, "temp_c": None}]) + CRASH
     typed, files = "kgpu run train.py --time 1h", {"train.py": "b"}
-    record = _add(store, IDS[21], log, state="ERROR", exit_code=1, command=typed, bundle_files=files)
+    record = _add(store, IDS[21], log, state="ERROR", exit_code=1, bundle_files=files)
+    record.history[0]["command"] = typed
     text = _text(overview.details(store, record, style.SYMBOLS, NOW))
     for part in (
         "Run 2   ✗ KeyError",

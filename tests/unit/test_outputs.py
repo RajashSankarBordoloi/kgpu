@@ -33,7 +33,7 @@ def test_wanted_patterns() -> None:
 
 def test_pythons_cache_is_left_out(tmp_path: Path) -> None:
     _store, record, _settings = _setup(tmp_path)
-    assert runs._keep(record, tmp_path, "experiments/a/__pycache__/model.cpython-313.pyc", b"x") is False
+    assert runs._keep(record, tmp_path, "experiments/a/__pycache__/model.cpython-313.pyc", io.BytesIO(b"x")) is False
     assert not (tmp_path / "experiments").exists()
 
 
@@ -214,27 +214,27 @@ def _sweep_record(tmp_path: Path) -> runs.RunRecord:
 def test_sweep_copy_of_an_unchanged_project_file_is_skipped(tmp_path: Path) -> None:
     record = _sweep_record(tmp_path)
     dest = tmp_path / "out"
-    assert runs._keep(record, dest, "experiments/a/train.py", b"print(1)") is False
+    assert runs._keep(record, dest, "experiments/a/train.py", io.BytesIO(b"print(1)")) is False
     assert not (dest / "experiments").exists()
 
 
 def test_sweep_copy_of_a_changed_project_file_is_kept(tmp_path: Path) -> None:
     record = _sweep_record(tmp_path)
     dest = tmp_path / "out"
-    assert runs._keep(record, dest, "experiments/a/train.py", b"print(2)") is True
+    assert runs._keep(record, dest, "experiments/a/train.py", io.BytesIO(b"print(2)")) is True
     assert (dest / "experiments" / "a" / "train.py").read_bytes() == b"print(2)"
 
 
 def test_sweep_experiment_output_keeps_its_folder(tmp_path: Path) -> None:
     record = _sweep_record(tmp_path)
     dest = tmp_path / "out"
-    assert runs._keep(record, dest, "experiments/b/metrics.jsonl", b"{}") is True
+    assert runs._keep(record, dest, "experiments/b/metrics.jsonl", io.BytesIO(b"{}")) is True
     assert (dest / "experiments" / "b" / "metrics.jsonl").read_bytes() == b"{}"
 
 
 def test_normal_run_does_not_map_nested_names_to_project_files(tmp_path: Path) -> None:
     _store, record, _s = _setup(tmp_path)  # launch "python"
-    assert runs._keep(record, tmp_path / "out", "experiments/a/train.py", b"print(1)") is True
+    assert runs._keep(record, tmp_path / "out", "experiments/a/train.py", io.BytesIO(b"print(1)")) is True
 
 
 def test_pull_patterns_apply_inside_experiment_folders() -> None:

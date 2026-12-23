@@ -103,7 +103,8 @@ def test_other_ends(store: runs.RunStore, fields: dict[str, Any], words: str) ->
 
 def test_a_passed_free_test_claims_no_more_than_it_showed(store: runs.RunStore) -> None:
     typed = "kgpu run train.py --smoke --time 2m -- --time 3"
-    text = _end(store, METRICS, gpu=False, smoke=True, command=typed)
+    pushed = {"at": "2026-12-01T12:00:00+00:00", "what": "pushed", "command": typed}
+    text = _end(store, METRICS, gpu=False, smoke=True, history=[pushed, {"what": "done", "seconds": 200}])
     assert "✓ Run 1: no errors in 3 min 20 s · free test, no GPU used" in text
     assert "kgpu run train.py -- --time 3\n" in text  # the script's own --time stays
     assert "GPU speed and GPU memory were not tested" in text

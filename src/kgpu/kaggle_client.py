@@ -25,6 +25,7 @@ from requests.adapters import HTTPAdapter
 
 from kgpu.auth import Credentials
 from kgpu.errors import GpuSlotsBusyError, KaggleRefusedError, NetworkError, UsageError
+from kgpu.files import replace_file
 from kgpu.kaggle_types import TERMINAL_STATES, KernelRef, LogLine, OwnItem, PushSpec, Quota
 from kgpu.redact import redact
 
@@ -489,12 +490,21 @@ class Kaggle:
         req.kernel_session_id = int(session_id)
         dest.parent.mkdir(parents=True, exist_ok=True)
         partial = dest.with_suffix(dest.suffix + ".part")
-        resp = self._call(lambda: self._kernels.download_kernel_output_zip(req), retry=True)
-        with contextlib.closing(resp), partial.open("wb") as fh:
-            for chunk in resp.iter_content(chunk_size=1 << 20):
-                fh.write(chunk)
-        partial.replace(dest)
-        return dest
+        try:
+            for attempt in range(RETRY_ATTEMPTS):
+                resp = self._call(lambda: self._kernels.download_kernel_output_zip(req), retry=True)
+                try:
+                    with contextlib.closing(resp), partial.open("wb") as fh:
+                        for chunk in resp.iter_content(chunk_size=1 << 20):
+                            fh.write(chunk)
+                except requests.RequestException:  # broken off in the middle: Kaggle cannot continue it, so begin again
+                    time.sleep(backoff_delay(attempt))
+                    continue
+                replace_file(partial, dest)
+                return dest
+            raise NetworkError("The download broke off again and again.", "Check your internet connection.")
+        finally:
+            partial.unlink(missing_ok=True)
 
     @staticmethod
     def download_url(url: str, dest: Path) -> None:
@@ -509,14 +519,14 @@ class Kaggle:
                         with partial.open("wb") as fh:
                             for chunk in resp.iter_content(chunk_size=1 << 20):
                                 fh.write(chunk)
-                        partial.replace(dest)
+                        replace_file(partial, dest)
                         return
                     if resp.status_code < 500 and resp.status_code not in (408, 429):
                         raise KaggleRefusedError(
                             f"Kaggle refused the download of {dest.name} (HTTP {resp.status_code})."
                         )
-            except (requests.ConnectionError, requests.Timeout):
-                pass
+            except requests.RequestException:  # no connection, or broken off in the middle
+                partial.unlink(missing_ok=True)
             time.sleep(backoff_delay(attempt))
         raise NetworkError(f"Could not download {dest.name}.", "Check your internet connection, then run it again.")
 
