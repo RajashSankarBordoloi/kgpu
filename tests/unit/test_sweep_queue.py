@@ -75,14 +75,14 @@ def test_all_run_two_at_a_time_in_order_each_alone_on_its_gpu(tmp_path: Path, ev
 
 
 def test_a_short_one_does_not_wait_for_a_long_one(tmp_path: Path, events: Events) -> None:
-    q = Queue(tmp_path).add("long", seconds=2.5).add("s1").add("s2").add("s3")
+    q = Queue(tmp_path).add("long", seconds=6).add("s1").add("s2").add("s3")
     q.run()
     assert all(q.times(s)[2] == 1 for s in ("s1", "s2", "s3"))  # all on the GPU that was free
     assert q.times("s3")[1] < q.times("long")[1]
 
 
 def test_failures_do_not_affect_the_others(tmp_path: Path, events: Events) -> None:
-    q = Queue(tmp_path).add("bad", "sys.exit(3)").add("ok1").add("crash", "os.abort()").add("ok2")
+    q = Queue(tmp_path).add("bad", "sys.exit(3)", 0).add("ok1", seconds=3).add("crash", "os.abort()").add("ok2")
     outcomes = q.run()
     assert outcomes["bad"].code == 3 and outcomes["crash"].code not in (0, None)
     assert outcomes["ok1"].code == outcomes["ok2"].code == 0
@@ -103,8 +103,8 @@ def test_one_that_cannot_be_prepared_does_not_stop_the_queue(tmp_path: Path, eve
 
 
 def test_none_starts_that_cannot_finish_in_time(tmp_path: Path, events: Events) -> None:
-    q = Queue(tmp_path).add("a", seconds=1.2).add("b", seconds=1.2).add("c", seconds=1.2)
-    outcomes = q.run(limit=2.0)
+    q = Queue(tmp_path).add("a", seconds=3).add("b", seconds=3).add("c")
+    outcomes = q.run(limit=5.5)
     assert outcomes["a"].code == outcomes["b"].code == 0
     assert outcomes["c"].code is None and "too little time left" in outcomes["c"].not_run
     assert not (tmp_path / "c").exists()
@@ -113,8 +113,8 @@ def test_none_starts_that_cannot_finish_in_time(tmp_path: Path, events: Events) 
 
 
 def test_a_failed_one_says_nothing_about_how_long_they_take(tmp_path: Path, events: Events) -> None:
-    q = Queue(tmp_path).add("a", "sys.exit(1)", seconds=1.2).add("b", "sys.exit(1)", seconds=1.2).add("c", seconds=0.1)
-    assert q.run(limit=2.2)["c"].code == 0
+    q = Queue(tmp_path).add("a", "sys.exit(1)", 4).add("b", "sys.exit(1)", 4).add("c", seconds=0)
+    assert q.run(limit=7.5)["c"].code == 0
 
 
 def test_after_the_time_limit_nothing_starts(tmp_path: Path, events: Events) -> None:
