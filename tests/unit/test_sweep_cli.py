@@ -36,7 +36,7 @@ def _fake_submit(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
     def submit(kaggle: Any, store: Any, prepared: Any, settings: Any, parent: Any = None) -> SimpleNamespace:
         submitted.append(prepared)
-        return SimpleNamespace(run_id="20261221-000000-aaaa", version=7)
+        return SimpleNamespace(run_id="20261221-000000-aaaa", version=7, quota_left_s=None)
 
     monkeypatch.setattr(runs, "submit", submit)
     return submitted

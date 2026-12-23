@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import os
 import shlex
@@ -206,6 +207,29 @@ def _follow_to_end(
     return 1, dest
 
 
+def _say_what_to_expect(rep: Reporter, store: Any, prepared: Any, record: Any, settings: Settings) -> None:
+    """After a push: the quota left, and how long the very same run took before."""
+    from kgpu.progress import duration
+    from kgpu.runs import times_before
+
+    if record.quota_left_s is not None:
+        rep.info(f"GPU quota left this week: {_fmt_hours(record.quota_left_s)}")
+    before = []
+    # The run is already going: a damaged or incompatible old record must not stop kgpu from following it.
+    with contextlib.suppress(Exception):
+        before = times_before(store, prepared)
+    if not before:
+        return
+    shortest, longest = min(s for _, s in before), max(s for _, s in before)
+    took = duration(longest)
+    if duration(shortest) != took:
+        took = f"{duration(shortest)} to {took}"
+    times = f"the last {len(before)} times" if len(before) > 1 else f"on {before[0][0]}"
+    rep.info(f"the same run (same files, arguments and data) took {took} {times}")
+    if longest > settings.time_limit_s:
+        rep.warn(f"that is longer than this run's time limit ({duration(settings.time_limit_s)})")
+
+
 def _warn_slow_code(rep: Reporter, root: Path, prepared: Any, settings: Settings) -> None:
     """Before a GPU run or sweep: point out code that is slow on a T4 (bf16, nn.DataParallel, no mixed precision).
     Only in the script and the project files it imports, and once for each kind of problem."""
@@ -317,6 +341,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     for warning in prepared.warnings:
         rep.warn(warning)
     rep.info(f"run {record.run_id}: version {record.version} queued")
+    _say_what_to_expect(rep, store, prepared, record, settings)
     if args.detach:
         if args.chain > 1:
             rep.info("each run starts the next one itself; `kgpu status` follows the chain, `kgpu attach` watches it")
@@ -436,6 +461,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     for warning in prepared.warnings:
         rep.warn(warning)
     rep.info(f"run {record.run_id}: version {record.version} queued")
+    _say_what_to_expect(rep, store, prepared, record, settings)
     if args.detach:
         rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
         return 0

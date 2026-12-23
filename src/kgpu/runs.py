@@ -108,6 +108,8 @@ class RunRecord:
     session_s: float | None = None
     quota_before_s: float | None = None  # the whole account's use this week, at the push and after the end:
     quota_after_s: float | None = None  # the difference also contains any other run of that time
+    quota_left_s: float | None = None  # the account's GPU quota left this week, at the push
+    inputs: list[dict[str, Any]] | None = None  # what --data resolved to (None: recorded by an older kgpu)
     outputs_dir: str | None = None
     chain_parent: str | None = None  # run id this run resumed from
     chain_index: int = 1  # position in its chain (1 = first)
@@ -193,6 +195,7 @@ class RunStore:
             session_s=None,
             quota_before_s=None,
             quota_after_s=None,
+            quota_left_s=None,
             outputs_dir=None,
             chain_parent=parent.chain_parent if retry else parent.run_id,
             chain_index=int(parent.handoff.get("index", parent.chain_index)),
@@ -498,7 +501,7 @@ def next_link(prepared: Prepared, previous: RunRecord, checkpoints: dict[str, st
     return replace(prepared, script=script, run_id=run_id, warnings=[], config=config)
 
 
-def check_quota(kaggle: Kaggle, prepared: Prepared, settings: Settings, runs: int = 1) -> float | None:
+def check_quota(kaggle: Kaggle, prepared: Prepared, settings: Settings, runs: int = 1) -> tuple[float, float] | None:
     """Refuse a GPU run that cannot do useful work; warn when the time limit (times `runs` run side by side)
     exceeds what is left."""
     if not prepared.plan.gpu:
@@ -517,7 +520,7 @@ def check_quota(kaggle: Kaggle, prepared: Prepared, settings: Settings, runs: in
             else (f"Time limit {settings.time_limit_s / 3600:.1f} h")
         )
         prepared.warnings.append(f"{what} is more than the {left / 3600:.1f} h of GPU quota left.")
-    return quota.used.total_seconds()
+    return quota.used.total_seconds(), left
 
 
 GPU_SLOT_POLL_S = 30.0  # how often a waiting --parallel run asks Kaggle again for a free GPU session
@@ -558,7 +561,7 @@ def submit_when_free(
 def submit(
     kaggle: Kaggle, store: RunStore, prepared: Prepared, settings: Settings, parent: RunRecord | None = None
 ) -> RunRecord:
-    quota_used = check_quota(kaggle, prepared, settings)
+    quota = check_quota(kaggle, prepared, settings)
     if not prepared.script:
         raise UsageError("internal: the run was not staged before submitting")  # stage() builds the script
     spec = push_spec(prepared.ref, prepared.script, prepared.plan.gpu, settings, prepared.sources)
@@ -580,7 +583,9 @@ def submit(
         time_limit_s=settings.time_limit_s,
         bundle_sha256=prepared.bundle.sha256,
         bundle_files=prepared.bundle.file_hashes,
-        quota_before_s=quota_used,
+        quota_before_s=quota[0] if quota else None,
+        quota_left_s=quota[1] if quota else None,
+        inputs=prepared.config.get("inputs") or [],
         chain_parent=parent.run_id if parent else None,
         chain_index=int(chain.get("index", 1)),
         chain_total=int(chain.get("total", 1)),
@@ -736,6 +741,31 @@ def latest_link(kaggle: Kaggle, store: RunStore, record: RunRecord) -> RunRecord
         if not record.successor:
             return record
         record = store.add_successor(record) if not store.exists(record.successor) else store.find(record.successor)
+
+
+SAME_RUNS = 5  # how many earlier runs of the same thing are looked at
+
+
+def times_before(store: RunStore, prepared: Prepared) -> list[tuple[str, float]]:
+    """Earlier runs of exactly this: the same files, arguments, inputs and hardware, that finished by themselves.
+    -> (day, seconds) of the newest few, newest first. The files must be identical: with only the script and its
+    arguments the same, recorded runs differed up to 40 times in length, because the code had changed."""
+    plan, found = prepared.plan, []
+    if prepared.config.get("chain"):
+        return []
+    for record in reversed(store.all()):
+        same = (
+            (record.bundle_sha256, record.entry, record.args)
+            == (prepared.bundle.sha256, prepared.program, prepared.args)
+            and (record.gpu, record.launch, record.nproc) == (plan.gpu, plan.launch, plan.nproc)
+            and record.inputs == (prepared.config.get("inputs") or [])
+        )
+        ended = record.state == "COMPLETE" and record.exit_code == 0 and not record.time_limit_reached
+        if same and ended and record.chain_total == 1 and not record.smoke and record.session_s:
+            found.append((record.history[0]["at"][:10] if record.history else "", record.session_s))
+            if len(found) == SAME_RUNS:
+                break
+    return found
 
 
 def total_gpu_time(records: Iterable[RunRecord]) -> float | None:

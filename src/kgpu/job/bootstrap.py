@@ -1061,7 +1061,8 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
         limit = float(config["time_limit_s"])
         deadline = started + limit - 30  # Kaggle's clock started a little before this script did
         warn_at = deadline - float(config["warn_margin_s"])
-        emit(EventType.PHASE, name="run", deadline=round(deadline), warn_at=round(warn_at))
+        emit(EventType.PHASE, name="run", deadline=round(deadline), warn_at=round(warn_at), time_limit_s=round(limit),
+             chain=bool(config.get("chain")))  # fmt: skip
         secrets = load_secrets(config.get("secrets", []))
         if config["launch"] == "sweep":
             results.update(

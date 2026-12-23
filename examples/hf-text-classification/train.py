@@ -40,7 +40,7 @@ class KgpuLog(TrainerCallback):
     def on_log(self, args, state, control, logs=None, **kwargs):
         numbers = {k: float(v) for k, v in (logs or {}).items() if isinstance(v, int | float)}
         if state.is_world_process_zero and numbers:
-            kgpu.log(step=state.global_step, **numbers)
+            kgpu.log(step=state.global_step, total_steps=state.max_steps, **numbers)
 
 
 def accuracy(prediction) -> dict[str, float]:

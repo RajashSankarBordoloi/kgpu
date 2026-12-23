@@ -15,9 +15,15 @@ All notable changes to kgpu are recorded here. The format follows
 - While a PyTorch program trains on a GPU, kgpu warns when it really trains in bf16 (slow on a T4), and when it spends
   most of its time waiting for data while the GPU is mostly idle. To know this, kgpu counts inside your program which
   number formats it uses and how long it waits for its `DataLoader`. `lint = false` turns this off.
+- `kgpu.log(step=..., total_steps=...)` makes kgpu show about how long the training still needs, and warn when the time
+  limit will stop it first.
+- When exactly the same run finished before, kgpu says how long it took. It also shows the GPU quota left this week, and
+  the live view shows the run's time limit.
 
 ### Fixed
 
+- `kgpu.log()` no longer stops the training when `step` is a tensor or a NumPy number.
+- The live view's clock is right when you attach to a run later.
 - A git repository inside your project (a clone or a submodule) is now sent. It was left out without a message.
 - Checking a large project before a run is much faster.
 - `gpu_quota_used` is now the run's own GPU time. Before, it also counted other runs of your account that ran at the same

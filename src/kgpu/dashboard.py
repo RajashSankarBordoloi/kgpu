@@ -17,6 +17,7 @@ from typing import Any, Protocol, TextIO
 from kgpu.diagnose import Diagnoser
 from kgpu.events import Event
 from kgpu.kaggle_client import LogLine
+from kgpu.progress import Progress
 from kgpu.protocol import EventType
 from kgpu.redact import redact
 
@@ -170,6 +171,7 @@ class PlainReporter:
         self.prefix = prefix
         self._last_sample = 0.0
         self._diagnoser = Diagnoser()
+        self._progress = Progress()
 
     def _print(self, text: str, stream: TextIO) -> None:
         with _print_lock:
@@ -192,6 +194,7 @@ class PlainReporter:
     def event(self, event: Event) -> None:
         d = event.data
         track(self._diagnoser, event)
+        self._progress.update(event)
         for level, message in chain_notices(event):
             (self.warn if level == "warn" else self.info)(message)
         if event.type == EventType.SESSION:
@@ -204,9 +207,13 @@ class PlainReporter:
             self.info("started: " + " ".join(str(c) for c in d.get("cmd", [])))
         elif event.type == EventType.SAMPLE:
             now = time.monotonic()
-            if d.get("gpus") and now - self._last_sample >= PLAIN_SAMPLE_EVERY_S:
-                self._last_sample = now
-                self.info(_gpu_summary(d["gpus"]))
+            if now - self._last_sample >= PLAIN_SAMPLE_EVERY_S:
+                parts = [_gpu_summary(d["gpus"]) if d.get("gpus") else None, self._progress.words()]
+                if any(parts):
+                    self._last_sample = now
+                    self.info(" | ".join(part for part in parts if part))
+            if late := self._progress.limit_warning():
+                self.warn(late)
             for found in self._diagnoser.new(d):
                 (self.warn if found.level == "warn" else self.info)(found.message)
         elif event.type == EventType.METRIC:
@@ -236,6 +243,8 @@ class JsonReporter:
         self.out = out or sys.stdout
         self.tags = tags or {}
         self._diagnoser = Diagnoser()
+        self._progress = Progress()
+        self._last_progress = 0.0
 
     def _emit(self, record: dict[str, Any]) -> None:
         with _print_lock:
@@ -256,7 +265,14 @@ class JsonReporter:
     def event(self, event: Event) -> None:
         self._emit({"kind": "event", **event.data})
         track(self._diagnoser, event)
+        self._progress.update(event)
         if event.type == EventType.SAMPLE:
+            left, now = self._progress.left_s(), time.monotonic()
+            if left is not None and now - self._last_progress >= PLAIN_SAMPLE_EVERY_S:
+                self._last_progress = now
+                self._emit({"kind": "progress", "left_s": round(left), "message": self._progress.words()})
+            if late := self._progress.limit_warning():
+                self._emit({"kind": "alert", "key": "time_limit", "level": "warn", "message": late})
             for found in self._diagnoser.new(event.data):
                 self._emit({"kind": "alert", "key": found.key, "level": found.level, "message": found.message})
 
@@ -314,7 +330,7 @@ class RichReporter:
         self._history: dict[str, deque[float]] = {}
         self._last: dict[str, float] = {}  # every metric's latest value, shown when the (transient) panel closes
         self._status = "waiting for Kaggle to start the session"
-        self._started: float | None = None
+        self._progress = Progress()
         self._queued_from: float | None = None  # while the run waits for a machine: when the wait began
         self._diagnoser = Diagnoser()
         self._diagnoses: list[Any] = []
@@ -346,13 +362,13 @@ class RichReporter:
     def event(self, event: Event) -> None:
         d = event.data
         track(self._diagnoser, event)
+        self._progress.update(event)
         for level, message in chain_notices(event):
             (self.warn if level == "warn" else self.info)(message)
         if event.type == EventType.SESSION:
             self._static = {int(g["index"]): g for g in d.get("gpus") or [] if "index" in g}
             self._status = f"running (session {d.get('session_id')})"
             self._queued_from = None
-            self._started = time.monotonic()
             self._start_live()
         elif event.type == EventType.PHASE and d.get("name") == "install":
             self._status = "installing dependencies"
@@ -364,6 +380,8 @@ class RichReporter:
         elif event.type == EventType.SAMPLE:
             self._sample = d
             self._diagnoses = self._diagnoser.update(d)
+            if late := self._progress.limit_warning():
+                self.warn(late)
         elif event.type == EventType.METRIC:
             self._step = d.get("step")
             for key, value in (d.get("values") or {}).items():
@@ -427,7 +445,10 @@ class RichReporter:
             waited = _clock(time.monotonic() - self._queued_from)
             status = f"waiting for a Kaggle machine: queued {waited} (queue time uses no quota)"
             return Text.assemble(("● ", "yellow"), (status, "bold"))
-        elapsed = f"  {_clock(time.monotonic() - self._started)}" if self._started is not None else ""
+        seconds, limit = self._progress.elapsed_s(), self._progress.time_limit_s
+        elapsed = f"  {_clock(seconds)}" if seconds is not None else ""
+        if elapsed and limit:
+            elapsed += f" of at most {_clock(limit)}"
         return Text.assemble(("● ", "green"), (self._status, "bold"), (elapsed, "dim"))
 
     def _footer(self) -> Any:
@@ -471,7 +492,8 @@ class RichReporter:
             parts.append(Text("  ".join(host), style="dim"))
         if self._history:
             if self._step is not None:
-                parts.append(Text(f"step {self._step}", style="dim"))
+                words = self._progress.words()
+                parts.append(Text(f"step {self._step}" + (f"   {words}" if words else ""), style="dim"))
             width = max(len(k) for k in self._history)
             for key, values in self._history.items():
                 parts.append(Text(f"{key:<{width}}  {sparkline(list(values))}  {values[-1]:.4g}", style="cyan"))

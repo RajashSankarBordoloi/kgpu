@@ -168,7 +168,8 @@ def main() -> None:
             scheduler.step()
             total += torch.stack([loss.detach().float(), torch.ones((), device=device)])
         accuracy = evaluate(model, *data["test"], rank, world)
-        kgpu.log(step=epoch, loss=(total[0] / total[1]).item(), test_acc=accuracy, lr=scheduler.get_last_lr()[0])
+        kgpu.log(step=epoch, total_steps=EPOCHS, loss=(total[0] / total[1]).item(), test_acc=accuracy,
+                 lr=scheduler.get_last_lr()[0])  # fmt: skip
         # Every process calls due()/should_stop() at the same point: they agree through one tiny all-reduce.
         if ckpt.due(epoch):
             ckpt.save(epoch, model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler)
