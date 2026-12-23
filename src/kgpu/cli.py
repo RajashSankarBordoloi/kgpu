@@ -12,7 +12,7 @@ import time
 import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -20,14 +20,15 @@ from kgpu import __version__, parser, style
 from kgpu.config import Settings, default_warn_margin, load_settings, parse_duration
 from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter
 from kgpu.errors import EXIT_DETACHED, EXIT_NO_GPU, KgpuError, QuotaError, UsageError
-from kgpu.kaggle_client import TERMINAL_STATES, Kaggle
+from kgpu.kaggle_types import TERMINAL_STATES
 from kgpu.known_errors import advice
 from kgpu.packing import check_project_folder, find_project_root
 from kgpu.progress import duration
-from kgpu.protocol import EventType, chain_continues
+from kgpu.protocol import EventType, JobPaths, chain_continues
 from kgpu.redact import redact
 
 if TYPE_CHECKING:  # the commands import it when they need it
+    from kgpu.kaggle_client import Kaggle
     from kgpu.runs import Prepared, RunRecord, RunStore
 
 INLINE_HINT_BYTES = 512 * 1024  # a bundle this large may go up as a dataset: check quota before uploading it
@@ -42,11 +43,16 @@ def _reporter(args: argparse.Namespace) -> Reporter:
     return RichReporter() if live_ok else PlainReporter()
 
 
-def _connect(rep: Reporter) -> Kaggle:
+def _client() -> Kaggle:
     from kgpu.auth import load_credentials
+    from kgpu.kaggle_client import Kaggle
 
+    return Kaggle(load_credentials())
+
+
+def _connect(rep: Reporter) -> Kaggle:
     rep.busy("checking the Kaggle login")
-    kaggle = Kaggle(load_credentials())
+    kaggle = _client()
     rep.close()  # what follows may ask the user something
     return kaggle
 
@@ -129,43 +135,59 @@ def cmd_login(args: argparse.Namespace) -> int:
 def cmd_quota(args: argparse.Namespace) -> int:
     rep = _reporter(args)
     q = _connect(rep).quota()
-    local = q.refresh_at.astimezone()
-    rep.result(
-        {
-            "gpu_used": _fmt_hours(q.used.total_seconds()),
-            "gpu_allowed": _fmt_hours(q.allowed.total_seconds()),
-            "gpu_left": _fmt_hours(q.remaining.total_seconds()),
-            "running_now": _fmt_hours(q.reserved.total_seconds()) if q.reserved.total_seconds() else None,
-            "resets": f"{local:%a %Y-%m-%d %H:%M} local ({q.refresh_at:%H:%M} UTC)",
-        }
-    )
+    local, running = q.refresh_at.astimezone(), q.reserved.total_seconds()
+    if isinstance(rep, JsonReporter):
+        rep.result(
+            {
+                "gpu_used": _fmt_hours(q.used.total_seconds()),
+                "gpu_allowed": _fmt_hours(q.allowed.total_seconds()),
+                "gpu_left": _fmt_hours(q.remaining.total_seconds()),
+                "running_now": _fmt_hours(running) if running else None,
+                "resets": f"{local:%a %Y-%m-%d %H:%M} local ({q.refresh_at:%H:%M} UTC)",
+            }
+        )
+        return 0
+    facts = [
+        ("Used", f"{q.used.total_seconds() / 3600:.1f} h"),
+        ("In use now", f"{running / 3600:.1f} h held by runs that are going on" if running else ""),
+        ("New hours", f"{local:%A} {local.day} {local:%b, %H:%M}"),
+    ]
+    title: style.Line = [(f"{_hours(q.remaining)} of {_hours(q.allowed)} GPU hours left this week", "bold")]
+    rep.show([[], title, *style.facts(facts, rep.width), []], result=True)
     return 0
 
 
+def _hours(time: timedelta) -> str:
+    return f"{time.total_seconds() / 3600:.1f}".removesuffix(".0")
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
+    """Can kgpu work here? One line for each thing it needs."""
     rep = _reporter(args)
-    ok = True
-    rep.info(f"kgpu {__version__}, Python {sys.version.split()[0]}")
+    checks: list[tuple[str, str]] = [(style.OK, f"kgpu {__version__} on Python {sys.version.split()[0]}")]
+    failed: KgpuError | None = None
     try:
         kaggle = _connect(rep)
-        rep.info(f"login ok: {kaggle.username}")
+        checks.append((style.OK, f"signed in to Kaggle as {kaggle.username}"))
         q = kaggle.quota()
-        rep.info(
-            f"GPU quota left: {_fmt_hours(q.remaining.total_seconds())} of {_fmt_hours(q.allowed.total_seconds())}"
-        )
+        checks.append((style.OK, f"{_hours(q.remaining)} of {_hours(q.allowed)} GPU hours left this week"))
     except KgpuError as exc:
-        ok = False
-        rep.warn(f"{exc.message}" + (f"  Next: {exc.hint}" if exc.hint else ""))
+        failed = exc
+        checks.append((style.BAD, exc.message + (f" {exc.hint}" if exc.hint else "")))
     if sys.stdout.isatty() and os.environ.get("TERM") != "dumb":
-        rep.info("output: live view (an interactive terminal); --plain or --json for logs and scripts")
+        checks.append((style.OK, "this terminal can show the live view"))
     else:
-        rep.info("output: plain lines (not an interactive terminal: the live view needs one)")
-    enc = (getattr(sys.stdout, "encoding", "") or "").lower()
-    if "utf" not in enc:
-        rep.warn(f"output encoding is {enc or 'unknown'}: symbols it cannot show print as '?' "
-                 "(set PYTHONIOENCODING=utf-8 to avoid that)")  # fmt: skip
-    rep.info("all checks passed" if ok else "some checks failed")
-    return 0 if ok else 1
+        checks.append((style.NEUTRAL, "plain lines: this is no interactive terminal, which the live view needs"))
+    if rep.marks is style.WORDS:
+        encoding = getattr(sys.stdout, "encoding", None) or "unknown"
+        checks.append((style.NEUTRAL, f"words instead of symbols: the output's encoding is {encoding} "
+                                      "(PYTHONIOENCODING=utf-8 changes it)"))  # fmt: skip
+    if isinstance(rep, JsonReporter):
+        for mark, text in checks:
+            (rep.warn if mark == style.BAD else rep.info)(text)
+    rep.close()
+    rep.show([[(f"{rep.marks[mark]} ", style.STYLES[mark]), (text, "")] for mark, text in checks], result=True)
+    return failed.exit_code if failed else 0
 
 
 def _follow_to_end(
@@ -343,6 +365,7 @@ def _similar_scripts(path: Path) -> str:
 
 def cmd_run(args: argparse.Namespace) -> int:
     from kgpu import runs
+    from kgpu.reach import reach
 
     if args.parallel:
         raise UsageError(
@@ -389,7 +412,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         module=args.module,
         launch=None if args.smoke else args.launch,
     )
+    strings = reach(root, prepared.bundle.files, prepared.entry).strings
+    for option, meant in args.doubtful:
+        if option not in strings:  # the script's code does not have it either
+            raise UsageError(
+                f"{option} is not an option of kgpu, and {prepared.program} does not seem to have it either.",
+                f"Did you mean {meant}? If it is for your script, write it after two dashes: -- {option}",
+            )
     installs, noticed = _check_project(rep, root, prepared, settings)
+    if shared := sorted(strings & set(args.taken) - {"--help"}):
+        noticed.insert(0, f"{prepared.program} has its own {', '.join(shared)}: kgpu took yours. "
+                          f"To give it to the script, write it after two dashes: -- {shared[0]} ...")  # fmt: skip
     if prepared.inputs or prepared.bundle.raw_bytes > INLINE_HINT_BYTES:
         runs.check_quota(kaggle, prepared, settings)  # before any upload: a refused run should not upload
     prepared = runs.stage(kaggle, prepared, settings, rep.info)
@@ -586,6 +619,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
         if log := store.read_log(record.run_id):
             rows += results.read_rows(log, record.run_id, record.args, spec)
     _show_results(rep, store, rows, spec)
+    if not rows:
+        rep.info("nothing to compare: these runs have not reported anything yet")
     return 0
 
 
@@ -752,16 +787,15 @@ def _look_again(rep: Reporter, store: RunStore, records: list[RunRecord]) -> Kag
     except KgpuError as exc:
         rep.warn(f"showing what was known before: {exc.message}")
         return None
-    for problem in problems:
-        rep.warn(problem)
+    for problem, numbers in problems.items():
+        which = f"run {numbers[0]}" if len(numbers) == 1 else f"runs {', '.join(map(str, numbers))}"
+        rep.warn(f"{which}: {problem}")
     return kaggle
 
 
 def _hours_left(kaggle: Kaggle | None) -> str:
-    from kgpu.auth import load_credentials
-
     try:
-        left = (kaggle or Kaggle(load_credentials())).quota().remaining.total_seconds()
+        left = (kaggle or _client()).quota().remaining.total_seconds()
     except KgpuError:
         return ""  # the table does not need it
     return f"{left / 3600:.1f} GPU hours left this week; "
@@ -823,10 +857,17 @@ def cmd_logs(args: argparse.Namespace) -> int:
     return 0
 
 
+def _names_files(word: str) -> bool:
+    return any(c in word for c in "*?./[")
+
+
 def cmd_pull(args: argparse.Namespace) -> int:
-    from kgpu import runs
+    from kgpu import overview, runs
 
     rep = _reporter(args)
+    words = list(args.words)
+    args.run = words.pop(0) if words and not _names_files(words[0]) else None
+    args.pull = [*words, *(args.pull or [])]
     root, settings = _project(args)
     store = runs.RunStore(root, settings)
     record = store.find(args.run)
@@ -838,7 +879,17 @@ def cmd_pull(args: argparse.Namespace) -> int:
         rep.info(f"run {store.number(record.run_id)} saved no outputs")
         return 0
     dest, written, skipped = pulled
-    rep.result({"outputs": str(dest), "files": written, "unchanged_project_files_skipped": skipped})
+    if isinstance(rep, JsonReporter):
+        rep.result({"outputs": str(dest), "files": written, "unchanged_project_files_skipped": skipped})
+    elif settings.pull and not any(
+        runs.wanted(name, settings.pull, settings.exclude) and name not in JobPaths.KGPU_FILES
+        for name in (f.relative_to(dest).as_posix() for f in dest.rglob("*") if f.is_file())
+    ):
+        rep.warn(f"no file of run {store.number(record.run_id)} matches {', '.join(settings.pull)}")
+    else:
+        what = "1 file" if written == 1 else f"{written} files"
+        rep.close()
+        rep.show([[(f"{what} in {overview.shown_path(store, record)}", "")]], result=True)
     return 0
 
 
@@ -953,7 +1004,7 @@ SHELL_SUFFIX = "-shell"  # the interactive session's own notebook: <notebook>-sh
 
 def cmd_shell(args: argparse.Namespace) -> int:
     from kgpu import shell
-    from kgpu.kaggle_client import KernelRef
+    from kgpu.kaggle_types import KernelRef
     from kgpu.packing import build_bundle, notebook_slug
 
     rep = PlainReporter() if not args.json else JsonReporter()  # the prompt owns the terminal: no live panel
@@ -1026,16 +1077,22 @@ def cmd_stop(args: argparse.Namespace) -> int:
     rep = _reporter(args)
     root, settings = _project(args)
     store = runs.RunStore(root, settings)
-    record = store.find(args.run)
-    number = store.number(record.run_id)
+    records = [store.find(key) for key in args.runs or [None]]  # all of them exist, before the first is stopped
     kaggle = _connect(rep)
+    return max(_stop(rep, kaggle, store, record, args.yes) for record in records)
+
+
+def _stop(rep: Reporter, kaggle: Kaggle, store: RunStore, record: RunRecord, yes: bool) -> int:
+    from kgpu import runs
+
+    number = store.number(record.run_id)
     record = runs.latest_link(kaggle, store, record)  # in a chain, the run going on now
     runs.refresh_state(kaggle, store, record)
     if record.finished:
         rep.info(f"run {number} already ended ({record.state})")
         return 0
     question = f"Cancel run {number} on Kaggle? Work not yet saved by the job is lost."
-    if not args.yes and not _confirm(question, "cancel"):
+    if not yes and not _confirm(question, "cancel"):
         rep.info("not cancelled")
         return 0
     if record.state == "QUEUED":
@@ -1137,6 +1194,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         _close_panel()
         print("kgpu: interrupted", file=sys.stderr)
         return EXIT_DETACHED
+    except BrokenPipeError:  # `kgpu logs | head`: the reader has seen enough
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115  (or Python complains again when it exits)
+        return 0
     except Exception as exc:
         _close_panel()
         style.complain(

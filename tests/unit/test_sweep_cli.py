@@ -97,7 +97,7 @@ def test_missing_sweep_file_is_a_usage_error(
     (project / "sweep.toml").unlink()
     _fake_submit(monkeypatch)
     assert cli.main(["sweep", "--plain"]) != 0
-    assert "sweep.toml not found" in capsys.readouterr().err
+    assert "There is no sweep.toml in" in capsys.readouterr().err
 
 
 SWEEP_LOG = "".join(

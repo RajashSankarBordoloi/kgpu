@@ -17,7 +17,7 @@ from typing import Any, Protocol, TextIO
 from kgpu import style
 from kgpu.diagnose import Diagnoser
 from kgpu.events import Event
-from kgpu.kaggle_client import LogLine
+from kgpu.kaggle_types import LogLine
 from kgpu.progress import Progress, duration
 from kgpu.protocol import EventType
 from kgpu.redact import redact

@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from kgpu import __version__
 from kgpu.config import Settings
@@ -30,7 +30,7 @@ from kgpu.errors import KgpuError, QuotaError, UsageError
 from kgpu.events import Event, parse_event
 from kgpu.files import atomic_write_text, locked, replace_file
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
-from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, OwnItem, PushSpec
+from kgpu.kaggle_types import TERMINAL_STATES, KernelRef, LogLine, OwnItem, PushSpec
 from kgpu.launch import LaunchPlan, plan_launch, plan_sweep
 from kgpu.numbering import KGPU_FOLDER, Numbers, folder_name, is_number
 from kgpu.packing import (
@@ -45,6 +45,9 @@ from kgpu.packing import (
 )
 from kgpu.protocol import CHECKPOINT_DIRNAME, Env, EventType, JobPaths, KaggleJobApi, list_checkpoints, new_run_id
 from kgpu.sweep import SweepFile
+
+if TYPE_CHECKING:
+    from kgpu.kaggle_client import Kaggle
 
 RECORD_SCHEMA = 1
 STATUS_POLL_S = 5.0
@@ -319,8 +322,9 @@ class RunStore:
             raise UsageError(f"There is no run {key} in this project.", "`kgpu runs` lists them.")
         matches = [r for r in runs if r.run_id == key] or [r for r in runs if r.run_id.startswith(key)]
         if len(matches) != 1:
-            hint = "`kgpu runs` lists them." if not matches else "Use more of the run id."
-            raise UsageError(f"{'No run' if not matches else 'Several runs'} match {key!r}.", hint)
+            if matches:
+                raise UsageError(f"Several runs match {key!r}.", "Use the run's number, see `kgpu runs`.")
+            raise UsageError(f'There is no run "{key}" in this project.', "`kgpu runs` lists them.")
         return matches[0]
 
 
@@ -791,11 +795,11 @@ def read_whole_log(kaggle: Kaggle, store: RunStore, record: RunRecord) -> None:
     store.save(record)
 
 
-def bring_up_to_date(kaggle: Kaggle, store: RunStore, records: Iterable[RunRecord]) -> list[str]:
+def bring_up_to_date(kaggle: Kaggle, store: RunStore, records: Iterable[RunRecord]) -> dict[str, list[int]]:
     """Ask Kaggle about runs that may have gone on since a kgpu command last looked at them, and read the logs of
-    those that ended meanwhile. -> what could not be found out, in words."""
+    those that ended meanwhile. -> what went wrong, and for which runs."""
 
-    def look(record: RunRecord) -> str | None:
+    def look(record: RunRecord) -> tuple[str, int] | None:
         try:
             newest = latest_link(kaggle, store, record)  # a chain's job starts the next run by itself
             if refresh_state(kaggle, store, newest).finished and not newest.log_read:
@@ -803,11 +807,14 @@ def bring_up_to_date(kaggle: Kaggle, store: RunStore, records: Iterable[RunRecor
                     return None
                 read_whole_log(kaggle, store, newest)
         except KgpuError as exc:
-            return f"run {store.number(record.run_id)}: {exc.message}"
+            return exc.message, store.number(record.run_id)
         return None
 
     with ThreadPoolExecutor(DOWNLOAD_THREADS) as pool:
-        return [problem for problem in pool.map(look, records) if problem]
+        problems: dict[str, list[int]] = {}
+        for message, number in filter(None, pool.map(look, records)):
+            problems.setdefault(message, []).append(number)
+        return problems
 
 
 def log_complete(store: RunStore, record: RunRecord) -> bool:

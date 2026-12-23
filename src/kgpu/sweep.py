@@ -16,7 +16,19 @@ _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 _TOP_KEYS = {"script", "experiment", "result"}
 _RESULT_KEYS = {"name", "best", "pattern"}
 _EXPERIMENT_KEYS = {"name", "args"}
-_USAGE = "Usage: kgpu sweep sweep.toml (see the sweep section of the README)"
+_USAGE = "How to write it: https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/sweeps.md"
+_EXAMPLE = f"""
+  script = "train.py"
+
+  [[experiment]]
+  name = "lr-1e-3"
+  args = ["--lr", "1e-3"]
+
+  [[experiment]]
+  name = "lr-3e-4"
+  args = ["--lr", "3e-4"]
+
+{_USAGE}"""
 
 
 @dataclass(frozen=True)
@@ -83,7 +95,9 @@ def read_sweep_file(path: Path) -> SweepFile:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise UsageError(f"{path} not found.", _USAGE) from None
+        raise UsageError(
+            f"There is no {path.name} in {path.parent.name}/. It lists the experiments:", _EXAMPLE
+        ) from None
     except tomllib.TOMLDecodeError as exc:
         raise UsageError(f"{path} is not valid TOML: {exc}", _USAGE) from None
     for key in data:

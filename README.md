@@ -147,8 +147,8 @@ other commands take the number too, as in `kgpu logs 12`. All this is recorded i
 ## Common tasks
 
 ```console
-kgpu run train.py -- --epochs 5 --lr 3e-4         # arguments after -- go to your script
-kgpu run -m pkg.train -- --epochs 5               # a module, run the way python -m runs it
+kgpu run train.py --epochs 5 --lr 3e-4            # kgpu takes its own options, your script gets the rest
+kgpu run -m pkg.train --epochs 5                  # a module, run the way python -m runs it
 kgpu run train.py --data ./data                   # upload a folder once (private dataset)
 kgpu run train.py --data competition:titanic      # or owner/dataset, or model:<owner>/<model>/<framework>/<variation>
 kgpu run train.py --detach                        # start and return at once; kgpu attach later

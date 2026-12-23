@@ -16,8 +16,7 @@ import json
 import random
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -26,19 +25,12 @@ from requests.adapters import HTTPAdapter
 
 from kgpu.auth import Credentials
 from kgpu.errors import GpuSlotsBusyError, KaggleRefusedError, NetworkError, UsageError
+from kgpu.kaggle_types import TERMINAL_STATES, KernelRef, LogLine, OwnItem, PushSpec, Quota
 from kgpu.redact import redact
 
 T = TypeVar("T")
 
 LIST_PAGE_SIZE = 100  # the most Kaggle's list calls return per page
-
-
-@dataclass(frozen=True)
-class OwnItem:
-    kind: str  # "notebook" | "dataset"
-    ref: str  # owner/slug
-    updated: str  # YYYY-MM-DD, or "" when Kaggle did not say
-    size_bytes: int | None  # datasets only
 
 
 def _when(value: Any) -> str:
@@ -85,58 +77,6 @@ def backoff_delay(attempt: int, base: float = RETRY_BASE_S, cap: float = RETRY_C
 
 # ---------------------------------------------------------------------------------------------------------------
 # Result types
-
-
-@dataclass(frozen=True)
-class Quota:
-    used: timedelta
-    allowed: timedelta
-    reserved: timedelta  # held by currently running sessions
-    refresh_at: datetime  # timezone-aware, UTC
-
-    @property
-    def remaining(self) -> timedelta:
-        return max(timedelta(0), self.allowed - self.used)
-
-
-@dataclass(frozen=True)
-class KernelRef:
-    owner: str
-    slug: str
-
-    def __str__(self) -> str:
-        return f"{self.owner}/{self.slug}"
-
-    @property
-    def url(self) -> str:
-        return f"https://www.kaggle.com/code/{self.owner}/{self.slug}"
-
-
-@dataclass(frozen=True)
-class PushSpec:
-    """Everything needed to save and run one version of a script notebook."""
-
-    ref: KernelRef
-    code: str
-    gpu: bool
-    internet: bool = True
-    timeout_s: int | None = None
-    dataset_sources: list[str] = field(default_factory=list)
-    kernel_sources: list[str] = field(default_factory=list)
-    competition_sources: list[str] = field(default_factory=list)
-    model_sources: list[str] = field(default_factory=list)
-    docker_image: str | None = None  # pin an exact image (used within a chain)
-
-
-@dataclass(frozen=True)
-class LogLine:
-    index: int  # position in the session's log stream, starting at 0
-    stream: str  # "stdout" or "stderr"
-    text: str
-    time: float | None  # seconds since session start, when Kaggle provides it
-
-
-TERMINAL_STATES = frozenset({"COMPLETE", "ERROR", "CANCEL_ACKNOWLEDGED"})
 
 
 # ---------------------------------------------------------------------------------------------------------------

@@ -60,11 +60,12 @@ def test_run_takes_a_script_or_a_module() -> None:
     assert code == 0 and args.path == "train.py" and args.module is None
 
 
-@pytest.mark.parametrize("argv", [["run"], ["run", "train.py", "-m", "pkg.train"]])
-def test_run_needs_exactly_one_of_script_and_module(argv: list[str]) -> None:
+def test_run_needs_a_script_or_a_module() -> None:
     with pytest.raises(SystemExit) as exc:
-        _parsed(argv)
+        _parsed(["run"])
     assert exc.value.code == 2
+    code, args = _parsed(["run", "train.py", "-m", "x"])  # after the script's name, -m is the script's own
+    assert code == 0 and args.module is None and args.script_args == ["-m", "x"]
 
 
 def test_the_run_records_its_module(tmp_path: Path) -> None:
@@ -93,7 +94,7 @@ def test_doctor_says_how_runs_will_be_shown(
                             allowed=SimpleNamespace(total_seconds=lambda: 108000.0))  # fmt: skip
     monkeypatch.setattr(cli, "_connect", lambda rep: SimpleNamespace(username="alice", quota=lambda: quota))
     assert cli.main(["doctor", "--plain"]) == 0
-    assert "output: plain lines" in capsys.readouterr().err  # pytest's stdout is not a terminal
+    assert "- plain lines" in capsys.readouterr().out  # pytest's stdout is not a terminal
 
 
 def test_version_is_the_sweep_release() -> None:

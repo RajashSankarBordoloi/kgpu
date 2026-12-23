@@ -13,8 +13,14 @@ All notable changes to kgpu are recorded here. The format follows
 - `kgpu runs` shows when each run started, its script and settings, its result or the kind of error, its time and its
   GPU hours. Runs that ended since you last looked are brought up to date.
 - `kgpu try train.py` tests a script for free, without a GPU. It replaces `kgpu run --smoke`, which still works.
-- A mistake on the command line gets a way out: the nearest command or option, the right place for your script's own
-  arguments, or the script you probably meant.
+- Your script's arguments no longer need `--`: `kgpu run train.py --epochs 5 --time 2h` gives `--epochs 5` to the script
+  and takes `--time 2h`. If an option looks like a mistyped one of kgpu's and your code does not have it, kgpu asks
+  instead of passing it on. If both have an option of the same name, kgpu takes it and says so; after `--` it goes to
+  the script, as before.
+- A mistake on the command line gets a way out: the nearest command or option, kgpu's name for a command that other
+  tools call `list` or `cancel`, or the script you probably meant.
+- `kgpu pull 12 "*.pt"` downloads only some files, and `kgpu stop 12 13` stops several runs.
+- Times can be written as `30min`, `2 hours`, `1.5h` or `1:30:00`.
 - `kgpu runs 12` shows one run: the command as you typed it, the error and the line of your code it came from, how busy
   the GPUs were, which files changed since the run before, and for a sweep its table and why experiments failed.
 
@@ -28,6 +34,8 @@ All notable changes to kgpu are recorded here. The format follows
   time used, each GPU and your metrics. The end says how it went, what it cost, where the results are and what to do
   next; a failure ends with its error and the line of your code. Advice such as "One GPU is idle" stays at the end.
 - `kgpu` and `kgpu --help` show the commands in groups, the everyday ones first. Rare options are listed apart.
+- `--time 90` is refused: kgpu took it for 90 seconds. Write `90m` or `90s`.
+- `kgpu quota` and `kgpu doctor` answer in plain sentences.
 - `kgpu status` is now `kgpu runs 12`. The old name still works.
 - Options must be written in full: `--t 5` is no longer taken for `--time 5`.
 - What your program writes to stderr (progress bars, warnings) is no longer red.
@@ -42,6 +50,7 @@ All notable changes to kgpu are recorded here. The format follows
 
 ### Fixed
 
+- `kgpu compare 12` printed nothing when the run had not reported anything yet.
 - A few digits, as in `kgpu stop 2`, could match the start of a run id. They now always mean a run's number.
 - Two kgpu commands on the same run at the same time, such as `kgpu runs` while another window follows it, could undo
   each other's changes to its record or damage its saved log.

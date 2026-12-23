@@ -40,7 +40,24 @@ GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
 )  # fmt: skip
 ABOUT = {name: text for _, commands in GROUPS for name, text in commands}
 SCRIPTS = (".py", ".ipynb")
-WITH_SCRIPT = ("run", "try")  # these start the user's script, so they take its arguments after --
+WITH_SCRIPT = ("run", "try")  # these start the user's script, so they take its arguments, too
+OTHER_NAMES = {  # what other tools call it
+    **dict.fromkeys(("list", "ls", "ps", "history", "show", "info", "jobs", "results"), "runs"),
+    **dict.fromkeys(("cancel", "kill", "abort", "terminate"), "stop"),
+    **dict.fromkeys(("watch", "follow", "resume", "connect"), "attach"),
+    **dict.fromkeys(("download", "fetch", "get", "sync"), "pull"),
+    **dict.fromkeys(("test", "check", "smoke", "dryrun"), "try"),
+    **dict.fromkeys(("train", "start", "launch", "submit", "exec", "push", "rerun"), "run"),
+    **dict.fromkeys(("delete", "remove", "rm", "cleanup"), "clean"),
+    **dict.fromkeys(("signin", "auth"), "login"), **dict.fromkeys(("whoami", "config"), "doctor"),
+    **dict.fromkeys(("log", "output"), "logs"), **dict.fromkeys(("ssh", "terminal", "console"), "shell"),
+    **dict.fromkeys(("new", "create"), "init"), **dict.fromkeys(("usage", "hours"), "quota"),
+}  # fmt: skip
+OPTION_NAMES = {  # not kgpu's names, but likely meant for kgpu unless the script has such an option
+    "--cpu": "--gpus 0 (or kgpu try)", "--timeout": "--time", "--time-limit": "--time", "--background": "--detach",
+}  # fmt: skip
+LISTS = ("--data", "--pull", "--exclude", "--secret")  # one value each time: a second word is a mistake
+LAUNCHERS = ("python", "python3", "torchrun", "accelerate", "uv", "py")
 
 TITLE = "Train on Kaggle's free GPUs from your terminal."
 FIRST_STEPS = (
@@ -50,7 +67,7 @@ FIRST_STEPS = (
     ("kgpu runs", "what you ran, the results, the cost"),
 )
 RUN_EXAMPLES = """examples:
-  kgpu run train.py -- --epochs 5     what follows -- goes to your script
+  kgpu run train.py --epochs 5        kgpu takes its own options, your script gets the rest
   kgpu run train.py --time 2h         use at most 2 GPU hours
   kgpu run train.py --data ./data     upload a folder once; the job finds it at $KGPU_DATA
   kgpu run train.py --detach          start it and return; kgpu attach watches it later
@@ -161,16 +178,22 @@ def build() -> Parser:
     sp = add("compare", "[RUN ...]")
     sp.add_argument("runs", nargs="*", metavar="RUN", help="run numbers (default: this project's newest sweep)")
     sp.add_argument("--file", default="sweep.toml", help="where [result] says what to rank by (default: sweep.toml)")
-    for name in ("attach", "logs", "pull", "stop", "status"):
+    for name in ("attach", "logs", "status"):
         sp = add(name, "[RUN]", "Now called kgpu runs 12." if name == "status" else "")
         sp.add_argument("run", nargs="?", metavar="RUN", help=f"{RUN_HELP} (default: the newest)")
-        if name in ("attach", "pull"):
+        if name == "attach":
             _results(sp)
-        if name == "stop":
-            sp.add_argument("--yes", action="store_true", help="do not ask")
+    sp = add("pull", "[RUN] [FILES ...]", 'Download a run\'s results again, or only some: kgpu pull 12 "*.pt"')
+    sp.add_argument("words", nargs="*", metavar="RUN FILES",
+                    help=f'{RUN_HELP} (default: the newest); then which files, e.g. "*.pt" (default: all)')  # fmt: skip
+    sp.add_argument("--exclude", action="append", metavar="FILES", help="do not download these")
+    sp.add_argument("--pull", action="append", help=argparse.SUPPRESS)  # until 0.7.0 the way to name the files
+    sp = add("stop", "[RUN ...]")
+    sp.add_argument("runs", nargs="*", metavar="RUN", help="run numbers, see `kgpu runs` (default: the newest)")
+    sp.add_argument("--yes", "-y", action="store_true", help="do not ask")
     sp = add("runs", "[RUN]", "All runs of this project with result and cost, or one run in detail: kgpu runs 12.")
     sp.add_argument("run", nargs="?", metavar="RUN", help=RUN_HELP)
-    sp.add_argument("--all", action="store_true", help="every run, not only the newest ones")
+    sp.add_argument("--all", "-a", action="store_true", help="every run, not only the newest ones")
     sp = add("shell", about="A terminal on a Kaggle machine. It uses GPU time while it is open.")
     sp.add_argument("--gpus", type=int, choices=(0, 2), default=2, help="0: no GPU, free. 2: both GPUs (default)")
     sp = add("init", "[FOLDER]", "Start a project: a fast example train.py and a kgpu.toml that explains the settings.")
@@ -191,7 +214,7 @@ def _sentence(text: str) -> str:
 
 
 def _script(sp: argparse.ArgumentParser) -> None:
-    sp.usage = f"{sp.prog} SCRIPT [options] [-- the script's own arguments]"
+    sp.usage = f"{sp.prog} SCRIPT [options and your script's own arguments]"
     sp.add_argument("path", nargs="?", metavar="SCRIPT", help="a .py file or notebook of this project")
     sp.add_argument("-m", "--module", metavar="MODULE", help="a module instead, as in python -m pkg.train")
 
@@ -224,7 +247,6 @@ def _job(group: argparse._ArgumentGroup) -> None:
 
 
 def parse(argv: Sequence[str]) -> argparse.Namespace:
-    """Everything after the first "--" belongs to the user's script, untouched; kgpu reads only what comes before."""
     argv = list(argv)
     if not argv:
         say(start())
@@ -234,27 +256,93 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     if argv[0] in ("-h", "--help"):
         say(overview())
         raise SystemExit(0)
-    if argv[0] == "--version":
+    if argv[0] in ("--version", "-V", "-v", "version"):
         print(f"kgpu {__version__}")
         raise SystemExit(0)
     typed = quoted(["kgpu", *argv])
-    script_args: list[str] = []
-    dashes = "--" in argv
-    if dashes:
-        cut = argv.index("--")
-        argv, script_args = argv[:cut], argv[cut + 1 :]
     parser = build()
-    _check_command(argv, script_args, _subparsers(parser))
-    args, unknown = parser.parse_known_args(argv)
-    if unknown:
-        _unknown(args, argv, unknown, script_args, _subparsers(parser)[args.command])
-    if script_args and args.command not in WITH_SCRIPT:
-        fail("arguments after -- are only for `kgpu run` and `kgpu try`.")
-    if args.command in WITH_SCRIPT and bool(args.path) == bool(args.module):
-        name = args.command
-        fail("a script or -m MODULE, not both." if args.path else f"which script? For example: kgpu {name} train.py")
-    args.script_args, args.typed = script_args, typed
+    known = _subparsers(parser)
+    _check_command(argv, known)
+    name = argv[0]
+    if name in WITH_SCRIPT:
+        ours, script_args, doubtful, taken = split(name, argv[1:], known[name])
+        args = parser.parse_args([name, *ours])
+        if not (args.path or args.module):
+            fail(f"which script? For example: kgpu {name} train.py")
+        args.script_args, args.doubtful, args.taken = script_args, doubtful, taken
+    else:
+        if "--" in argv:
+            fail("-- is only for the script's arguments, in `kgpu run` and `kgpu try`.")
+        args, unknown = parser.parse_known_args(argv)
+        if unknown:
+            _unknown(name, args, unknown, known[name])
+    args.typed = typed
     return args
+
+
+def split(
+    command: str, words: Sequence[str], sp: argparse.ArgumentParser
+) -> tuple[list[str], list[str], list[tuple[str, str]], list[str]]:
+    """Whose is each word of `kgpu run ...`? kgpu takes its own options wherever they stand; every other word after the
+    script, and everything after "--", goes to the script in the given order.
+    -> (kgpu's words, the script's words, options that look like a mistyped one of kgpu's: (option, kgpu's),
+    kgpu's options that stood after the script: it could have one of the same name)."""
+    takes_value = {o: a.nargs != 0 for a in sp._actions for o in a.option_strings}
+    ours: list[str] = []
+    theirs: list[str] = []
+    doubtful: list[tuple[str, str]] = []
+    taken: list[str] = []
+    script, at = False, 0
+    while at < len(words):
+        word, at = words[at], at + 1
+        name, has_value = word.split("=", 1)[0], "=" in word
+        if word == "--":
+            theirs += words[at:]
+            break
+        if name in takes_value and not (script and name == "-m"):
+            ours.append(word)
+            script = script or name in ("-m", "--module")
+            if script and name.startswith("--"):
+                taken.append(name)
+            if takes_value[name] and not has_value and at < len(words) and not words[at].startswith("-"):
+                ours.append(words[at])
+                at += 1
+                if name in LISTS and script and at < len(words) and not words[at].startswith("-"):
+                    fail(f"{name} takes one value at a time, but {quoted(words[at - 1 : at + 1])} are two.",
+                         f"Repeat it: {name} {quoted([words[at - 1]])} {name} {quoted([words[at]])}",
+                         "(* in quotes, or the shell replaces it by file names). "
+                         "Your script's own words go right after its name.")  # fmt: skip
+        elif script:
+            theirs.append(word)
+            if name.startswith("--") and (meant := _meant(name, sp)):
+                doubtful.append((name, meant))
+        elif word.startswith("-"):
+            meant = _meant(name, sp)
+            fail(f"{name} is not an option of kgpu." + (f" Did you mean {meant}?" if meant else ""),
+                 "Your script's own options go after its name:", f"  kgpu {command} train.py {name} ...")  # fmt: skip
+        elif word in LAUNCHERS and at < len(words):
+            found = next((i for i in range(at, len(words)) if Path(words[i]).suffix in SCRIPTS), None)
+            rest = list(words[found:]) if found is not None else ["train.py", "..."]
+            fail(f"leave out {word}: kgpu chooses how to start your script.", f"  {quoted(['kgpu', command, *rest])}")
+        else:
+            script = True
+            ours.append(word)
+    return ours, theirs, doubtful, taken
+
+
+def _meant(option: str, sp: argparse.ArgumentParser) -> str | None:
+    """The kgpu option this one is probably a mistyped form of."""
+    visible = [o for a in sp._actions if a.help != argparse.SUPPRESS for o in a.option_strings if o.startswith("--")]
+    return OPTION_NAMES.get(option) or next((o for o in visible if one_slip(option, o)), None)
+
+
+def one_slip(a: str, b: str) -> bool:
+    """Whether one letter more, less or different, or two swapped neighbours, separate the two."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    at = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
+    x, y = a[at:], b[at:]
+    return x[1:] == y or x == y[1:] or x[1:] == y[1:] or (x[:2] == y[:2][::-1] and x[2:] == y[2:])
 
 
 def quoted(words: Sequence[str]) -> str:
@@ -266,47 +354,29 @@ def _subparsers(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentP
     return dict(action.choices)
 
 
-def _check_command(argv: Sequence[str], script_args: list[str], known: dict[str, argparse.ArgumentParser]) -> None:
-    name = argv[0] if argv else ""
+def _check_command(argv: Sequence[str], known: dict[str, argparse.ArgumentParser]) -> None:
+    name = argv[0]
     if name in known:
         return
-    if name.startswith("-") or not name:
+    if name.startswith("-"):
         fail("the command comes first, for example: kgpu run train.py", "`kgpu` shows the commands.")
     if Path(name).suffix in SCRIPTS:
-        ours = [o for action in known["run"]._actions for o in action.option_strings]
-        rest = list(argv[1:])
-        if rest and rest[0].split("=", 1)[0] not in ours:  # they are the script's own
-            rest = ["--", *rest, *script_args]
-        elif script_args:
-            rest += ["--", *script_args]
-        fail(f"{name} needs a command before it. Did you mean this?", f"  {quoted(['kgpu', 'run', name, *rest])}")
-    near = difflib.get_close_matches(name, list(ABOUT), n=1, cutoff=0.6)
-    fail(f'there is no command "{name}".' + (f" Did you mean `kgpu {near[0]}`?" if near else ""),
+        fail(f"{name} needs a command before it. Did you mean this?", f"  {quoted(['kgpu', 'run', *argv])}")
+    near = OTHER_NAMES.get(name.lower()) or next(
+        iter(difflib.get_close_matches(name, list(ABOUT), n=1, cutoff=0.6)), ""
+    )
+    fail(f'there is no command "{name}".' + (f" Did you mean `kgpu {near}`: {ABOUT[near]}?" if near else ""),
          "`kgpu` shows the commands.")  # fmt: skip
 
 
-def _unknown(
-    args: argparse.Namespace, argv: Sequence[str], unknown: list[str], script_args: list[str],
-    sp: argparse.ArgumentParser,
-) -> NoReturn:  # fmt: skip
+def _unknown(name: str, args: argparse.Namespace, unknown: list[str], sp: argparse.ArgumentParser) -> NoReturn:
     first = unknown[0]
     option = first.split("=", 1)[0]
-    own = [o for action in sp._actions for o in action.option_strings if action.help != argparse.SUPPRESS]
+    if name == "logs" and option in ("-f", "--follow"):
+        fail("`kgpu attach` is the command that follows a run.")
+    if name == "runs" and args.run and not first.startswith("-"):
+        fail("one run at a time.", f"To see several side by side: kgpu compare {quoted([args.run, *unknown])}")
+    said = f"{option} is not an option of `kgpu {name}`." if first.startswith("-") else f'"{first}" is one too many.'
+    own = [o for a in sp._actions if a.help != argparse.SUPPRESS for o in a.option_strings]
     near = difflib.get_close_matches(option, own, n=1, cutoff=0.75) if option.startswith("--") else []
-    if args.command not in WITH_SCRIPT:
-        said = (
-            f"{option} is not an option of `kgpu {args.command}`."
-            if first.startswith("-")
-            else f'"{first}" is one too many.'
-        )
-        fail(said + (f" Did you mean {near[0]}?" if near else ""), f"`kgpu {args.command} --help` shows what there is.")
-    said = f"{option} is not an option of kgpu." if first.startswith("-") else f'"{first}" is not something kgpu knows.'
-    lines = [f"Did you mean {near[0]}?"] if near else []
-    whose = args.path if args.path and Path(args.path).suffix in SCRIPTS else "your script"
-    lines.append(f"If it belongs to {whose}, put it after two dashes:")
-    at = len(argv) - len(unknown)
-    if list(argv[at:]) == unknown:  # all at the end: the whole command can be shown as it should be
-        lines.append(f"  {quoted(['kgpu', *argv[:at], '--', *unknown, *script_args])}")
-    else:
-        lines.append(f"  kgpu {args.command} SCRIPT [kgpu's options] -- {quoted(unknown[:1])} ...")
-    fail(said, *lines)
+    fail(said + (f" Did you mean {near[0]}?" if near else ""), f"`kgpu {name} --help` shows what there is.")

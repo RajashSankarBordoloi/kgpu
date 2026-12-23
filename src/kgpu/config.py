@@ -9,6 +9,7 @@ path from, so the same name must not also configure the client.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
@@ -168,20 +169,25 @@ def settings_template() -> str:
     return "\n".join(lines) + "\n"
 
 
+_PART = re.compile(r"(\d+(?:\.\d+)?)\s*(h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)(?![a-z])\s*")
+_SECONDS = {"h": 3600, "m": 60, "s": 1}
+
+
 def parse_duration(text: str) -> int:
-    """'90s', '45m', '2h', '1h30m' or plain seconds -> seconds."""
-    total, number = 0, ""
-    units = {"s": 1, "m": 60, "h": 3600}
-    for ch in text.strip().lower():
-        if ch.isdigit():
-            number += ch
-        elif ch in units and number:
-            total += int(number) * units[ch]
-            number = ""
-        else:
-            raise UsageError(f"Cannot read duration {text!r}.", "Examples: 90s, 45m, 2h, 1h30m.")
-    if number:
-        total += int(number)
-    if total <= 0:
-        raise UsageError(f"Duration {text!r} must be positive.")
-    return total
+    """'2h', '45m', '1h30m', '1.5 hours', '1:30:00' -> seconds. A bare number is refused: 90 could be meant as
+    minutes, and taken as seconds it would stop the run after a minute and a half."""
+    given = text.strip().lower()
+    examples = "Examples: 45m, 2h, 1h30m."
+    if re.fullmatch(r"\d+(\.\d+)?", given):
+        raise UsageError(f"{given} what? Write {given}m for minutes, or {given}s for seconds.", examples)
+    if clock := re.fullmatch(r"(\d+):([0-5]\d):([0-5]\d)", given):
+        total = float(int(clock[1]) * 3600 + int(clock[2]) * 60 + int(clock[3]))
+    else:
+        total, at = 0.0, 0
+        while part := _PART.match(given, at):
+            total, at = total + float(part[1]) * _SECONDS[part[2][0]], part.end()
+        if at != len(given) or not at:
+            raise UsageError(f"Cannot read the time {text!r}.", examples)
+    if total < 1:
+        raise UsageError(f"The time {text!r} must be longer than nothing.", examples)
+    return round(total)

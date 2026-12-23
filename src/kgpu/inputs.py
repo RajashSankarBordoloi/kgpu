@@ -25,12 +25,14 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kgpu.errors import KaggleRefusedError, UsageError
 from kgpu.files import atomic_write_text
-from kgpu.kaggle_client import Kaggle
 from kgpu.packing import excluded
+
+if TYPE_CHECKING:
+    from kgpu.kaggle_client import Kaggle
 
 UPLOAD_THREADS = 8
 READY_TIMEOUT_S = 1800.0  # Kaggle processes a new dataset version before it can be mounted (17 s for a small one)

@@ -187,7 +187,7 @@ def test_a_run_that_ended_meanwhile_is_brought_up_to_date(store: runs.RunStore) 
 
     record = _add(store, IDS[0], state="RUNNING", exit_code=None, session_s=None, history=[])
     kaggle = Kaggle()
-    assert runs.bring_up_to_date(kaggle, store, [record]) == []  # type: ignore[arg-type]
+    assert runs.bring_up_to_date(kaggle, store, [record]) == {}  # type: ignore[arg-type]
     after = store.find("1")
     assert (after.state, after.exit_code, after.session_s, after.log_read) == ("COMPLETE", 0, 60.0, True)
     assert overview.outcome(after, store.read_log(after.run_id)).text == "loss 0.5432"

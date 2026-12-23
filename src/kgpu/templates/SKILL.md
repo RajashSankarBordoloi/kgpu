@@ -26,12 +26,13 @@ kgpu packs the project folder, runs a script on Kaggle and brings the outputs ba
 ```
 kgpu quota                                            # hours left this week
 kgpu try train.py --plain                             # free test without a GPU, at most 5 minutes
-kgpu run train.py --time 1h --detach --plain -- --epochs 5
+kgpu run train.py --epochs 5 --time 1h --detach --plain
 kgpu runs 12 --json                                   # the state of run 12, without waiting
 kgpu attach --plain                                   # follow it; when it is over: outputs and result
 ```
 
-- Arguments for the script go after `--`.
+- kgpu takes its own options, the script gets all others. If both have one of the same name (often `--data`), write
+  the script's after `--`. The first line of a run shows what the script gets.
 - Use `--detach` for GPU runs. A run can wait in Kaggle's queue for minutes or hours, and following it blocks. Waiting
   in the queue costs nothing. Check `kgpu runs 12 --json` (with the run's own number) now and then, not every few seconds.
 - When `state` is `COMPLETE` or `ERROR`, run `kgpu attach --plain` once: it downloads the outputs to
