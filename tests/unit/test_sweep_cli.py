@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from kgpu import cli, runs
+from kgpu.config import Settings
 
 SWEEP_TOML = """script = "train.py"
 
@@ -31,12 +32,23 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+def _saved(store: runs.RunStore, run_id: str, **more: Any) -> runs.RunRecord:
+    fields: dict[str, Any] = {
+        "run_id": run_id, "notebook": "alice/kgpu-x", "version": 7, "entry": "train.py", "args": [], "gpu": True,
+        "launch": "sweep", "nproc": 2, "launch_reason": "", "time_limit_s": 3600, "bundle_sha256": "",
+        "bundle_files": {},
+    }  # fmt: skip
+    record = runs.RunRecord(**{**fields, **more})
+    store.save(record)
+    return record
+
+
 def _fake_submit(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     submitted: list[Any] = []
 
     def submit(kaggle: Any, store: Any, prepared: Any, settings: Any, parent: Any = None) -> SimpleNamespace:
         submitted.append(prepared)
-        return SimpleNamespace(run_id="20261221-000000-aaaa", version=7, quota_left_s=None)
+        return _saved(store, "20261221-000000-aaaa")
 
     monkeypatch.setattr(runs, "submit", submit)
     return submitted
@@ -87,23 +99,86 @@ def test_missing_sweep_file_is_a_usage_error(
     assert "sweep.toml not found" in capsys.readouterr().err
 
 
+SWEEP_LOG = "".join(
+    "[stdout] KGPU " + json.dumps({"v": 1, "t": 1.0, **event}, separators=(",", ":")) + "\n"
+    for event in (
+        {"type": "phase", "name": "run", "experiments": ["lr-1e-3", "lr-3e-4"]},
+        {"type": "start", "cmd": ["python", "train.py", "--lr", "1e-3"], "experiment": "lr-1e-3", "gpu": 0},
+        {"type": "start", "cmd": ["python", "train.py", "--lr", "3e-4"], "experiment": "lr-3e-4", "gpu": 1},
+        {"type": "metric", "step": 5, "values": {"loss": 0.25}, "experiment": "lr-1e-3"},
+        {"type": "experiment_end", "experiment": "lr-1e-3", "exit": 0, "seconds": 61, "waiting": 0},
+        {"type": "experiment_end", "experiment": "lr-3e-4", "exit": 3, "seconds": 2, "waiting": 0},
+        {"type": "done", "exit": 1, "seconds": 70},
+    )
+)
+
+
+def _logged_follow(monkeypatch: pytest.MonkeyPatch, code: int, dest: Path) -> None:
+    def follow(kaggle: Any, store: Any, record: Any, rep: Any, root: Any, settings: Any) -> tuple[int, Path]:
+        store.log_path(record.run_id).write_text(SWEEP_LOG, encoding="utf-8")
+        record.outputs_dir = str(dest)
+        store.save(record)
+        return code, dest
+
+    monkeypatch.setattr(cli, "_follow_to_end", follow)
+
+
 def test_each_experiments_result_is_printed(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     dest = project / "out"
     dest.mkdir()
-    manifest = {
-        "experiments": {
-            "lr-1e-3": {"exit_code": 0, "args": ["--lr", "1e-3"], "gpu": 0},
-            "lr-3e-4": {"exit_code": 3, "args": ["--lr", "3e-4"], "gpu": 1},
-        }
-    }
-    (dest / "kgpu_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     _fake_submit(monkeypatch)
-    _fake_follow(monkeypatch, 1, dest)
+    _logged_follow(monkeypatch, 1, dest)
     assert cli.main(["sweep", "--plain"]) == 1
-    out = capsys.readouterr().out
-    assert "exit 0" in out and "exit 3" in out and "lr-3e-4" in out
+    lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    assert "experiment last loss time ended args" in lines
+    assert "lr-1e-3 0.25 1 min done --lr 1e-3" in lines and "lr-3e-4 - 2 s exit 3 --lr 3e-4" in lines
+    assert (dest / "results.csv").read_text(encoding="utf-8").splitlines()[1] == "lr-1e-3,0.25,1 min,done,--lr 1e-3"
+
+
+def test_a_sweep_queued_again_without_its_gpus_is_followed(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_submit(monkeypatch)
+    seen: list[str] = []
+
+    def follow(kaggle: Any, store: Any, record: Any, rep: Any, root: Any, settings: Any) -> tuple[int, None]:
+        seen.append(record.run_id)
+        if len(seen) == 1:
+            _saved(store, "20261221-000100-bbbb", gpu_attempt=2, gpu_retries=2)
+            record.successor, record.handoff = "20261221-000100-bbbb", {"retry": True, "ok": True}
+            return 1, None
+        store.log_path(record.run_id).write_text(SWEEP_LOG, encoding="utf-8")
+        return 1, None
+
+    monkeypatch.setattr(cli, "_follow_to_end", follow)
+    assert cli.main(["sweep", "--plain"]) == 1
+    assert seen == ["20261221-000000-aaaa", "20261221-000100-bbbb"]
+    assert "lr-1e-3" in capsys.readouterr().out
+
+
+def test_compare_shows_the_newest_sweep_without_kaggle(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "_connect", lambda rep: pytest.fail("compare needed Kaggle for a finished run"))
+    store = runs.RunStore(project, Settings())
+    _saved(store, "20261221-000000-aaaa", state="ERROR")
+    store.log_path("20261221-000000-aaaa").write_text(SWEEP_LOG, encoding="utf-8")
+    _saved(store, "20261222-000000-cccc", state="COMPLETE", launch="python")  # newer, but no sweep
+    with (project / "sweep.toml").open("a", encoding="utf-8") as fh:
+        fh.write('\n[result]\nname = "loss"\nbest = "min"\n')
+    assert cli.main(["compare", "--plain"]) == 0
+    assert "best loss" in capsys.readouterr().out
+    assert cli.main(["compare", "--json"]) == 0
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    (result,) = [r for r in records if r["kind"] == "result"]
+    assert result["results"][0]["experiment"] == "lr-1e-3" and result["results"][0]["best loss"] == "0.25"
+
+
+def test_compare_without_a_sweep_says_what_to_do(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["compare", "--plain"]) == 2
+    assert "kgpu compare <run> <run>" in capsys.readouterr().err
 
 
 def test_chain_is_not_a_sweep_option(project: Path, capsys: pytest.CaptureFixture[str]) -> None:

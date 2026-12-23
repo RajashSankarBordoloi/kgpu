@@ -13,10 +13,14 @@ All notable changes to kgpu are recorded here. The format follows
   says how each one ended, or why it did not run.
 - While a sweep runs, kgpu shows which experiments run on which GPU, how far they are, their newest `kgpu.log()` values,
   and how many are done, failed or waiting. With `total_steps`, each gets its own finish time.
+- A sweep ends with a table of its results, also saved as `results.csv`. A `[result]` table in `sweep.toml` says which
+  value ranks it; with a pattern, kgpu also reads values that a script only prints. `kgpu compare` shows the table again,
+  or puts several runs into one.
 
 ### Changed
 
 - When a sweep's experiment ends, the project files it did not change are removed from its output folder.
+- A sweep that Kaggle starts without its GPUs is still followed after it queued itself again.
 - Values logged with `kgpu.log()` in a sweep are shown like in a normal run, not as raw JSON.
 - Experiment names must differ in more than upper and lower case: they are folder names.
 

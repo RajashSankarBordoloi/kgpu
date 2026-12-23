@@ -730,6 +730,12 @@ def read_whole_log(kaggle: Kaggle, store: RunStore, record: RunRecord) -> None:
     store.save(record)
 
 
+def log_complete(store: RunStore, record: RunRecord) -> bool:
+    """Whether the saved log goes to the job's end."""
+    log = store.log_path(record.run_id)
+    return log.is_file() and f'"type":"{EventType.DONE}"' in log.read_text(encoding="utf-8", errors="replace")
+
+
 def latest_link(kaggle: Kaggle, store: RunStore, record: RunRecord) -> RunRecord:
     """Walk a chain from this run to its newest known run (the jobs push their successors themselves)."""
     while True:

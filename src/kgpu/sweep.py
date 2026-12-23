@@ -9,10 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from kgpu.errors import UsageError
+from kgpu.results import ResultSpec
 
 MIN_EXPERIMENTS, MAX_EXPERIMENTS = 2, 100
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
-_TOP_KEYS = {"script", "experiment"}
+_TOP_KEYS = {"script", "experiment", "result"}
+_RESULT_KEYS = {"name", "best", "pattern"}
 _EXPERIMENT_KEYS = {"name", "args"}
 _USAGE = "Usage: kgpu sweep sweep.toml (see the sweep section of the README)"
 
@@ -27,6 +29,7 @@ class Experiment:
 class SweepFile:
     script: str
     experiments: tuple[Experiment, ...]
+    result: ResultSpec | None = None
 
 
 def _experiment(table: Any, index: int) -> Experiment:
@@ -48,6 +51,32 @@ def _experiment(table: Any, index: int) -> Experiment:
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
         raise UsageError(f"'args' in {where} must be a list of strings.", _USAGE)
     return Experiment(name=name, args=tuple(args))
+
+
+def _result(table: Any) -> ResultSpec:
+    usage = 'e.g. name = "val_loss" and best = "min" (see the sweep section of the README)'
+    if not isinstance(table, dict):
+        raise UsageError("[result] must be a table.", usage)
+    for key in table:
+        if key not in _RESULT_KEYS:
+            raise UsageError(f"Unknown key '{key}' in [result].", f"Allowed keys: {', '.join(sorted(_RESULT_KEYS))}.")
+    name, best, pattern = table.get("name"), table.get("best"), table.get("pattern")
+    if not isinstance(name, str) or not name:
+        raise UsageError("[result] needs a name: the value that decides.", usage)
+    if best not in ("min", "max"):
+        raise UsageError(f"[result] needs best = \"min\" or best = \"max\" (got {best!r}).",
+                         "Say whether a lower or a higher value is better: kgpu does not guess it.")  # fmt: skip
+    if pattern is None:
+        return ResultSpec(name, best)
+    try:
+        compiled = re.compile(pattern if isinstance(pattern, str) else "")
+    except re.error as exc:
+        raise UsageError(f"[result]'s pattern is not a valid regular expression: {exc}", usage) from None
+    if "value" not in compiled.groupindex and (compiled.groups != 1 or "step" in compiled.groupindex):
+        raise UsageError("[result]'s pattern needs one pair of brackets around the number, or a group called value.",
+                         r"e.g. pattern = 'val loss ([\d.]+)', or 'step (?P<step>\d+): val loss (?P<value>[\d.]+)'"
+                         )  # fmt: skip
+    return ResultSpec(name, best, compiled)
 
 
 def read_sweep_file(path: Path) -> SweepFile:
@@ -79,4 +108,6 @@ def read_sweep_file(path: Path) -> SweepFile:
             f"Experiment names must be unique, also without looking at upper and lower case ({', '.join(repeated)}).",
             "The name is the folder of the experiment's outputs.",
         )
-    return SweepFile(script=script, experiments=experiments)
+    return SweepFile(
+        script=script, experiments=experiments, result=_result(data["result"]) if "result" in data else None
+    )

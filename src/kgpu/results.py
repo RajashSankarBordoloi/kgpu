@@ -1,0 +1,182 @@
+"""The table of a sweep's results (`kgpu compare`, and at the end of `kgpu sweep`), read from the run's saved log.
+
+Which value counts, and whether lower or higher is better, only the user knows: sweep.toml's [result] table says it.
+Without it the table shows each experiment's newest values in the sweep's order, and ranks nothing. Because the log is
+read afterwards, [result] can be added or changed when a sweep is long over.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import math
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Any
+
+from kgpu.events import parse_event
+from kgpu.progress import duration
+from kgpu.protocol import EventType
+
+NEWEST_SHOWN = 4  # without [result]: how many of the logged values the table shows
+
+
+@dataclass(frozen=True)
+class ResultSpec:
+    """sweep.toml's [result]: a value the program gives to kgpu.log(), or with `pattern` one it prints."""
+
+    name: str
+    best: str  # "min" or "max"
+    pattern: re.Pattern[str] | None = None
+
+
+@dataclass
+class Row:
+    name: str
+    run: str = ""
+    args: str = ""
+    ended: str = "still running"
+    ok: bool = False
+    seconds: float | None = None
+    newest: dict[str, float] = field(default_factory=dict)  # every value it logged: the last one
+    series: list[tuple[Any, float]] = field(default_factory=list)  # (step, value) of the result, in order
+    best: float | None = None
+    best_step: Any = None
+
+    @property
+    def last(self) -> float | None:
+        return self.series[-1][1] if self.series else None
+
+
+_LABEL = re.compile(r"\[([A-Za-z0-9][A-Za-z0-9_-]{0,31})\] (.*)", re.DOTALL)
+
+
+def _printed(pattern: re.Pattern[str], text: str) -> Iterable[tuple[Any, float]]:
+    """(step, value) of each match: the group called `value`, or the only group; `step` if there is such a group."""
+    for match in pattern.finditer(text):
+        groups = match.groupdict()
+        try:
+            yield groups.get("step"), float(groups["value"] if "value" in groups else match.group(1))
+        except (TypeError, ValueError):
+            continue  # it matched something that is no number
+
+
+def _take(row: Row, event_data: dict[str, Any], spec: ResultSpec | None) -> None:
+    for key, raw in (event_data.get("values") or {}).items():
+        if not isinstance(raw, int | float):
+            continue
+        row.newest[key] = float(raw)
+        if spec is not None and spec.pattern is None and key == spec.name:
+            row.series.append((event_data.get("step"), float(raw)))
+
+
+def read_rows(log: str, run_id: str, args: list[str], spec: ResultSpec | None = None) -> list[Row]:
+    """One row per experiment of a sweep, or a single row for a normal run, from the run's saved log."""
+    rows: dict[str, Row] = {}
+    single = Row(run_id, run_id, " ".join(args))
+    for raw in log.splitlines():
+        text = raw.split("] ", 1)[1] if raw.startswith(("[stdout] ", "[stderr] ")) else raw
+        label = _LABEL.match(text)
+        row = rows.get(label.group(1)) if label else None
+        if label and row is not None:
+            text = label.group(2)
+        event = parse_event(text)
+        if event is None:
+            if spec is not None and spec.pattern is not None:
+                (row or single).series.extend(_printed(spec.pattern, text))
+            continue
+        d, name = event.data, event.data.get("experiment")
+        if event.type == EventType.PHASE:
+            for waiting in d.get("experiments") or []:
+                rows.setdefault(waiting, Row(waiting, run_id, ended="not run"))
+        elif event.type == EventType.START and name:
+            started = rows.setdefault(name, Row(name, run_id))
+            started.ended, started.args = "still running", " ".join(str(c) for c in (d.get("cmd") or [])[2:])
+        elif event.type == EventType.METRIC:
+            _take(rows.get(str(name), row or single), d, spec)
+        elif event.type == EventType.EXPERIMENT_END and name in rows:
+            one = rows[name]
+            one.seconds, one.ok = d.get("seconds"), d.get("exit") == 0
+            one.ended = (
+                f"not run: {d['not_run']}" if d.get("not_run") else "done" if one.ok else f"exit {d.get('exit')}"
+            )
+        elif event.type == EventType.DONE:
+            single.ok, single.seconds = d.get("exit") == 0, d.get("seconds")
+            single.ended = "done" if single.ok else f"exit {d.get('exit')}"
+            for one in rows.values():  # kgpu before 0.6.0 did not say how each experiment ended
+                if one.ended == "still running":
+                    one.ended, one.ok = "done" if single.ok else "ended", single.ok
+    found = list(rows.values()) or [single]
+    for row in found:
+        _judge(row, spec)
+    return found
+
+
+def _judge(row: Row, spec: ResultSpec | None) -> None:
+    """The best value and its step. The first one, if a value is reached again; never NaN or infinity."""
+    usable = [(step, value) for step, value in row.series if math.isfinite(value)]
+    if spec is not None and usable:
+        row.best_step, row.best = (min if spec.best == "min" else max)(usable, key=lambda pair: pair[1])
+
+
+def ranked(rows: list[Row], spec: ResultSpec | None) -> list[Row]:
+    """Best first with [result], those without a value last; otherwise the given order."""
+    if spec is None:
+        return rows
+    sign = 1 if spec.best == "min" else -1
+    return sorted(rows, key=lambda r: (r.best is None, sign * (r.best or 0.0)))
+
+
+def _number(value: float | None) -> str:
+    return "-" if value is None else f"{value:.5g}"
+
+
+def table(rows: list[Row], spec: ResultSpec | None) -> tuple[list[str], list[list[str]]]:
+    """(column names, cells), for the terminal and results.csv alike."""
+    runs = len({row.run for row in rows}) > 1
+    head = ["experiment"]
+    if spec is not None:
+        steps = any(row.best_step is not None for row in rows)
+        head += [f"best {spec.name}", *(["at step"] if steps else []), "last"]
+    else:
+        logged = list(dict.fromkeys(key for row in rows for key in row.newest))[:NEWEST_SHOWN]
+        head += [f"last {key}" for key in logged]
+    head += ["time", "ended", *(["run"] if runs else []), "args"]
+    cells = []
+    for row in rows:
+        line = [row.name]
+        if spec is not None:
+            line += [_number(row.best), *([str(row.best_step or 0) if row.best is not None else "-"] if steps else []),
+                     _number(row.last)]  # fmt: skip
+        else:
+            line += [_number(row.newest.get(key)) for key in logged]
+        line += [duration(row.seconds) if row.seconds else "-", row.ended, *([row.run] if runs else []), row.args]
+        cells.append(line)
+    return head, cells
+
+
+def as_text(rows: list[Row], spec: ResultSpec | None) -> list[str]:
+    head, cells = table(rows, spec)
+    widths = [max(len(line[i]) for line in (head, *cells)) for i in range(len(head))]
+    return ["  ".join(c.ljust(w) for c, w in zip(line, widths, strict=True)).rstrip() for line in (head, *cells)]
+
+
+def as_csv(rows: list[Row], spec: ResultSpec | None) -> str:
+    out = io.StringIO()
+    head, cells = table(rows, spec)
+    csv.writer(out, lineterminator="\n").writerows([head, *cells])
+    return out.getvalue()
+
+
+def hint(rows: list[Row], spec: ResultSpec | None) -> str | None:
+    """What to say when the result was not found anywhere, or was not chosen."""
+    logged = list(dict.fromkeys(key for row in rows for key in row.newest))
+    if spec is None:
+        return "to rank them, add a [result] table to sweep.toml and run `kgpu compare` (see the README)"
+    if any(row.series for row in rows):
+        return None
+    if spec.pattern is not None:
+        return f"no printed line matches [result]'s pattern: {spec.pattern.pattern}"
+    known = f"logged: {', '.join(logged)}" if logged else "nothing was logged with kgpu.log(); use a pattern instead"
+    return f"no value called {spec.name!r} was logged ({known})"

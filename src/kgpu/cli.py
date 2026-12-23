@@ -424,14 +424,6 @@ def _run_parallel(
     return 0 if all(code == 0 for code in results.values()) and len(results) == len(variants) else 1
 
 
-def _experiment_words(e: dict[str, Any]) -> str:
-    """How a sweep experiment ended, from the job's manifest."""
-    if e["exit_code"] is None:
-        return f"not run: {e.get('not_run')}"
-    took = f" after {duration(e['seconds'])}" if e.get("seconds") else ""
-    return f"exit {e['exit_code']}{took}" + (", stopped by the time limit" if e.get("time_limit_reached") else "")
-
-
 def cmd_sweep(args: argparse.Namespace) -> int:
     """Two experiments of one script, side by side in one Kaggle 2x T4 session: one session, one quota charge.
     Plain labelled lines (JSON with --json); each experiment's line is marked with its name by the job."""
@@ -473,14 +465,67 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     if args.detach:
         rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
         return 0
-    code, dest = _follow_to_end(kaggle, store, record, rep, root, settings)
-    manifest = runs.manifest_in(dest) if dest else None
-    if manifest and manifest.get("experiments"):
-        rep.result({
-            name: f"{_experiment_words(e)}  args: {' '.join(e['args'])}"
-            for name, e in manifest["experiments"].items()
-        })  # fmt: skip
+    # Also follows the same sweep queued again, when Kaggle started the session without its GPUs.
+    code, followed = _follow_links(kaggle, store, record, rep, root, settings, None)
+    if code != EXIT_DETACHED:
+        last = followed[-1]
+        _show_results(rep, store, [last], sweep.result, Path(last.outputs_dir) if last.outputs_dir else None)
     return code
+
+
+def _show_results(rep: Reporter, store: Any, records: Sequence[Any], spec: Any, dest: Path | None = None) -> None:
+    """The table of a sweep's experiments (or of several runs), also as results.csv in a sweep's outputs."""
+    from kgpu import results
+
+    rows = []
+    for record in records:
+        log = store.log_path(record.run_id)
+        if log.is_file():
+            rows += results.read_rows(
+                log.read_text(encoding="utf-8", errors="replace"), record.run_id, record.args, spec
+            )
+    if not rows:
+        return
+    rows = results.ranked(rows, spec)
+    if isinstance(rep, JsonReporter):
+        head, cells = results.table(rows, spec)
+        rep.result({"results": [dict(zip(head, line, strict=True)) for line in cells]})
+    else:
+        rep.close()
+        print("\n".join(["", *results.as_text(rows, spec), ""]), flush=True)
+    if (note := results.hint(rows, spec)) is not None:
+        rep.info(note)
+    if dest is not None:
+        (dest / "results.csv").write_text(results.as_csv(rows, spec), encoding="utf-8")
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    """The results of the newest sweep, or of the given runs, from their saved logs. Changes nothing on Kaggle."""
+    from kgpu import runs
+    from kgpu.sweep import read_sweep_file
+
+    rep = _reporter(args)
+    root, settings = _project(args)
+    store = runs.RunStore(root, settings)
+    if args.runs:
+        records = [store.find(key) for key in args.runs]
+    else:
+        records = [r for r in store.all() if r.launch == "sweep"][-1:]
+        if not records:
+            raise UsageError("No sweep in this project yet.", "Name the runs: kgpu compare <run> <run> (see kgpu runs)")
+    path = root / args.file
+    spec = read_sweep_file(path).result if path.is_file() else None
+    kaggle = None
+    for record in records:
+        if record.finished and runs.log_complete(store, record):
+            continue
+        kaggle = kaggle or _connect(rep)
+        if runs.refresh_state(kaggle, store, record).finished:
+            runs.read_whole_log(kaggle, store, record)
+        else:
+            rep.warn(f"run {record.run_id} is still going on: the table has only what was read so far (kgpu attach)")
+    _show_results(rep, store, records, spec)
+    return 0
 
 
 def _follow_chain(
@@ -983,6 +1028,9 @@ def build_parser() -> argparse.ArgumentParser:
         "The job finds it via KGPU_DATA (first input) and KGPU_INPUTS (all, as JSON)",
     )
 
+    sp = add("compare", cmd_compare, "show the results of a sweep's experiments, or of several runs, in one table")
+    sp.add_argument("runs", nargs="*", metavar="run", help="run ids (default: this project's newest sweep)")
+    sp.add_argument("--file", default="sweep.toml", help="where [result] says what to rank by (default: sweep.toml)")
     sp = add(
         "sweep",
         cmd_sweep,

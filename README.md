@@ -155,6 +155,7 @@ kgpu run train.py --parallel "--lr 1e-3" --parallel "--lr 3e-4"   # side by side
 kgpu sweep                                        # a list of experiments in one 2x T4 session (sweep.toml)
 kgpu run train.py --secret HF_TOKEN               # a Kaggle Secret, passed as an environment variable
 kgpu shell                                        # a terminal on a Kaggle GPU machine
+kgpu compare                                      # the results of the newest sweep, best first
 kgpu quota                                        # GPU hours left this week
 kgpu stop                                         # cancel a running or queued job on Kaggle
 kgpu clean                                        # delete this project's notebook and datasets from Kaggle
@@ -280,10 +281,38 @@ args = ["--lr", "1e-4"]
   it did not change from its folder, to save space.
 - **Output:** every line is marked with its experiment: `[lr-1e-3] loss 0.5`. The live view shows what runs on each GPU,
   how far it is, its newest `kgpu.log()` values, and how many experiments are done, failed or waiting.
-- **Results:** `outputs/<run id>/experiments/<name>/`. The summary lists how each experiment ended, or why it did not
-  run. The sweep exits 0 only when all of them ran and exited 0.
+- **Results:** `outputs/<run id>/experiments/<name>/`, and a table of all experiments in `outputs/<run id>/results.csv`.
+  The sweep exits 0 only when all of them ran and exited 0.
 - **Not possible yet:** `--chain`, `--parallel`, `--smoke`, a notebook as the script, or an experiment on both GPUs.
   `--gpus 0` runs the sweep on a free CPU session.
+
+At the end kgpu prints the table: each experiment's values, its time, and how it ended. To rank it, say in `sweep.toml`
+which value counts and whether lower or higher is better:
+
+```toml
+[result]
+name = "val_loss"   # a value your script gives to kgpu.log()
+best = "min"        # or "max"
+```
+
+If your script only prints the value, add a regular expression that finds it. This one is for nanoGPT:
+
+```toml
+[result]
+name = "val loss"
+best = "min"
+pattern = 'step (?P<step>\d+): .*val loss (?P<value>[\d.]+)'
+```
+
+```
+experiment  best val loss  at step  last    time    ended  args
+lr-1e-3     1.4549         1750     1.6948  13 min  done   ... --learning_rate=1e-3
+lr-3e-3     1.4567         2500     1.6334  14 min  done   ... --learning_rate=3e-3
+```
+
+`kgpu compare` prints the table again at any time. It reads the saved log, so you can add or change `[result]` after the
+sweep. `kgpu compare <run> <run>` puts several sweeps or normal runs into one table. Small differences can be chance:
+repeat the best ones with other random seeds before you rely on them.
 
 ## Example: train nanoGPT
 
