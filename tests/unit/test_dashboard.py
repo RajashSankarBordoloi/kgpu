@@ -68,11 +68,11 @@ def test_the_panel_says_how_far_what_it_costs_and_what_the_gpus_do(monkeypatch: 
     feed(rep, *steps, sample(99, 48, t=1090.0))
     assert [line.rstrip() for line in render(rep).splitlines()] == [
         "",
-        "● Run 12 is running   45%, about 2 min left",
+        "● Run 12 is running   ━━━━━━━━━───────────  45%, about 2 min left",
         "  GPU time  1:30 of at most 15 min",
-        "  GPU 0     ██████████  99%   0.6 of 15 GB",
-        "  GPU 1     █████░░░░░  48%   0.6 of 15 GB",
-        "  loss      █▃▁▁▁▁▁▁▁▁  0.3",
+        "  GPU 0     99% busy, 0.6 of 15 GB",
+        "  GPU 1     48% busy, 0.6 of 15 GB",
+        "  loss      0.3        ▆▃▁▁▁▁▁▁▁▁",
         "Ctrl-C leaves it running · kgpu stop cancels it",
     ]
 
@@ -92,7 +92,8 @@ def test_without_symbols_the_panel_uses_words() -> None:
     rep.marks = style.WORDS
     feed(rep, SESSION, sample(70, 0), {"v": 1, "type": "metric", "step": 1, "values": {"loss": 0.5}})
     text = render(rep)
-    assert "#######...  70%" in text and "loss   0.5" in text and text.isascii()
+    assert "70% busy" in text and "loss   0.5" in text and text.isascii()
+    assert rep._bar(0.7).plain == "#######..."
 
 
 def test_idle_second_gpu_is_pointed_out_after_a_while() -> None:
@@ -106,14 +107,14 @@ def test_idle_second_gpu_is_pointed_out_after_a_while() -> None:
 
 
 def test_sparkline() -> None:
-    assert sparkline([1, 2, 3, 4, 5, 6, 7, 8]) == "▁▂▃▄▅▆▇█"
+    assert sparkline([1, 2, 3, 4, 5, 6]) == "▁▂▃▄▅▆"
     assert sparkline([5, 5]) == "▁▁" and sparkline([]) == ""
 
 
 def test_sparkline_leaves_a_gap_for_non_finite_values() -> None:
     # fp16 training logs grad_norm=inf while the loss scaler settles (seen in a real Hugging Face Trainer run)
     inf, nan = float("inf"), float("nan")
-    assert sparkline([0.0, inf, 7.0, nan]) == "▁ █ "
+    assert sparkline([0.0, inf, 7.0, nan]) == "▁ ▆ "
     assert sparkline([inf, nan]) == "  "
 
 
@@ -121,7 +122,7 @@ def test_panel_shows_an_infinite_metric() -> None:
     rep = RichReporter()
     metric = {"v": 1, "type": "metric", "step": 25}
     feed(rep, SESSION, *[{**metric, "values": {"grad_norm": v}} for v in (1.5, float("inf"))])
-    assert "grad_norm  ▁   inf" in render(rep)
+    assert "grad_norm  inf        ▁" in render(rep)
 
 
 def test_a_failing_panel_degrades_to_a_status_line_and_warns_once(monkeypatch: Any) -> None:

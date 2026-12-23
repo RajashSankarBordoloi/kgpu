@@ -144,7 +144,7 @@ def test_live_view(width: int) -> None:
     rep.close()
     text = console.file.getvalue()  # type: ignore[attr-defined]
     assert "live view failed" not in text and "is running   1 done, 2 running, 1 failed, 1 not run" in text
-    assert "GPU 0     a  ████░░░░░░  40%, about 10 min left" in text  # also in a narrow window
+    assert "GPU 0     a  ━━━━──────  40%, about 10 min left" in text  # also in a narrow window
     assert "GPU 1     d  5 min so far" in text
     assert ("loss 0.002494" in text) is (width > 60)
 

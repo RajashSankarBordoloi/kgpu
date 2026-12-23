@@ -98,6 +98,18 @@ def test_project_import_paths_come_before_the_project_folder(monkeypatch: pytest
     assert parts.index(f"{work}/src") < parts.index(work)
 
 
+def test_torchrun_has_nothing_to_announce(monkeypatch: pytest.MonkeyPatch) -> None:
+    """torchrun prints a boxed notice when it sets OMP_NUM_THREADS=1 itself; the same value is set before it."""
+
+    def threads(**config: object) -> str | None:
+        return bootstrap.child_env({"run_id": "r1", **config}, 100.0, 50.0).get("OMP_NUM_THREADS")
+
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    assert threads(launch="torchrun", nproc=2) == "1"
+    assert threads(launch="python", nproc=1) is None  # one process may use all CPU cores, as before
+    assert threads(launch="torchrun", nproc=2, env={"OMP_NUM_THREADS": "2"}) == "2"  # the user's own choice
+
+
 def test_the_user_is_told_what_the_job_installs(tmp_path: Path) -> None:
     from kgpu.runs import install_notes
 

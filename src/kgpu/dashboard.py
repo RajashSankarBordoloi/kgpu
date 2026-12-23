@@ -337,8 +337,9 @@ def _json_safe(value: Any) -> Any:
 
 # -- live view ----------------------------------------------------------------------------------------------------
 
-SPARK = "▁▂▃▄▅▆▇█"
+SPARK = "▁▂▃▄▅▆"  # not the full height: charts in neighbouring lines would touch and look like one block
 SPARK_POINTS = 40  # values kept per metric for its sparkline
+NUMBER_WIDTH = 11  # of a metric's value: its chart begins behind it
 SPARK_METRICS = 3  # metrics shown at once (the first ones the program logs)
 NEARLY_FULL = 0.85  # part of the RAM in use from which the panel shows it
 
@@ -510,10 +511,13 @@ class RichReporter:
             waited = _clock(time.monotonic() - self._queued_from)
             title = f"Run {self._number} waits for a Kaggle machine"
             return Text.assemble((mark, STYLES[PARTLY]), (title, "bold"), f"   {waited}", ("  free", QUIET))
-        far = self._sweep.counts(running=True) or self._progress.words()
-        if far is None:
-            far = f"step {self._step}" if self._step is not None else ""
-        return Text.assemble((mark, STYLES[LIVE]), (f"Run {self._number} {self._state}", "bold"), f"   {far}")
+        running = Text.assemble((mark, STYLES[LIVE]), (f"Run {self._number} {self._state}", "bold"), "   ")
+        part = None if self._sweep.experiments else self._progress.part_done()
+        if part is not None:
+            return running + self._bar(part, 20) + Text(f"  {self._progress.words()}")
+        return running + Text(
+            self._sweep.counts(running=True) or (f"step {self._step}" if self._step is not None else "")
+        )
 
     def _footer(self) -> Any:
         from rich.text import Text
@@ -544,8 +548,8 @@ class RichReporter:
                 ("RAM", Text(f"{_memory(used, total)}: when it is full, Linux ends the program", STYLES[PARTLY]))
             )
         for key, values in self._history.items():
-            line = "" if self.marks is style.WORDS else f"{sparkline(list(values))}  "
-            rows.append((key, Text.assemble((line, "cyan"), f"{values[-1]:.4g}")))
+            chart = "" if self.marks is style.WORDS else sparkline(list(values))
+            rows.append((key, Text.assemble(f"{values[-1]:<{NUMBER_WIDTH}.4g}", (chart, QUIET))))
         column = max((len(name) for name, _ in rows), default=0)
         parts: list[Any] = [self._header()]
         parts += [
@@ -558,11 +562,11 @@ class RichReporter:
         return Group(*parts)
 
     def _gpu(self, gpu: dict[str, Any]) -> Any:
+        """In words: a full bar would look like a finished run, not like a busy GPU."""
         from rich.text import Text
 
         used, total = gpu.get("mem_used_mib"), self._memory.get(int(gpu.get("index", -1)))
-        util = max(0.0, min(100.0, float(gpu.get("util") or 0.0)))
-        return Text.assemble(self._bar(util / 100), f" {util:3.0f}%   {_memory(used, total)}")
+        return Text(f"{gpu.get('util') or 0:.0f}% busy, {_memory(used, total)}")
 
     def _experiments(self) -> list[tuple[str, Any]]:
         from rich.text import Text
@@ -575,21 +579,21 @@ class RichReporter:
             bar = Text.assemble(self._bar(part), "  ") if part is not None else Text()
             newest = "  ".join(f"{k} {v:.4g}" for k, v in list(one.metrics.items())[:SPARK_METRICS])
             text = Text.assemble(
-                f"{one.name:<{column}}  ", bar, f"{self._sweep.running_words(one)}   ", (newest, "cyan")
+                f"{one.name:<{column}}  ", bar, f"{self._sweep.running_words(one)}   ", (newest, QUIET)
             )
             rows.append((f"GPU {one.gpu}" if one.gpu is not None else "CPU", text))
         return rows
 
     def _bar(self, part: float, width: int = 10) -> Any:
-        """The empty part is a solid dark bar: the dotted character looks different in every font."""
+        """How far something is. Thin, so that bars in neighbouring lines stay apart."""
         from rich.text import Text
 
         filled = round(part * width)
         if self.marks is style.WORDS:
             return Text("#" * filled + "." * (width - filled))
-        if self.console.color_system is None:  # both parts would look the same
-            return Text("█" * filled + "░" * (width - filled))
-        return Text.assemble(("█" * filled, "cyan"), ("█" * (width - filled), EMPTY))
+        if self.console.color_system is None:  # the two parts must differ without colours, too
+            return Text("━" * filled + "─" * (width - filled))
+        return Text.assemble(("━" * filled, STYLES[LIVE]), ("━" * (width - filled), EMPTY))
 
 
 def _clock(seconds: float) -> str:

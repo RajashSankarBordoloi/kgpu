@@ -490,6 +490,8 @@ def child_env(
     env[Env.DEADLINE] = str(int(program_deadline(deadline, warn_at)))
     env[Env.RUN_ID] = config["run_id"]
     env[Env.OUTPUT_DIR] = WORK_DIR
+    if config.get("launch") == "torchrun" and int(config.get("nproc") or 1) > 1:
+        env.setdefault("OMP_NUM_THREADS", "1")  # what torchrun sets itself, but then with five lines of notice
     for key, value in config.get("env", {}).items():
         env[key] = value
     if usage:

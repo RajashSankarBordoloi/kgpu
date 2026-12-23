@@ -949,13 +949,13 @@ def pull(
     dest = store.results_dir(record)
     say = info or (lambda _m: None)
     if record.output_bytes is not None:
-        say(f"outputs: {record.output_files} files, {_megabytes(record.output_bytes)}")
+        say(f"downloading {record.output_files} files, {_megabytes(record.output_bytes)}")
     written = skipped = 0
     selected: list[tuple[str, str]] | None = None
     if settings.pull or settings.exclude:
         listed = kaggle.list_output_urls(record.ref, record.version)
         selected = [(n, u) for n, u in listed if _safe(n) and wanted(n, settings.pull, settings.exclude)]
-        say(f"downloading {len(selected)} of {len(listed)} files (--pull / --exclude)")
+        say(f"downloading only {len(selected)} of {len(listed)} files, as you asked")
     if selected is not None and len(selected) <= PER_FILE_MAX:
         staging = store.dir / f"{record.run_id}.files"
         try:

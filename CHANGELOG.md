@@ -39,6 +39,9 @@ All notable changes to kgpu are recorded here. The format follows
 - The README is a sixth of its length, with a new demo. The details are on their own pages in `docs/`.
 - `kgpu status` is now `kgpu runs 12`. The old name still works.
 - Options must be written in full: `--t 5` is no longer taken for `--time 5`.
+- The live view has one bar: how far the run is. GPU use is in words, because a full bar looked like a finished run,
+  and the small charts are quiet and stand behind the numbers.
+- Two-GPU runs no longer begin with torchrun's boxed notice about `OMP_NUM_THREADS`. The value is the same as before.
 - What your program writes to stderr (progress bars, warnings) is no longer red.
 - Power, clocks and temperature left the live view. `kgpu runs 12` shows the highest temperature.
 - Plain output (`--plain`, pipes) ends with the same text instead of `key: value` lines. Scripts should use `--json`,
