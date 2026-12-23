@@ -1,4 +1,4 @@
-"""`kgpu sweep`: the sweep file (sweep.toml) that names two single-GPU experiments for one 2x T4 session."""
+"""`kgpu sweep`: the sweep file (sweep.toml) that lists single-GPU experiments for one 2x T4 session."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 
 from kgpu.errors import UsageError
 
-EXPERIMENTS_PER_SESSION = 2
+MIN_EXPERIMENTS, MAX_EXPERIMENTS = 2, 100
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 _TOP_KEYS = {"script", "experiment"}
 _EXPERIMENT_KEYS = {"name", "args"}
@@ -26,7 +26,7 @@ class Experiment:
 @dataclass(frozen=True)
 class SweepFile:
     script: str
-    experiments: tuple[Experiment, Experiment]
+    experiments: tuple[Experiment, ...]
 
 
 def _experiment(table: Any, index: int) -> Experiment:
@@ -66,13 +66,17 @@ def read_sweep_file(path: Path) -> SweepFile:
     tables = data.get("experiment", [])
     if not isinstance(tables, list):  # `experiment = 1` instead of [[experiment]] tables
         tables = []
-    if len(tables) != EXPERIMENTS_PER_SESSION:
+    if not MIN_EXPERIMENTS <= len(tables) <= MAX_EXPERIMENTS:
         raise UsageError(
-            f"{path.name} must list exactly two [[experiment]] tables (found {len(tables)}).",
-            "A sweep runs two experiments per 2x T4 session.",
+            f"{path.name} must list {MIN_EXPERIMENTS} to {MAX_EXPERIMENTS} [[experiment]] tables, not {len(tables)}.",
+            "A sweep runs them two at a time, one on each T4. For a single one use `kgpu run`.",
         )
     experiments = tuple(_experiment(t, i) for i, t in enumerate(tables, start=1))
     names = [e.name for e in experiments]
-    if len(set(names)) != len(names):
-        raise UsageError(f"Experiment names must be unique (got {', '.join(names)}).", _USAGE)
-    return SweepFile(script=script, experiments=(experiments[0], experiments[1]))
+    repeated = sorted({n for n in names if [m.lower() for m in names].count(n.lower()) > 1})
+    if repeated:
+        raise UsageError(
+            f"Experiment names must be unique, also without looking at upper and lower case ({', '.join(repeated)}).",
+            "The name is the folder of the experiment's outputs.",
+        )
+    return SweepFile(script=script, experiments=experiments)

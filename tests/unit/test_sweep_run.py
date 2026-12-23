@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from kgpu.job import bootstrap
-from kgpu.job.bootstrap import ChildSpec, aggregate_exit, run_children
+from kgpu.job.bootstrap import ChildSpec, Outcome, Queued, aggregate_exit, run_children
 
 PY = sys.executable
 
@@ -28,7 +28,6 @@ def test_both_children_exit_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     now = time.time()
     results = run_children([_child("a", "pass", tmp_path), _child("b", "pass", tmp_path)], now + 60, now + 50)
     assert results == {"a": (0, False), "b": (0, False)}
-    assert aggregate_exit(results) == 0
 
 
 def test_one_failure_does_not_stop_the_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -37,7 +36,6 @@ def test_one_failure_does_not_stop_the_other(tmp_path: Path, monkeypatch: pytest
     children = [_child("a", "import sys; sys.exit(3)", tmp_path), _child("b", "import time; time.sleep(1)", tmp_path)]
     results = run_children(children, now + 60, now + 50)
     assert results == {"a": (3, False), "b": (0, False)}
-    assert aggregate_exit(results) == 1
 
 
 def test_start_event_names_the_experiment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -65,15 +63,16 @@ def test_stuck_child_is_killed_at_the_deadline_and_the_other_is_not(
 
 
 def test_aggregate_exit_is_zero_only_when_every_experiment_exits_zero() -> None:
-    assert aggregate_exit({"a": (0, False), "b": (0, True)}) == 0
-    assert aggregate_exit({"a": (0, False), "b": (3, False)}) == 1
-    assert aggregate_exit({"a": (-9, True)}) == 1
+    assert aggregate_exit({"a": Outcome(0), "b": Outcome(0, warned=True)}) == 0
+    assert aggregate_exit({"a": Outcome(0), "b": Outcome(3)}) == 1
+    assert aggregate_exit({"a": Outcome(-9, warned=True)}) == 1
+    assert aggregate_exit({"a": Outcome(0), "b": Outcome(None, not_run="too little time left")}) == 1
 
 
 EXPERIMENTS = {
     "experiments": [
-        {"name": "a", "args": ["--lr", "1e-3"], "dir": "experiments/a", "gpu": 0},
-        {"name": "b", "args": ["--lr", "3e-4"], "dir": "experiments/b", "gpu": 1},
+        {"name": "a", "args": ["--lr", "1e-3"], "dir": "experiments/a"},
+        {"name": "b", "args": ["--lr", "3e-4"], "dir": "experiments/b"},
     ]
 }
 
@@ -110,11 +109,12 @@ def test_sweep_runs_both_experiments_and_exits_zero(monkeypatch: pytest.MonkeyPa
     events, config = _sweep_job(monkeypatch, tmp_path, gpus=2)
     seen: list[ChildSpec] = []
 
-    def fake_run(children: list[ChildSpec], deadline: float, warn_at: float, launch: str = "python") -> dict:
-        seen.extend(children)
-        return {c.name: (0, False) for c in children}
+    def fake_run(queue: list[Queued], slots: int, deadline: float, warn_at: float, launch: str) -> dict:
+        assert slots == 2
+        seen.extend(item.make(slot) for slot, item in enumerate(queue))
+        return {item.name: Outcome(0, slot=slot) for slot, item in enumerate(queue)}
 
-    monkeypatch.setattr(bootstrap, "run_children", fake_run)
+    monkeypatch.setattr(bootstrap, "run_queue", fake_run)
     assert bootstrap.main(config, "", {}, "script.py") == 0
     assert [kind for kind, _ in events].count("unpacked") == 1
     assert [c.name for c in seen] == ["a", "b"]
@@ -134,8 +134,8 @@ def test_sweep_exits_one_when_one_experiment_fails(monkeypatch: pytest.MonkeyPat
     events, config = _sweep_job(monkeypatch, tmp_path, gpus=2)
     monkeypatch.setattr(
         bootstrap,
-        "run_children",
-        lambda children, deadline, warn_at, launch="python": {"a": (0, False), "b": (3, False)},
+        "run_queue",
+        lambda queue, slots, deadline, warn_at, launch: {"a": Outcome(0), "b": Outcome(3)},
     )
     assert bootstrap.main(config, "", {}, "script.py") == 1
     assert "error" not in [kind for kind, _ in events]  # a failed experiment is a result, not a bootstrap error
@@ -146,7 +146,7 @@ def test_sweep_on_one_gpu_stops_before_running_anything(monkeypatch: pytest.Monk
     events, config = _sweep_job(monkeypatch, tmp_path, gpus=1)
     pushed = {"ok": False, "retry": True, "attempt": 2, "max": 2, "reason": "no push in this test"}
     monkeypatch.setattr(bootstrap, "requeue", lambda config, path: pushed)
-    monkeypatch.setattr(bootstrap, "run_children", lambda *a, **k: pytest.fail("a sweep ran on a session with one GPU"))
+    monkeypatch.setattr(bootstrap, "run_queue", lambda *a, **k: pytest.fail("a sweep ran on a session with one GPU"))
     assert bootstrap.main(config, "", {}, "script.py") == 1
     assert dict(events)["no_gpu"] == {"needed": 2, "found": 1, "action": "stop", "attempt": 1, "max": 2}
     assert "handoff" in [kind for kind, _ in events]

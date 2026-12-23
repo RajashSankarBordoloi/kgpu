@@ -37,6 +37,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import IO, Any
 
@@ -526,6 +527,7 @@ class ChildSpec:
     cwd: str
 
 
+SWEEP_SLOTS = 2  # experiments running at once: one per T4 (on CPU too: 4 cores and 30 GB are shared)
 CHILD_POLL_S = 0.5  # how often the job checks its programs for an exit or a deadline
 RELAY_JOIN_S = 5.0  # how long the job waits for an experiment's last output lines after it exits
 
@@ -544,91 +546,220 @@ def _tag(name: str | None) -> dict[str, str]:
     return {} if name is None else {"experiment": name}
 
 
-def run_children(
-    children: list[ChildSpec], deadline: float, warn_at: float, launch: str = "python"
-) -> dict[str | None, tuple[int, bool]]:
-    """Run the programs side by side, each in its own process group. Each gets SIGTERM at warn_at and SIGKILL at
-    deadline if it is still running (the same rules for every child). -> {name: (exit code, got SIGTERM)}."""
-    procs: dict[str | None, subprocess.Popen[bytes]] = {}
-    warned: dict[str | None, bool] = {}
-    killed: dict[str | None, bool] = {}
+@dataclass(frozen=True)
+class Queued:
+    """A program waiting for its turn. `make(slot)` prepares it when its turn comes (slot: 0, 1, ...: the GPU it gets);
+    `tidy()` is called once it and everything it started are gone."""
+
+    name: str | None
+    make: Callable[[int], ChildSpec]
+    tidy: Callable[[], None] = lambda: None
+
+
+@dataclass(frozen=True)
+class Outcome:
+    code: int | None  # None: it never ran, and `not_run` says why
+    warned: bool = False  # it got the time limit's SIGTERM
+    seconds: float = 0.0
+    slot: int | None = None
+    not_run: str = ""
+
+
+@dataclass
+class _Running:
+    item: Queued
+    proc: subprocess.Popen[bytes]
+    slot: int
+    began: float
+    warned: bool = False
+    killed: bool = False
+
+
+LEFTOVER_S = (
+    30.0  # what an experiment left running (e.g. an upload in the background) may take before its GPU is reused
+)
+MIN_FREE_BYTES = 10**9  # with less disk space than this an experiment would only fail to save
+
+
+def _start(child: ChildSpec, relays: list[threading.Thread]) -> subprocess.Popen[bytes]:
+    emit(EventType.START, cmd=child.cmd, cwd=child.cwd, **_tag(child.name))
+    labelled = child.name is not None  # a sweep experiment: its lines are relayed with the name in front
+    proc = subprocess.Popen(
+        child.cmd,
+        cwd=child.cwd,
+        env=child.env,
+        start_new_session=True,
+        stdout=subprocess.PIPE if labelled else None,
+        stderr=subprocess.STDOUT if labelled else None,
+    )
+    if child.name is not None and proc.stdout is not None:
+        relay = threading.Thread(target=_relay, args=(child.name, proc.stdout), daemon=True)
+        relay.start()
+        relays.append(relay)
+    return proc
+
+
+def _group_alive(pid: int) -> bool:
+    """Whether anything a finished program started is still running (it leads its own process group)."""
+    if sys.platform != "win32":  # Kaggle runs Linux; on Windows (local tests) there is nothing to ask
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, 0)
+            return True
+    return False
+
+
+def _why_not_start(warn_at: float, shortest: float | None) -> str:
+    """Why the next experiment must not start, or "". It never depends on the experiments' results."""
+    left = warn_at - time.time()
+    if left <= 0:
+        return "the time limit was reached"
+    if shortest is not None and left < shortest:
+        return f"too little time left ({left / 60:.0f} min; the shortest experiment took {shortest / 60:.0f} min)"
+    if os.path.isdir(WORK_DIR) and shutil.disk_usage(WORK_DIR).free < MIN_FREE_BYTES:
+        return "the output disk is full (Kaggle saves at most 20 GB)"
+    return ""
+
+
+def run_queue(
+    queue: list[Queued], slots: int, deadline: float, warn_at: float, launch: str = "python"
+) -> dict[str | None, Outcome]:
+    """Run the programs in order, `slots` at a time: the next one starts when a slot is free. Each runs in its own
+    process group, gets SIGTERM at warn_at and SIGKILL at deadline if it is still running. One that fails does not
+    affect the others. -> {name: Outcome}, in the queue's order."""
+    waiting, free = list(queue), list(range(slots))
+    running: list[_Running] = []
+    leaving: list[tuple[_Running, float]] = []  # ended, but something they started still runs; and until when it may
+    outcomes: dict[str | None, Outcome] = {}
     relays: list[threading.Thread] = []
-    for child in children:
-        emit(EventType.START, cmd=child.cmd, cwd=child.cwd, **_tag(child.name))
-        labelled = child.name is not None  # a sweep experiment: its lines are relayed with the name in front
-        proc = subprocess.Popen(
-            child.cmd,
-            cwd=child.cwd,
-            env=child.env,
-            start_new_session=True,
-            stdout=subprocess.PIPE if labelled else None,
-            stderr=subprocess.STDOUT if labelled else None,
-        )
-        procs[child.name] = proc
-        warned[child.name] = killed[child.name] = False
-        if labelled and proc.stdout is not None:
-            relay = threading.Thread(target=_relay, args=(child.name, proc.stdout), daemon=True)
-            relay.start()
-            relays.append(relay)
-    results: dict[str | None, tuple[int, bool]] = {}
-    while len(results) < len(procs):
-        for name, proc in procs.items():
-            if name in results:
-                continue
-            code = proc.poll()
+    shortest: float | None = None
+
+    def ended(item: Queued, outcome: Outcome) -> None:
+        outcomes[item.name] = outcome
+        if item.name is not None:
+            emit(EventType.EXPERIMENT_END, experiment=item.name, exit=outcome.code, seconds=round(outcome.seconds, 1),
+                 waiting=len(waiting), **({"not_run": outcome.not_run} if outcome.not_run else {}))  # fmt: skip
+
+    def leave(run: _Running) -> None:
+        with contextlib.suppress(OSError):
+            run.item.tidy()
+        free.append(run.slot)
+        free.sort()
+
+    while waiting or running:
+        for run, until in list(leaving):
+            alive = _group_alive(run.proc.pid)
+            if not alive or time.time() >= until:
+                if alive:  # only then: the number of a group that is gone may belong to another program by now
+                    _kill_group(run.proc)
+                leaving.remove((run, until))
+                leave(run)
+        while waiting and free:
+            item = waiting.pop(0)
+            reason = _why_not_start(warn_at, shortest) if item.name is not None else ""
+            if not reason:
+                try:
+                    proc = _start(item.make(free[0]), relays)
+                except OSError as exc:
+                    if item.name is None:
+                        raise
+                    reason = f"it could not be started ({type(exc).__name__}: {exc})"
+                else:
+                    running.append(_Running(item, proc, free.pop(0), time.time()))
+                    continue
+            ended(item, Outcome(None, not_run=reason))
+        for run in list(running):
+            name, now, code = run.item.name, time.time(), run.proc.poll()
             if code is not None:
-                results[name] = (code, warned[name])
-                continue
-            now = time.time()
-            if not warned[name] and now >= warn_at:
-                warned[name] = True
-                targets = warn_targets(proc.pid, launch)
+                running.remove(run)
+                seconds = now - run.began
+                if code == 0 and not run.warned:
+                    shortest = min(shortest or seconds, seconds)
+                ended(run.item, Outcome(code, run.warned, seconds, run.slot))
+                leaving.append((run, now + LEFTOVER_S))
+            elif not run.warned and now >= warn_at:
+                run.warned = True
+                targets = warn_targets(run.proc.pid, launch)
                 emit(EventType.DEADLINE, action="SIGTERM", seconds_left=round(deadline - now), pids=targets,
                      **_tag(name))  # fmt: skip
                 for pid in targets:
                     with contextlib.suppress(ProcessLookupError):
                         os.kill(pid, signal.SIGTERM)
-            elif warned[name] and not killed[name] and now >= deadline:
-                killed[name] = True
+            elif run.warned and not run.killed and now >= deadline:
+                run.killed = True
                 emit(EventType.DEADLINE, action="SIGKILL", **_tag(name))
-                _kill_group(proc)
-        if len(results) < len(procs):
+                _kill_group(run.proc)
+        if running or waiting:
             time.sleep(CHILD_POLL_S)
     for relay in relays:  # a grandchild that outlives its program can hold the pipe: do not wait for it forever
         relay.join(timeout=RELAY_JOIN_S)
-    return results
+    for run, _until in leaving:
+        leave(run)
+    return {item.name: outcomes[item.name] for item in queue}
 
 
-def sweep_children(
+def run_children(
+    children: list[ChildSpec], deadline: float, warn_at: float, launch: str = "python"
+) -> dict[str | None, tuple[int, bool]]:
+    """Run the programs side by side, all at once. -> {name: (exit code, got SIGTERM)}."""
+    queue = [Queued(child.name, lambda _slot, child=child: child) for child in children]  # type: ignore[misc]
+    outcomes = run_queue(queue, len(children), deadline, warn_at, launch)
+    return {name: (1 if o.code is None else o.code, o.warned) for name, o in outcomes.items()}
+
+
+def sweep_queue(
     config: dict[str, Any], files: list[str], deadline: float, warn_at: float, secrets: dict[str, str]
-) -> list[ChildSpec]:
-    """One child per sweep experiment: its own copy of the project, its own command, environment and GPU."""
-    children = []
-    for experiment in config["sweep"]["experiments"]:
-        folder = prepare_experiment(config, experiment["name"], files, WORK_DIR)
-        env = child_env(config, deadline, warn_at, secrets, experiment)
-        children.append(ChildSpec(experiment["name"], child_command(config, experiment), env, folder))
-    return children
+) -> list[Queued]:
+    """A sweep's experiments, in the order of its file. Each gets its own copy of the project when its turn comes."""
+
+    def queued(experiment: dict[str, Any]) -> Queued:
+        def make(slot: int) -> ChildSpec:
+            folder = prepare_experiment(config, experiment["name"], files, WORK_DIR)
+            placed = {**experiment, "gpu": slot if config.get("gpu") else None}
+            env = child_env(config, deadline, warn_at, secrets, placed)
+            return ChildSpec(experiment["name"], child_command(config, placed), env, folder)
+
+        return Queued(experiment["name"], make, lambda: tidy_experiment(experiment["name"], files, WORK_DIR))
+
+    return [queued(experiment) for experiment in config["sweep"]["experiments"]]
 
 
-def experiment_summary(config: dict[str, Any], results: dict[str | None, tuple[int, bool]]) -> dict[str, Any]:
-    """The manifest's record of each sweep experiment: its exit code, and whether it got the time-limit SIGTERM."""
+def tidy_experiment(name: str, files: list[str], root: str = WORK_DIR) -> None:
+    """Remove the project files an experiment left as they were from its folder: they are in the project already, and
+    many experiments' copies would fill the 20 GB that Kaggle saves. What it changed or wrote stays."""
+    folder = posixpath.join(root, "experiments", name)
+    for rel in files:
+        copy, original = posixpath.join(folder, rel), posixpath.join(root, rel)
+        with contextlib.suppress(OSError):
+            a, b = os.stat(copy), os.stat(original)
+            if os.path.isfile(copy) and (a.st_size, a.st_mtime_ns) == (b.st_size, b.st_mtime_ns):
+                os.remove(copy)
+    for parent, _dirs, _names in os.walk(folder, topdown=False):
+        if parent != folder:
+            with contextlib.suppress(OSError):  # not empty: it stays
+                os.rmdir(parent)
+
+
+def experiment_summary(config: dict[str, Any], outcomes: dict[str | None, Outcome]) -> dict[str, Any]:
+    """The manifest's record of each sweep experiment: how it ended, or why it did not run."""
     summary = {}
     for experiment in config["sweep"]["experiments"]:
-        code, warned = results.get(experiment["name"], (None, False))
+        outcome = outcomes.get(experiment["name"]) or Outcome(None, not_run="the job ended before its turn")
         summary[experiment["name"]] = {
-            "exit_code": code,
-            "time_limit_reached": warned,
-            "deadline_signal_sent": warned,
+            "exit_code": outcome.code,
+            "time_limit_reached": outcome.warned,
+            "deadline_signal_sent": outcome.warned,
+            "seconds": round(outcome.seconds, 1),
             "args": experiment["args"],
-            "gpu": experiment["gpu"],
+            "gpu": outcome.slot if config.get("gpu") else None,
+            **({"not_run": outcome.not_run} if outcome.not_run else {}),
         }
     return summary
 
 
-def aggregate_exit(results: dict[str | None, tuple[int, bool]]) -> int:
-    """The job's exit code for several programs: 0 only when every one exits 0 (a SIGTERM warning is not a failure)."""
-    return 0 if all(code == 0 for code, _warned in results.values()) else 1
+def aggregate_exit(outcomes: dict[str | None, Outcome]) -> int:
+    """The job's exit code for a sweep: 0 only when every experiment ran and exited 0 (a SIGTERM warning is not a
+    failure)."""
+    return 0 if all(o.code == 0 for o in outcomes.values()) else 1
 
 
 def run_child(
@@ -891,8 +1022,8 @@ def gpus_needed(config: dict[str, Any]) -> int:
     """GPUs the run cannot do without: both for torchrun, one for any other GPU run, none for a CPU run."""
     if not config.get("gpu"):
         return 0
-    if config.get("launch") == "sweep":  # two experiments, one T4 each
-        return 2
+    if config.get("launch") == "sweep":  # two experiments at a time, one T4 each
+        return SWEEP_SLOTS
     return int(config.get("nproc") or 1) if config.get("launch") == "torchrun" else 1
 
 
@@ -1019,7 +1150,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
     )
     exit_code = 1
     warned = reached = no_gpu = False
-    results: dict[str | None, tuple[int, bool]] = {}  # a sweep's experiments, by name
+    results: dict[str | None, Outcome] = {}  # a sweep's experiments, by name
     sampler = Sampler(config.get("sample_s", 2.0), has_gpu=bool(static), config=config)
     files: list[str] = []
     try:
@@ -1065,11 +1196,10 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
              chain=bool(config.get("chain")))  # fmt: skip
         secrets = load_secrets(config.get("secrets", []))
         if config["launch"] == "sweep":
-            results.update(
-                run_children(sweep_children(config, files, deadline, warn_at, secrets), deadline, warn_at, "sweep")
-            )
+            queue = sweep_queue(config, files, deadline, warn_at, secrets)
+            results.update(run_queue(queue, SWEEP_SLOTS, deadline, warn_at, "sweep"))
             exit_code = aggregate_exit(results)
-            warned = any(got for _code, got in results.values())
+            warned = any(outcome.warned for outcome in results.values())
         else:
             exit_code, warned = run_child(config, deadline, warn_at, secrets)
         reached = warned or time.time() >= program_deadline(deadline, warn_at)  # stopped for the time limit

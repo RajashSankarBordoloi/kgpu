@@ -4,6 +4,19 @@ All notable changes to kgpu are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `kgpu sweep` runs any number of experiments from 2 to 100, not only two. Each T4 starts the next one as soon as it is
+  free, a failed one does not stop the others, and none is started that cannot finish before the time limit. The summary
+  says how each one ended, or why it did not run.
+
+### Changed
+
+- When a sweep's experiment ends, the project files it did not change are removed from its output folder.
+- Experiment names must differ in more than upper and lower case: they are folder names.
+
 ## [0.5.0] - 2026-12-23
 
 ### Added

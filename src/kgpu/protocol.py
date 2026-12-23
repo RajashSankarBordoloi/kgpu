@@ -48,6 +48,9 @@ class EventType:
     # loaded, missing: names only (values never leave the job's memory); errors: {name: Kaggle's answer} for the
     # missing; default_host: names read only after dropping Kaggle's host override; client_error if the client failed
     SECRETS = "secrets"
+    # a sweep experiment is over: experiment, exit (null: never started, then not_run says why), seconds, waiting (how
+    # many have not started yet)
+    EXPERIMENT_END = "experiment_end"
     DONE = "done"  # exit, deadline_signal_sent, time_limit_reached (ran into KGPU_DEADLINE), seconds
 
 

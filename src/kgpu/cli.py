@@ -23,6 +23,7 @@ from kgpu.errors import EXIT_DETACHED, EXIT_NO_GPU, KgpuError, QuotaError, Usage
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle
 from kgpu.known_errors import advice
 from kgpu.packing import check_project_folder, find_project_root
+from kgpu.progress import duration
 from kgpu.protocol import EventType, chain_continues
 from kgpu.redact import redact
 
@@ -209,7 +210,6 @@ def _follow_to_end(
 
 def _say_what_to_expect(rep: Reporter, store: Any, prepared: Any, record: Any, settings: Settings) -> None:
     """After a push: the quota left, and how long the very same run took before."""
-    from kgpu.progress import duration
     from kgpu.runs import times_before
 
     if record.quota_left_s is not None:
@@ -424,6 +424,14 @@ def _run_parallel(
     return 0 if all(code == 0 for code in results.values()) and len(results) == len(variants) else 1
 
 
+def _experiment_words(e: dict[str, Any]) -> str:
+    """How a sweep experiment ended, from the job's manifest."""
+    if e["exit_code"] is None:
+        return f"not run: {e.get('not_run')}"
+    took = f" after {duration(e['seconds'])}" if e.get("seconds") else ""
+    return f"exit {e['exit_code']}{took}" + (", stopped by the time limit" if e.get("time_limit_reached") else "")
+
+
 def cmd_sweep(args: argparse.Namespace) -> int:
     """Two experiments of one script, side by side in one Kaggle 2x T4 session: one session, one quota charge.
     Plain labelled lines (JSON with --json); each experiment's line is marked with its name by the job."""
@@ -469,7 +477,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     manifest = runs.manifest_in(dest) if dest else None
     if manifest and manifest.get("experiments"):
         rep.result({
-            name: f"exit {e['exit_code']}  args: {' '.join(e['args'])}"
+            name: f"{_experiment_words(e)}  args: {' '.join(e['args'])}"
             for name, e in manifest["experiments"].items()
         })  # fmt: skip
     return code
@@ -975,7 +983,11 @@ def build_parser() -> argparse.ArgumentParser:
         "The job finds it via KGPU_DATA (first input) and KGPU_INPUTS (all, as JSON)",
     )
 
-    sp = add("sweep", cmd_sweep, "run two experiments of one script side by side in one Kaggle 2x T4 session")
+    sp = add(
+        "sweep",
+        cmd_sweep,
+        "run a list of experiments of one script in one Kaggle 2x T4 session, one on each T4 at a time",
+    )
     sp.add_argument("path", nargs="?", default="sweep.toml", help="the sweep file (default: sweep.toml)")
     sp.add_argument("--gpus", type=int, choices=(0, 2), help="0 = CPU session; 2 = one T4 per experiment (default)")
     sp.add_argument("--time", help="Kaggle-side time limit for the session, e.g. 2h (default and maximum 12 h)")

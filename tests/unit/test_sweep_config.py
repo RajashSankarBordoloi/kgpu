@@ -26,14 +26,14 @@ def _project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_plan_sweep_on_two_gpus(tmp_path: Path) -> None:
-    plan = plan_sweep(tmp_path, ("train.py",), gpu=True)
+def test_plan_sweep_on_two_gpus() -> None:
+    plan = plan_sweep(2, gpu=True)
     assert plan.launch == "sweep" and plan.nproc == 2 and plan.gpu is True
 
 
-def test_plan_sweep_on_cpu(tmp_path: Path) -> None:
-    plan = plan_sweep(tmp_path, ("train.py",), gpu=False)
-    assert plan.launch == "sweep" and plan.gpu is False
+def test_plan_sweep_on_cpu() -> None:
+    plan = plan_sweep(5, gpu=False)
+    assert plan.launch == "sweep" and plan.gpu is False and "5 experiments" in plan.reason
 
 
 def test_sweep_script_must_be_in_the_project(tmp_path: Path) -> None:
@@ -47,7 +47,6 @@ def test_sweep_config_on_two_gpus(tmp_path: Path) -> None:
     assert config["launch"] == "sweep" and config["nproc"] == 2 and config["gpu"] is True
     experiments = config["sweep"]["experiments"]
     assert [e["name"] for e in experiments] == ["a", "b"]
-    assert [e["gpu"] for e in experiments] == [0, 1]
     assert [e["dir"] for e in experiments] == ["experiments/a", "experiments/b"]
     assert experiments[0]["args"] == ["--lr", "1e-3"]
     assert config["gpu_retry"]["max"] == Settings().gpu_retries
@@ -56,7 +55,6 @@ def test_sweep_config_on_two_gpus(tmp_path: Path) -> None:
 def test_sweep_config_on_cpu(tmp_path: Path) -> None:
     config = prepare(_Login(), _project(tmp_path), None, [], 0, Settings(), sweep=SWEEP).config  # type: ignore[arg-type]
     assert config["gpu"] is False
-    assert [e["gpu"] for e in config["sweep"]["experiments"]] == [None, None]
     assert "gpu_retry" not in config
 
 

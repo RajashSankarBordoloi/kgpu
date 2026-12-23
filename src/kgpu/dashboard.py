@@ -17,7 +17,7 @@ from typing import Any, Protocol, TextIO
 from kgpu.diagnose import Diagnoser
 from kgpu.events import Event
 from kgpu.kaggle_client import LogLine
-from kgpu.progress import Progress
+from kgpu.progress import Progress, duration
 from kgpu.protocol import EventType
 from kgpu.redact import redact
 
@@ -124,6 +124,14 @@ def chain_notices(event: Event) -> list[tuple[str, str]]:
             return [("warn", f"Kaggle started this session without a GPU (needed {d.get('needed')}, found "
                              f"{d.get('found')})")]  # fmt: skip
         return [("warn", "this session has 1 of its 2 GPUs; the run continues on one")]
+    if event.type == EventType.EXPERIMENT_END:
+        waiting = f"; {d['waiting']} waiting" if d.get("waiting") else ""
+        if d.get("not_run"):
+            return [("warn", f"experiment {d.get('experiment')} was not run: {d['not_run']}")]
+        took = f"after {duration(float(d.get('seconds') or 0))}{waiting}"
+        if d.get("exit") == 0:
+            return [("info", f"experiment {d.get('experiment')} finished {took}")]
+        return [("warn", f"experiment {d.get('experiment')} {_exit_words(d.get('exit'))} {took}")]
     if event.type == EventType.HANDOFF and d.get("retry"):
         if d.get("ok"):
             return [("info", f"queued again: attempt {d.get('attempt')} of {int(d.get('max') or 0) + 1} "

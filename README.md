@@ -24,7 +24,7 @@ full training runs of the unchanged project, side by side, for 0.23 GPU hours.
 - [Use it in your own project](#use-it-in-your-own-project)
 - [What `kgpu run` does](#what-kgpu-run-does)
 - [Common tasks](#common-tasks)
-- [Guides](#guides): [Data](#data) · [Checkpoints and runs over 12 hours](#checkpoints-and-runs-over-12-hours) · [Secrets](#secrets) · [Interactive shell](#interactive-shell) · [Sweeps](#sweeps-two-experiments-one-session)
+- [Guides](#guides): [Data](#data) · [Checkpoints and runs over 12 hours](#checkpoints-and-runs-over-12-hours) · [Secrets](#secrets) · [Interactive shell](#interactive-shell) · [Sweeps](#sweeps-many-experiments-one-session)
 - [Example: train nanoGPT](#example-train-nanogpt)
 - [Quota](#quota)
 - [Troubleshooting](#troubleshooting)
@@ -152,7 +152,7 @@ kgpu run train.py --time 2h                       # Kaggle-side time limit (defa
 kgpu run train.py --chain 3                       # runs longer than 12 h: each run resumes from the last checkpoint
 kgpu run train.py --pull "*.pt"                   # download only matching outputs (--exclude does the opposite)
 kgpu run train.py --parallel "--lr 1e-3" --parallel "--lr 3e-4"   # side by side, 2 GPU sessions at a time
-kgpu sweep                                        # two experiments side by side in one 2x T4 session (sweep.toml)
+kgpu sweep                                        # a list of experiments in one 2x T4 session (sweep.toml)
 kgpu run train.py --secret HF_TOKEN               # a Kaggle Secret, passed as an environment variable
 kgpu shell                                        # a terminal on a Kaggle GPU machine
 kgpu quota                                        # GPU hours left this week
@@ -250,11 +250,11 @@ commands. These are kgpu's own commands:
 Ctrl-C interrupts a running command. The session stops by itself after 20 minutes without input, because an open
 GPU session uses quota.
 
-### Sweeps: two experiments, one session
+### Sweeps: many experiments, one session
 
-`kgpu sweep` runs two experiments of one script side by side in one Kaggle 2x T4 session. Kaggle charges the GPU quota
-per session, so a sweep costs one session's time instead of two (as `--parallel` does), and both experiments wait in
-one queue. Describe the two experiments in `sweep.toml`, next to the code:
+`kgpu sweep` runs a list of experiments of one script in one Kaggle 2x T4 session. Each experiment gets one T4, and the
+next one starts as soon as a T4 is free. They all wait in Kaggle's queue only once, and because Kaggle charges GPU quota
+per session, two at a time cost the same as one. List them in `sweep.toml`, next to the code:
 
 ```toml
 script = "train.py"
@@ -266,16 +266,24 @@ args = ["--lr", "1e-3"]
 [[experiment]]
 name = "lr-3e-4"
 args = ["--lr", "3e-4"]
+
+[[experiment]]
+name = "lr-1e-4"
+args = ["--lr", "1e-4"]
 ```
 
-- Each experiment runs in its own copy of the project folder on its own T4. Relative paths work as in a normal run, and
-  `kgpu.Checkpointer` and the metrics go to that experiment's own folder.
-- Every output line is marked with its experiment: `[lr-1e-3] loss 0.5`. The live view shows plain lines, not a
-  panel per experiment (a later version may add one).
-- Results: `outputs/<run id>/experiments/<name>/`. The sweep exits 0 only when both experiments exit 0, and its summary
-  lists each experiment's exit code.
-- In this version: exactly two experiments; no `--chain`, `--parallel`, `--smoke` or notebook entry; `--gpus 0` runs
-  both on CPU.
+- **Order:** the file's order, 2 to 100 experiments (exactly 2 before kgpu 0.6.0). If one fails, the others go on.
+- **Limit:** `--time 2h` is also the most GPU quota the sweep can use (2 h). Near the limit, running experiments get a
+  warning signal and time to save. An experiment is not started when less time is left than the shortest one took.
+- **Folders:** each experiment runs in its own copy of the project folder. Relative paths work as in a normal run, and
+  `kgpu.Checkpointer` and the metrics go to that experiment's own folder. When it ends, kgpu removes the project files
+  it did not change from its folder, to save space.
+- **Output:** every line is marked with its experiment: `[lr-1e-3] loss 0.5`. The live view shows plain lines, not a
+  panel per experiment.
+- **Results:** `outputs/<run id>/experiments/<name>/`. The summary lists how each experiment ended, or why it did not
+  run. The sweep exits 0 only when all of them ran and exited 0.
+- **Not possible yet:** `--chain`, `--parallel`, `--smoke`, a notebook as the script, or an experiment on both GPUs.
+  `--gpus 0` runs the sweep on a free CPU session.
 
 ## Example: train nanoGPT
 
@@ -454,8 +462,9 @@ Exit codes:
 
 - One machine per run: 2x T4 (15 GB each), 4 CPU cores, 30 GB RAM and 20 GB of output space.
 - Kaggle runs at most 2 GPU sessions at once per account. With `--parallel`, the extra runs wait for a free one.
-- A sweep's two experiments share the session's 4 CPU cores and 30 GB RAM, so data loading can slow both. Each has one
-  T4 (15 GB): a model that needs both GPUs cannot run in a sweep.
+- Two experiments of a sweep run at once and share the session's 4 CPU cores and 30 GB RAM, so data loading can slow
+  both. All of them share the 20 GB of output space. Each has one T4 (15 GB): a model that needs both GPUs cannot run
+  in a sweep.
 - CPU sessions use a CPU-only PyTorch build. `--smoke` catches import errors, wrong paths and missing files. It does
   not catch GPU-specific problems.
 - The T4 has no fast bf16. Use fp16 mixed precision (`torch.autocast("cuda", torch.float16)` with a `GradScaler`).

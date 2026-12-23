@@ -34,18 +34,22 @@ def test_unknown_key_is_usage_error(tmp_path: Path) -> None:
         read_sweep_file(_write(tmp_path, text))
 
 
-def test_one_or_three_experiments_is_usage_error(tmp_path: Path) -> None:
-    one = 'script = "train.py"\n[[experiment]]\nname = "a"\n'
-    three = GOOD + '[[experiment]]\nname = "c"\n'
-    for text in (one, three):
-        with pytest.raises(UsageError, match="exactly two"):
-            read_sweep_file(_write(tmp_path, text))
+def test_reads_many_experiments_in_the_files_order(tmp_path: Path) -> None:
+    text = 'script = "train.py"\n' + "".join(f'[[experiment]]\nname = "e{i}"\n' for i in range(100))
+    assert [e.name for e in read_sweep_file(_write(tmp_path, text)).experiments] == [f"e{i}" for i in range(100)]
+
+
+@pytest.mark.parametrize("count", [0, 1, 101])
+def test_too_few_or_too_many_experiments_is_usage_error(tmp_path: Path, count: int) -> None:
+    text = 'script = "train.py"\n' + "".join(f'[[experiment]]\nname = "e{i}"\n' for i in range(count))
+    with pytest.raises(UsageError, match=f"2 to 100 .* tables, not {count}"):
+        read_sweep_file(_write(tmp_path, text))
 
 
 def test_duplicate_name_is_usage_error(tmp_path: Path) -> None:
-    text = GOOD.replace('name = "b"', 'name = "a"')
-    with pytest.raises(UsageError, match="unique"):
-        read_sweep_file(_write(tmp_path, text))
+    for same in ("a", "A"):  # folders that differ only in case are one folder on Windows and macOS
+        with pytest.raises(UsageError, match="unique"):
+            read_sweep_file(_write(tmp_path, GOOD.replace('name = "b"', f'name = "{same}"')))
 
 
 @pytest.mark.parametrize("bad", ["../x", "", "a/b", "-lead"])
@@ -57,5 +61,5 @@ def test_bad_name_is_usage_error(tmp_path: Path, bad: str) -> None:
 
 def test_experiment_not_a_list_is_usage_error(tmp_path: Path) -> None:
     text = 'script = "train.py"\nexperiment = 1\n'
-    with pytest.raises(UsageError, match="exactly two"):
+    with pytest.raises(UsageError, match="not 0"):
         read_sweep_file(_write(tmp_path, text))
