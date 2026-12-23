@@ -5,7 +5,7 @@
 - `competition:<slug>`: a competition's data (you must have joined it on kaggle.com);
 - `model:<owner>/<model>/<framework>/<variation>[/<version>]`: a Kaggle model.
 
-Kaggle mounts each read-only under /kaggle/input. The mount path is not stable (research: datasets appeared at
+Kaggle mounts each read-only under /kaggle/input. The mount path is not stable (datasets appeared at
 /kaggle/input/<slug> and /kaggle/input/datasets/<owner>/<slug>; models at /kaggle/input/models/<owner>/<model>/
 <framework>/<variation>/<version>), so the job finds each one by the end of its path (see job/bootstrap.py).
 
@@ -169,7 +169,7 @@ def wait_ready(kaggle: Kaggle, ref: str, timeout_s: float = READY_TIMEOUT_S) -> 
         time.sleep(READY_POLL_S)
 
 
-VERSION_SETTLE_S = 120.0  # GetDataset's version number lagged behind READY by up to a minute (research)
+VERSION_SETTLE_S = 120.0  # GetDataset's version number lagged behind READY by up to a minute
 
 
 def upload_files(
@@ -213,7 +213,7 @@ def upload_code(kaggle: Kaggle, archive: bytes, sha256: str, project: str, cache
                 info: Callable[[str], None]) -> tuple[str, str]:  # fmt: skip
     """A code bundle too large to inline goes up as one file of the private dataset kgpu-<project>-code (skipped
     when that exact archive is already its newest version). Kaggle mounts a dataset's newest version only (version
-    pins are ignored: research), so the job checks the archive's SHA-256. -> (dataset ref, file name)."""
+    pins are ignored), so the job checks the archive's SHA-256. -> (dataset ref, file name)."""
     ref = f"{kaggle.username}/{dataset_slug(project, 'code')}"
     name = CODE_FILE.format(sha=sha256[:16])
     if cache.datasets.get(ref, {}).get("digest") == sha256 and kaggle.dataset_status(ref) == "READY":

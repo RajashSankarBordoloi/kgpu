@@ -4,7 +4,7 @@ The session starts in about 15 s with the project's files in /kaggle/working. Ea
 command on Kaggle with its output streamed back (`cd` persists); lines starting with ":" are kgpu's own commands
 (`:help`). Quota is charged from start to stop like any session, so the session is stopped on every way out:
 `exit`, Ctrl-D, an error, and after `shell_idle_s` without input. Kaggle itself ends an unattended interactive
-session within an hour (research 02: alive at 30 min, gone at 60 min).
+session within an hour (measured: alive at 30 min, gone at 60 min).
 
 The Jupyter URLs carry the session's access token in their path, so they are never logged; `:url` shows the
 browser one on request, for JupyterLab or VS Code ("existing Jupyter server").

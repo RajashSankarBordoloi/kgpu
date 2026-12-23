@@ -10,7 +10,7 @@ from kgpu.diagnose import Diagnoser
 from kgpu.events import parse_event
 from kgpu.kaggle_client import LogLine
 
-# Shapes as recorded from a real 2x T4 run (FINDINGS_LOG, build stage 2).
+# Shapes as recorded from a real 2x T4 run (2026-12-18).
 SESSION = {"v": 1, "type": "session", "session_id": 1, "gpus": [
     {"index": i, "name": "Tesla T4", "mem_total_mib": 15360.0, "clk_max_mhz": 1590.0} for i in (0, 1)
 ]}  # fmt: skip

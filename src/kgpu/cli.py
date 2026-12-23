@@ -771,7 +771,7 @@ def cmd_shell(args: argparse.Namespace) -> int:
         if not stopped:
             stopped = True
             kaggle.cancel(session_id)
-            # charged from start to stop, like a batch session (research 02: 19.1 s billed for a 20 s session)
+            # charged from start to stop, like a batch session (measured: 19.1 s billed for a 20 s session)
             used = f", about {_fmt_hours(time.monotonic() - started)} of GPU quota" if gpu else ""
             rep.info(f"session {session_id} stopped after {(time.monotonic() - started) / 60:.1f} min{used}")
 

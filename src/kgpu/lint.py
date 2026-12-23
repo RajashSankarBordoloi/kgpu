@@ -1,6 +1,6 @@
 """Warnings before a GPU run, from reading the code (never running it). They never block a run.
 
-Each check is a measured effect on Kaggle's T4s (research 03, 2026-12-18):
+Each check is a measured effect on Kaggle's T4s (2026-12-18):
 - bf16: Turing has no bfloat16 tensor cores; bf16 matmul ran at ~2 TFLOPS vs ~21 for fp16, and bf16 autocast
   training ran at 0.5-0.7x the speed of plain fp32.
 - nn.DataParallel: 87% scaling on two GPUs vs 92-96% for DistributedDataParallel (and DataParallel is slower

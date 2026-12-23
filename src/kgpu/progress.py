@@ -1,7 +1,7 @@
 """When a run will finish, from the steps the program reports with kgpu.log(step=..., total_steps=...).
 
 Only a total the program states itself is used. Guessing it from printed text does not work: MNIST prints
-"59520/60000" once per epoch, which put the finish up to 16 times too late (research 08). The numbers below come from
+"59520/60000" once per epoch, which put the finish up to 16 times too late. The numbers below come from
 the same recorded runs: with the pace of the later half of the progress, and a fifth of the steps done, 86% of 3,607
 estimates of the time left were within 10%. Earlier, the start-up and the first evaluations distort the pace.
 

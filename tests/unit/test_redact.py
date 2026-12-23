@@ -21,7 +21,7 @@ def test_jwt_three_parts() -> None:
 
 
 def test_dir_jwe_with_empty_second_part_in_url_path() -> None:
-    # Shape of the Jupyter proxy session token seen in research (alg "dir": header..iv.ciphertext.tag).
+    # Shape of the Jupyter proxy session token seen on Kaggle (alg "dir": header..iv.ciphertext.tag).
     jwe = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMTI4R0NNIn0..AbCdEfGhIjKl.c2VjcmV0LWJvZHktdGV4dA.TaGtAgTaGtAg"
     url = f"https://kkb-production.jupyter-proxy.kaggle.net/k/384700000/{jwe}/proxy/api/status"
     out = redact(url)

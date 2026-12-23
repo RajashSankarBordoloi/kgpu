@@ -3,7 +3,7 @@
 A project is zipped deterministically (sorted names, fixed timestamps), so the same files always give the same
 SHA-256: that hash identifies the code in run records and manifests. The pushed script is the job config, the
 zip as base64, the runtime helpers and the bootstrap. Kaggle accepts at most 1,048,576 UTF-16 code units of
-script (measured to the exact unit during research), which leaves room for about 0.75 MB of zipped code.
+script (measured to the exact unit), which leaves room for about 0.75 MB of zipped code.
 """
 
 from __future__ import annotations

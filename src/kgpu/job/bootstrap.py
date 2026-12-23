@@ -68,7 +68,7 @@ _SECRETISH = re.compile(r"TOKEN|KEY|SECRET|PASS|CRED|AUTH", re.IGNORECASE)
 _IDENTITY_ENV = re.compile(r"^(KAGGLE_|COLAB_|BUILD|IMAGE|DOCKER|GIT_COMMIT)")
 
 # Static GPU fields (queried once; tolerated if a driver lacks one) and sampled fields (all verified on Kaggle's
-# T4 driver 580 during research: index, utilization.gpu, memory.used, power.draw, power.limit, temperature.gpu,
+# T4 driver 580: index, utilization.gpu, memory.used, power.draw, power.limit, temperature.gpu,
 # clocks.sm, clocks_throttle_reasons.active).
 _GPU_STATIC = "index,name,memory.total,clocks.max.sm"
 _GPU_SAMPLE = (
@@ -151,7 +151,7 @@ MOUNT_SEARCH_DEPTH = 8  # models sit at models/<owner>/<model>/<framework>/<vari
 
 def find_mount(parts: list[str], root: str = INPUT_DIR) -> str | None:
     """Where Kaggle mounted an input: the shallowest folder whose path ends with `parts`. Paths are not stable
-    (research: /kaggle/input/<slug> and /kaggle/input/datasets/<owner>/<slug> for one dataset), so search. A model
+    (seen: /kaggle/input/<slug> and /kaggle/input/datasets/<owner>/<slug> for one dataset), so search. A model
     named without a version resolves to its newest version folder."""
     want = [p for p in parts if p]
     best: str | None = None
@@ -991,7 +991,7 @@ def handoff(config: dict[str, Any], exit_code: int, reached: bool, script_path: 
         image = os.environ.get(KaggleJobApi.IMAGE_ENV)
         successor["resume"]["image"] = image
         if image:
-            # Documented as pinning the image; NOT observably honoured by Kaggle (research: a made-up digest was
+            # Documented as pinning the image; NOT observably honoured by Kaggle (a made-up digest was
             # accepted and ignored), so the successor also compares images itself and reports a change.
             push["dockerImage"] = image
         pushed = push_successor(push, successor_script(source, successor), token)

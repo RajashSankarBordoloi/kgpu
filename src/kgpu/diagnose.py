@@ -1,7 +1,7 @@
 """Turn the job's GPU/CPU samples into diagnoses a user can act on, shared by every reporter.
 
 Each rule is a condition that must hold without a break for a while, timed by the samples' own clock (so the
-sampling interval does not matter). The effects behind them were measured on Kaggle's 2x T4 (research 03):
+sampling interval does not matter). The effects behind them were measured on Kaggle's 2x T4:
 - one GPU busy, the other idle: the code runs one process; DDP on both GPUs trained about 1.8x faster;
 - both GPUs idle while the program runs: the model or data never reached the GPU;
 - low GPU use with the 4 CPUs saturated: the input pipeline is the limit (CPU image decoding topped out at about

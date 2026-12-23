@@ -2,7 +2,7 @@
 
 Looked up in the program's own output after it failed, so it cannot be a false alarm the way a warning before the run
 can, and it stays silent once Kaggle or the library fixes the cause. Each entry was seen on Kaggle and its fix was run
-there (research/raw/trl-precision-2026-12-22).
+there.
 """
 
 from __future__ import annotations

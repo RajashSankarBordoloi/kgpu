@@ -45,7 +45,7 @@ def _when(value: Any) -> str:
     return value.strftime("%Y-%m-%d") if hasattr(value, "strftime") else ""
 
 
-GPU_SLOTS_FULL = "Maximum batch GPU session count"  # Kaggle's refusal of a 3rd GPU session (research 02, raw/g2)
+GPU_SLOTS_FULL = "Maximum batch GPU session count"  # Kaggle's refusal of a 3rd GPU session
 CONNECT_TIMEOUT_S = 15.0
 READ_TIMEOUT_S = 90.0
 LOG_WAIT_FOR_URL_S = 120  # server-side wait for a queued session's log URL (API caps it at 170 s)

@@ -62,7 +62,8 @@ path = "src/kgpu/__init__.py"
 packages = ["src/kgpu"]
 
 [tool.hatch.build.targets.sdist]
-exclude = [".github", ".gitattributes", "uv.lock", "docs"]
+# A list of what goes in, not of what stays out: a build on a working computer must not pick up local files.
+only-include = ["src", "tests", "examples", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md"]
 
 [tool.ruff]
 line-length = 120

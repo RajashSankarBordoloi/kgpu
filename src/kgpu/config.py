@@ -28,7 +28,7 @@ def _setting(default: Any, doc: str, example: Any = None) -> Any:
 @dataclass(frozen=True)
 class Settings:
     # Reasons for defaults that are not obvious: sample_interval_s follows btop/k9s practice and cost little in the
-    # research measurements; min_quota_s is about the shortest run that does useful work after start-up.
+    # measurements on Kaggle; min_quota_s is about the shortest run that does useful work after start-up.
     time_limit_s: int = _setting(KAGGLE_MAX_SESSION_S, "seconds before Kaggle stops the run (at most 43200, 12 h); "
                                  "guards the weekly quota against a hung script")  # fmt: skip
     warn_margin_s: int | None = _setting(None, "seconds before the time limit that the program gets SIGTERM so it "

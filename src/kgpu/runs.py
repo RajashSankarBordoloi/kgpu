@@ -546,7 +546,7 @@ def submit_when_free(
     poll_s: float = GPU_SLOT_POLL_S,
 ) -> RunRecord:
     """Submit, and while Kaggle answers that both GPU sessions are in use, wait and ask again: Kaggle refuses
-    a third GPU session outright instead of queueing it (research 02)."""
+    a third GPU session outright instead of queueing it."""
     waited = False
     while True:
         try:

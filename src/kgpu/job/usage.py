@@ -4,7 +4,7 @@ waits for data. Standard library only.
 The job writes this file as `sitecustomize.py` into a folder at the front of the program's PYTHONPATH, so Python runs
 it at startup and the program's own code stays unchanged. It wraps three PyTorch functions right after PyTorch
 defines them. It starts no thread and uses no profiler: tracing with torch.profiler from a second thread crashed a
-program that was exiting (research 07, 2026-12-23). A problem in here must never reach the program, so every step of
+program that was exiting (seen on Kaggle, 2026-12-23). A problem in here must never reach the program, so every step of
 its own is guarded, and the wrapped functions always run exactly as they would without it.
 
 Each process writes its totals to <KGPU_USAGE_DIR>/<pid>.json, at most every few seconds and once at exit; the job
