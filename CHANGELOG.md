@@ -19,6 +19,8 @@ All notable changes to kgpu are recorded here. The format follows
 - `kgpu sweep --rest` runs what is left of the newest sweep: experiments that failed, were stopped, never ran or were
   added. All sessions share one table. It refuses if the code, arguments or data changed;
   `--allow-changes` accepts changed files, for example a fixed bug.
+- `kgpu guide` prints a guide for AI coding assistants, in the Agent Skills format; `--save` puts it where they look.
+- `kgpu attach` ends a sweep with its results table, too.
 
 ### Changed
 

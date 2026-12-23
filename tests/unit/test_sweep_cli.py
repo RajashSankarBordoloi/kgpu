@@ -283,3 +283,17 @@ def test_git_ignored_files_the_script_uses_are_pointed_out(
     assert cli.main([*command[:at], "--detach", "--plain", *command[at:]]) == 0
     out = capsys.readouterr()
     assert "does not send" not in out.out + out.err
+
+
+def test_attach_ends_a_sweep_with_its_table(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dest = project / "out"
+    dest.mkdir()
+    _saved(runs.RunStore(project, Settings()), "20261221-000000-aaaa", state="RUNNING")
+    monkeypatch.setattr(runs, "latest_link", lambda kaggle, store, record: record)
+    _logged_follow(monkeypatch, 1, dest)
+    assert cli.main(["attach", "--plain"]) == 1
+    captured = capsys.readouterr()
+    assert "lr-1e-3" in captured.out and "exit 3" in captured.out
+    assert "1 without a finished result" in captured.err and (dest / "results.csv").is_file()

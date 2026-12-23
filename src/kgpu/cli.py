@@ -488,14 +488,24 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     if args.detach:
         rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
         return 0
-    # Also follows the same sweep queued again, when Kaggle started the session without its GPUs.
+    return _follow_sweep(kaggle, store, record, rep, root, settings, sweep.result)
+
+
+def _follow_sweep(
+    kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings, spec: Any
+) -> int:
+    """Follow a sweep to its end (also when it queues itself again because Kaggle started it without its GPUs), then
+    show the results of all its sessions."""
+    from kgpu import rest
+
     code, followed = _follow_links(kaggle, store, record, rep, root, settings, None)
-    if code != EXIT_DETACHED:
-        last = followed[-1]
-        rows = rest.merged_rows(store, [*earlier, last], sweep.result)
-        _show_results(rep, rows, sweep.result, Path(last.outputs_dir) if last.outputs_dir else None)
-        if missing := sum(not row.ok for row in rows):
-            rep.info(f"{missing} without a finished result: `kgpu sweep --rest` runs only those")
+    if code == EXIT_DETACHED:
+        return code
+    last = followed[-1]
+    rows = rest.merged_rows(store, rest.family(store, last), spec)
+    _show_results(rep, rows, spec, Path(last.outputs_dir) if last.outputs_dir else None)
+    if missing := sum(not row.ok for row in rows):
+        rep.info(f"{missing} without a finished result: `kgpu sweep --rest` runs only those")
     return code
 
 
@@ -648,6 +658,7 @@ def _follow_links(
 
 def cmd_attach(args: argparse.Namespace) -> int:
     from kgpu import runs
+    from kgpu.sweep import read_sweep_file
 
     rep = _reporter(args)
     root, settings = _project(args)
@@ -656,6 +667,10 @@ def cmd_attach(args: argparse.Namespace) -> int:
     kaggle = _connect(rep)
     record = runs.latest_link(kaggle, store, record)
     rep.info(f"attaching to run {record.run_id} ({record.notebook} v{record.version}){_chain_words(record)}")
+    if record.launch == "sweep":
+        path = root / "sweep.toml"
+        spec = read_sweep_file(path).result if path.is_file() else None
+        return _follow_sweep(kaggle, store, record, rep, root, settings, spec)
     return _follow_chain(kaggle, store, record, rep, root, settings)
 
 
@@ -802,6 +817,24 @@ def cmd_clean(args: argparse.Namespace) -> int:
         deleted.append(item.ref)
         rep.info(f"deleted {item.kind} {item.ref}")
     rep.result({"deleted": len(deleted)})
+    return 0
+
+
+def cmd_guide(args: argparse.Namespace) -> int:
+    """The guide for AI coding assistants, in the open Agent Skills format (agentskills.io)."""
+    from importlib import resources
+
+    text = resources.files("kgpu").joinpath("templates", "SKILL.md").read_text(encoding="utf-8")
+    if args.save is None:
+        sys.stdout.write(text)
+        return 0
+    rep = _reporter(args)
+    path = Path(args.save) / "kgpu" / "SKILL.md"  # the format wants the folder to have the skill's name
+    if path.is_file() and path.read_text(encoding="utf-8") != text and not args.replace:
+        raise UsageError(f"{path} exists and is different.", "Add --replace to write this kgpu's version over it.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    rep.result({"wrote": str(path)})
     return 0
 
 
@@ -1023,6 +1056,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("login", cmd_login, "log in to Kaggle (uses Kaggle's own sign-in)")
     sp.add_argument("--no-browser", action="store_true", help="print the sign-in URL instead of opening a browser")
+    sp = add("guide", cmd_guide, "print a guide that teaches AI coding assistants to use kgpu well")
+    sp.add_argument("--save", metavar="FOLDER", help="write it to FOLDER/kgpu/SKILL.md, e.g. .agents/skills")
+    sp.add_argument("--replace", action="store_true", help="with --save: write over a different version")
     add("doctor", cmd_doctor, "check login, quota and terminal setup")
     add("quota", cmd_quota, "show this week's GPU quota")
 

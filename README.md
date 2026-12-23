@@ -24,7 +24,7 @@ full training runs of the unchanged project, side by side, for 0.23 GPU hours.
 - [Use it in your own project](#use-it-in-your-own-project)
 - [What `kgpu run` does](#what-kgpu-run-does)
 - [Common tasks](#common-tasks)
-- [Guides](#guides): [Data](#data) · [Checkpoints and runs over 12 hours](#checkpoints-and-runs-over-12-hours) · [Secrets](#secrets) · [Interactive shell](#interactive-shell) · [Sweeps](#sweeps-many-experiments-one-session)
+- [Guides](#guides): [Data](#data) · [Checkpoints and runs over 12 hours](#checkpoints-and-runs-over-12-hours) · [Secrets](#secrets) · [Interactive shell](#interactive-shell) · [Sweeps](#sweeps-many-experiments-one-session) · [AI coding assistants](#ai-coding-assistants)
 - [Example: train nanoGPT](#example-train-nanogpt)
 - [Quota](#quota)
 - [Troubleshooting](#troubleshooting)
@@ -156,6 +156,7 @@ kgpu sweep                                        # a list of experiments in one
 kgpu run train.py --secret HF_TOKEN               # a Kaggle Secret, passed as an environment variable
 kgpu shell                                        # a terminal on a Kaggle GPU machine
 kgpu compare                                      # the results of the newest sweep, best first
+kgpu guide --save .agents/skills                  # teach your AI coding assistant to use kgpu (see below)
 kgpu quota                                        # GPU hours left this week
 kgpu stop                                         # cancel a running or queued job on Kaggle
 kgpu clean                                        # delete this project's notebook and datasets from Kaggle
@@ -319,6 +320,21 @@ comparable. New files that your script does not use, such as notes or logs, are 
 `kgpu compare` prints the table again at any time. It reads the saved log, so you can add or change `[result]` after the
 sweep. `kgpu compare <run> <run>` puts several sweeps or normal runs into one table. Small differences can be chance:
 repeat the best ones with other random seeds before you rely on them.
+
+### AI coding assistants
+
+`kgpu guide` prints a guide that teaches an AI coding assistant to use kgpu well: test for free first, ask you before it
+spends GPU time, limit each run, and report the real results. It uses the open
+[Agent Skills](https://agentskills.io) format. Save it in your project, in the folder your assistant reads:
+
+```console
+kgpu guide --save .agents/skills       # Codex, Gemini CLI, GitHub Copilot
+kgpu guide --save .claude/skills       # Claude Code
+```
+
+For all your projects, use the same folder in your home directory, e.g. `~/.agents/skills`. The guide gives advice; it
+does not stop an assistant from running commands. Set your assistant to ask before it runs them. After updating kgpu,
+add `--replace` to write the new version.
 
 ## Example: train nanoGPT
 

@@ -1,0 +1,103 @@
+---
+name: kgpu
+description: Runs Python training code on Kaggle's free GPUs (2x T4) from the terminal with the kgpu command. Use when the user wants to train or test a model on Kaggle or on a free GPU, run several experiments or a hyperparameter sweep, check a Kaggle run, or see how much GPU quota is left.
+license: Apache-2.0
+compatibility: Needs the kgpu command (pip install kgpu), internet access and the user's Kaggle account.
+---
+
+# Running code on Kaggle's GPUs with kgpu
+
+kgpu packs the project folder, runs a script on Kaggle and brings the outputs back. The user's GPU quota is limited
+(about 30 hours a week, charged per second while a session runs). Treat it like the user's money.
+
+## Rules
+
+1. **Ask before spending GPU time.** Say what will run and the most it can cost: the `--time` value. Wait for a yes.
+   Free, without asking: `--smoke`, `--gpus 0`, `kgpu quota`, `kgpu status`, `kgpu compare`.
+2. **Test for free first.** Run `kgpu run train.py --smoke` before the first GPU run and after every code change.
+3. **Always set `--time`** on GPU runs, a little above what you expect. It is a hard limit on the cost.
+4. **Do not run `kgpu login` yourself.** It opens the user's browser. If a command exits with code 3, ask the user to
+   run it. Never print or read the files in `~/.kaggle`.
+5. **Ask before `kgpu stop` and `kgpu clean`.** Stopping loses unsaved work. Cleaning deletes from the user's account.
+6. **Report what happened, not what should have.** Quote the exit code, the results and `gpu_quota_used`.
+
+## One run
+
+```
+kgpu quota                                            # hours left this week
+kgpu run train.py --smoke --plain                     # free check on a CPU session, at most 5 minutes
+kgpu run train.py --time 1h --detach --plain -- --epochs 5
+kgpu status --json                                    # the state, without waiting
+kgpu attach --plain                                   # follow it; when it is over: outputs and result
+```
+
+- Arguments for the script go after `--`.
+- Use `--detach` for GPU runs. A run can wait in Kaggle's queue for minutes or hours, and following it blocks. Waiting
+  in the queue costs nothing. Check `kgpu status --json` now and then, not every few seconds.
+- When `state` is `COMPLETE` or `ERROR`, run `kgpu attach --plain` once: it downloads the outputs to
+  `outputs/<run id>/` and prints the exit code and the GPU time used. `kgpu logs` prints the whole log again.
+- Every command takes `--json` (one JSON object per line) or `--plain`.
+
+## Several experiments: one sweep, not many runs
+
+A sweep runs a list of experiments in one session, two at a time, one on each T4, and waits in the queue only once.
+Write `sweep.toml`:
+
+```toml
+script = "train.py"
+
+[result]             # what to rank by; ask the user if it is not clear
+name = "val_loss"    # a value the script gives to kgpu.log()
+best = "min"         # or "max"
+
+[[experiment]]
+name = "lr-1e-3"
+args = ["--lr", "1e-3"]
+
+[[experiment]]
+name = "lr-3e-4"
+args = ["--lr", "3e-4"]
+```
+
+```
+kgpu sweep --time 2h --detach --plain                 # costs at most 2 GPU hours, however many experiments
+kgpu attach --plain                                   # follow it; ends with the results table
+kgpu compare --plain                                  # the table again, from the saved log
+kgpu sweep --rest --time 1h --detach --plain          # only those that failed, were stopped or never ran
+```
+
+- If the script only prints its value, add `pattern = 'val loss ([\d.]+)'` to `[result]`. It works after the sweep, too.
+- `--rest` refuses when project files changed. Use `--allow-changes` only if the change cannot affect the results that
+  are already there, and tell the user.
+- One run per setting shows little when the differences are small. Say so, and suggest repeating the best ones with
+  other seeds.
+
+## Making the code fit
+
+- **Use fp16, not bf16.** PyTorch says a T4 supports bf16, but it is several times slower there:
+  `torch.autocast("cuda", torch.float16)` with a `GradScaler`, or `fp16=True` in a Hugging Face Trainer.
+- **Both GPUs for one model** need DistributedDataParallel, a Hugging Face Trainer or Accelerate. kgpu starts these
+  with torchrun by itself. In a sweep each experiment has one GPU.
+- **Report progress** with `kgpu.log(step=step, total_steps=total, loss=loss)` after `import kgpu`. kgpu then shows the
+  time left. The import works on the user's computer too.
+- **Data:** files in the project folder are sent, except those git ignores (at most 200 MB). For more, use
+  `--data ./folder` or `--data owner/dataset`; the job finds it at the path in `$KGPU_DATA`.
+- **Packages:** `requirements.txt` is installed in the job. Kaggle already has PyTorch and the usual libraries: do not
+  pin their versions without a reason.
+- **Longer than 12 hours,** Kaggle's limit: `kgpu.Checkpointer` in the code and `--chain N`.
+- **Secrets** such as `HF_TOKEN`: `--secret HF_TOKEN`, after the user attached it to the notebook on kaggle.com. Never
+  write one into a file or an argument.
+
+## When something fails
+
+| Exit code | Meaning | What to do |
+|---|---|---|
+| 1 | the program failed on Kaggle | read the end of the log (`kgpu logs`), fix it, `--smoke` again |
+| 2 | wrong usage | the message says how to fix it |
+| 3 | not logged in | ask the user to run `kgpu login` |
+| 4 | not enough quota | tell the user when it resets (`kgpu quota`) |
+| 5 | Kaggle refused, or had no GPU | read the message; at most 2 GPU sessions run at once |
+| 6 | network problem | run the same command again |
+
+Take kgpu's warnings seriously: they come from what the run really does. If a run dies with an error you do not
+understand, show the user the message instead of trying again and again: each try costs quota.
