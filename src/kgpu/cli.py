@@ -268,7 +268,7 @@ def _show_start(
     installs: Sequence[tuple[str, str]], warnings: Sequence[str]
 ) -> None:  # fmt: skip
     """After the push. For programs (--json) the same facts as single messages."""
-    from kgpu import screens
+    from kgpu import overview, screens
 
     before, late = _time_before(store, prepared, settings.time_limit_s)
     number = store.number(record.run_id)
@@ -284,7 +284,8 @@ def _show_start(
         return
     rep.close()
     what = "; ".join(text for level, text in installs if level == "info").removeprefix("installs in the job: ")
-    rep.show(screens.start(record, number, prepared.plan, before, what, rep.width))
+    folder = overview.shown_path(store, record, planned=True)
+    rep.show(screens.start(record, number, prepared.plan, before, what, folder, rep.width))
     for text in [*(text for level, text in installs if level == "warn"), *warnings, *said]:
         rep.show([*style.remark(text, rep.width, rep.marks[style.PARTLY]), []])
 
@@ -748,7 +749,10 @@ def cmd_runs(args: argparse.Namespace) -> int:
     if sys.stdout.isatty():  # the table is already there while Kaggle is asked, which takes a few seconds
         newest = store.number(shown[-1].run_id)
         left = _hours_left(kaggle)
-        rep.show([[(f"{left}kgpu runs {newest} shows one run", style.QUIET)]], result=True)
+        where = f"results in {settings.outputs_dir}/" if any(r.outputs_dir for r in shown) else ""
+        known = [part for part in (left, where) if part]
+        lines = [rep.marks[style.DOT].join(known)] if known else []
+        rep.show([[(line, style.QUIET)] for line in [*lines, f"kgpu runs {newest} shows one run"]], result=True)
     return 0
 
 
@@ -798,7 +802,7 @@ def _hours_left(kaggle: Kaggle | None) -> str:
         left = (kaggle or _client()).quota().remaining.total_seconds()
     except KgpuError:
         return ""  # the table does not need it
-    return f"{left / 3600:.1f} GPU hours left this week; "
+    return f"{left / 3600:.1f} GPU hours left this week"
 
 
 def cmd_status(args: argparse.Namespace) -> int:

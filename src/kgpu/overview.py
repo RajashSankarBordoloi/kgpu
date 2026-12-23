@@ -203,11 +203,10 @@ def details(
     return lines + style.facts(items, width, {"Error": STYLES[BAD]})
 
 
-def shown_path(store: RunStore, record: RunRecord) -> str:
-    if not record.outputs_dir:
-        return ""
+def shown_path(store: RunStore, record: RunRecord, planned: bool = False) -> str:
+    """The run's results folder, or nothing if it has none. `planned`: also before it exists."""
     folder = store.results_dir(record)
-    if not folder.is_dir():
+    if not planned and not (record.outputs_dir and folder.is_dir()):
         return ""
     try:
         return folder.relative_to(store.root).as_posix() + "/"

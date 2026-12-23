@@ -218,9 +218,9 @@ def upload_code(kaggle: Kaggle, archive: bytes, sha256: str, project: str, cache
     ref = f"{kaggle.username}/{dataset_slug(project, 'code')}"
     name = CODE_FILE.format(sha=sha256[:16])
     if cache.datasets.get(ref, {}).get("digest") == sha256 and kaggle.dataset_status(ref) == "READY":
-        info(f"code: unchanged, using {ref}")
+        info(f"your code has not changed: using {ref}")
         return ref, name
-    info(f"code: {len(archive) / 1e6:.2f} MB zipped, over what fits in one script; uploading to {ref}")
+    info(f"sending your code as a private dataset, because it is large ({len(archive) / 1e6:.1f} MB): {ref}")
     with tempfile.TemporaryDirectory(prefix="kgpu-code-") as tmp:
         path = Path(tmp) / name
         path.write_bytes(archive)

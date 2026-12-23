@@ -29,14 +29,16 @@ BY_THE_USER = "Canceled by request."  # what Kaggle says after `kgpu stop` and i
 
 
 def start(
-    record: RunRecord, number: int, plan: LaunchPlan, before: str, installs: str, width: int | None
+    record: RunRecord, number: int, plan: LaunchPlan, before: str, installs: str, results: str, width: int | None
 ) -> list[Line]:
+    """`results`: the folder they will come to."""
     title: Line = [(f"Run {number}", "bold"), (f"   {what(record)}{', free test' if record.smoke else ''}", "")]
     items = [
         (("GPUs", gpus(plan)) if record.gpu else ("Where", "Kaggle, without a GPU")),
         ("Cost", limit(record)),
         ("Before", before),
         ("Installs", installs),
+        ("Results", f"{results} when it ends"),
         ("Online", record.ref.url),
     ]
     return [[], title, *style.facts(items, width), []]
@@ -105,7 +107,7 @@ def end(
     logged = values(log) if result.mark in (OK, PARTLY) and record.launch != "sweep" else []
     items = [
         ("Last values", "   ".join(f"{k} {v:.4g}" for k, v in logged[:FILES_SHOWN])),
-        ("Results", _results(store, record)),
+        ("Results", _results(store, record, short=result.mark == BAD)),
         ("Next", _next(record, result, log) or (hint or "")),
         ("Full log", f"kgpu logs {number}" if result.mark == BAD else ""),
     ]
@@ -228,7 +230,8 @@ def _real_run(record: RunRecord) -> str:
     return re.sub(r" --smoke\b| --time[ =]\S+", "", ours).replace("kgpu try", "kgpu run", 1) + dashes + theirs
 
 
-def _results(store: RunStore, record: RunRecord) -> str:
+def _results(store: RunStore, record: RunRecord, short: bool) -> str:
+    """`short`: only the folder. After a failure the cause has to stay near the end of the screen."""
     folder = shown_path(store, record)
     if not folder:
         return ""
@@ -236,7 +239,9 @@ def _results(store: RunStore, record: RunRecord) -> str:
     if record.launch == "sweep":
         return folder
     if not found:
-        return "none: your program saved no files"
+        return "" if short else "none: your program saved no files"
+    if short:
+        return folder
     width = max(len(name) for name, _ in found[:FILES_SHOWN])
     lines = [folder, *(f"  {name:<{width}}  {size_words(size)}" for name, size in found[:FILES_SHOWN])]
     more = len(found) - FILES_SHOWN

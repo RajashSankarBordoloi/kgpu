@@ -35,16 +35,17 @@ def _end(store: runs.RunStore, log: str = "", files: dict[str, int] | None = Non
 
 def test_the_start_says_what_where_and_the_most_it_can_cost(store: runs.RunStore) -> None:
     record = _add(store, IDS[0], args=["--lr", "1e-3"], time_limit_s=43200, quota_left_s=91656.0)
-    text = _text(screens.start(record, 12, DDP, "", "requirements.txt", 80))
+    text = _text(screens.start(record, 12, DDP, "", "requirements.txt", "outputs/12-train/", 80))
     assert text.splitlines()[1:] == [
         "Run 12   train.py --lr 1e-3",
         "  GPUs      both: the code calls init_process_group",
         "  Cost      at most 12 h of your 25.5 GPU hours left",
         "  Installs  requirements.txt",
+        "  Results   outputs/12-train/ when it ends",
         "  Online    https://www.kaggle.com/code/alice/nb",
     ]
     free = _add(store, IDS[1], gpu=False, smoke=True, time_limit_s=300)
-    text = _text(screens.start(free, 13, LaunchPlan(False, "python", 1, ""), "", "", 80))
+    text = _text(screens.start(free, 13, LaunchPlan(False, "python", 1, ""), "", "", "outputs/13-train/", 80))
     assert "free test" in text and "free, at most 5 min" in text and "without a GPU" in text
     chain = _add(store, IDS[2], chain_total=3, time_limit_s=43200, quota_left_s=None)
     assert screens.limit(chain) == "at most 3 runs of 12 h"  # the hours left are not known: not claimed
@@ -60,11 +61,14 @@ def test_success_shows_cost_values_and_the_biggest_files(store: runs.RunStore) -
 
 
 def test_a_failure_ends_with_its_cause_and_the_next_step(store: runs.RunStore) -> None:
-    text = _end(store, METRICS + CRASH, state="ERROR", exit_code=1)
+    text = _end(store, METRICS + CRASH, {"model.pt": 5, "a.txt": 1}, state="ERROR", exit_code=1)
     assert "✗ Run 1 failed after 3 min 20 s" in text
     assert "  KeyError: 'x'\n  train.py, line 3\n    x\n" in text
     assert "fix it, then run the same command again" in text and "kgpu logs 1" in text
     assert "Last values" not in text
+    assert "outputs/1-train/" in text and "model.pt" not in text  # the files would push the cause away from the end
+    last = [line for line in text.splitlines() if line.strip()][-6:]
+    assert "KeyError" in last[0] and "Next" in text.splitlines()[-2]  # all of it in one glance
 
 
 def test_a_known_error_gets_its_fix(store: runs.RunStore) -> None:
