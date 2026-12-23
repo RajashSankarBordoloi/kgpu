@@ -99,4 +99,4 @@ def test_doctor_says_how_runs_will_be_shown(
 def test_version_is_the_sweep_release() -> None:
     from kgpu import __version__
 
-    assert __version__ == "0.4.3"
+    assert __version__ == "0.5.0"
