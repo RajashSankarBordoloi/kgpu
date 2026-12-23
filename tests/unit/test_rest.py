@@ -98,15 +98,15 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Project:
 def _table(text: str) -> list[list[str]]:
     lines = [line.split() for line in text.splitlines()]
     begin = next(i for i, line in enumerate(lines) if line[:1] == ["experiment"])
-    return [line for line in lines[begin + 1 :] if line and line[0] in "abcdef"]
+    return [line for line in lines[begin + 1 :] if len(line) > 1 and line[1] in "abcdef"]
 
 
 def test_only_what_has_no_finished_result_runs(project: Project, capsys: pytest.CaptureFixture[str]) -> None:
     project.sweep({n: {"exit": 0, "loss": 0.1} for n in "bcd"}, "--rest")
     assert project.names() == ["b", "c", "d"] and project.pushed[-1].rest_of == FIRST
     out = capsys.readouterr()
-    assert [(row[0], row[4]) for row in _table(out.out)] == [("a", "done"), ("b", "done"), ("c", "done"), ("d", "done")]
-    assert "without a finished result" not in out.err
+    assert [tuple(row[:2]) for row in _table(out.out)] == [("✓", "a"), ("✓", "b"), ("✓", "c"), ("✓", "d")]
+    assert "4 of 4 experiments worked" in out.out and "--rest" not in out.out
     pushed = len(project.pushed)
     assert project.sweep({}, "--rest") == 0 and len(project.pushed) == pushed  # nothing left: nothing pushed
     assert "nothing is left" in capsys.readouterr().err
@@ -114,7 +114,8 @@ def test_only_what_has_no_finished_result_runs(project: Project, capsys: pytest.
 
 def test_a_third_session_still_belongs_to_the_first(project: Project, capsys: pytest.CaptureFixture[str]) -> None:
     project.sweep({"b": {"exit": 0}, "c": {"exit": 1}, "d": {"exit": None, "not_run": "x"}}, "--rest")
-    assert "2 without a finished result: `kgpu sweep --rest` runs only those" in capsys.readouterr().err
+    out = capsys.readouterr().out
+    assert "2 of 4 experiments worked" in out and "kgpu sweep --rest runs only what has no result yet" in out
     project.sweep({}, "--rest")
     assert project.names() == ["c", "d"] and project.pushed[-1].rest_of == FIRST
 
@@ -210,6 +211,7 @@ def test_a_sweep_still_going_on_is_refused(
 ) -> None:
     record = project.store.find(FIRST)
     record.state = "RUNNING"
+    project.store.record_path(FIRST).unlink()  # saving alone cannot make an ended run go on
     project.store.save(record)
     monkeypatch.setattr(runs, "refresh_state", lambda kaggle, store, r: r)
     assert "is still going on (RUNNING)" in _refused(project, capsys)

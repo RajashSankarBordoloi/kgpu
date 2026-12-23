@@ -11,8 +11,8 @@ import csv
 import io
 import math
 import re
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from kgpu.events import parse_event
@@ -134,21 +134,12 @@ def ranked(rows: list[Row], spec: ResultSpec | None) -> list[Row]:
     return sorted(rows, key=lambda r: (r.best is None, sign * (r.best or 0.0)))
 
 
-def with_numbers(rows: list[Row], numbers: Mapping[str, int]) -> list[Row]:
-    """For people: runs by their number instead of their id."""
-
-    def number(run_id: str) -> str:
-        return str(numbers.get(run_id, run_id))
-
-    return [replace(r, run=number(r.run), name=f"run {number(r.run)}" if r.name == r.run else r.name) for r in rows]
-
-
 def _number(value: float | None) -> str:
     return "-" if value is None else f"{value:.5g}"
 
 
 def table(rows: list[Row], spec: ResultSpec | None) -> tuple[list[str], list[list[str]]]:
-    """(column names, cells), for the terminal and results.csv alike."""
+    """(column names, cells) with everything, for results.csv and --json."""
     runs = len({row.run for row in rows}) > 1
     head = ["experiment"]
     if spec is not None:
@@ -176,10 +167,17 @@ def table(rows: list[Row], spec: ResultSpec | None) -> tuple[list[str], list[lis
     return head, cells
 
 
-def as_text(rows: list[Row], spec: ResultSpec | None) -> list[str]:
-    head, cells = table(rows, spec)
-    widths = [max(len(line[i]) for line in (head, *cells)) for i in range(len(head))]
-    return ["  ".join(c.ljust(w) for c, w in zip(line, widths, strict=True)).rstrip() for line in (head, *cells)]
+def short_table(rows: Sequence[Row], spec: ResultSpec | None) -> tuple[list[str], list[list[str]]]:
+    """For the screen: the name, and the result with its step (or without [result], the newest values)."""
+    if spec is not None:
+        steps = any(row.best_step is not None for row in rows)
+        cells = []
+        for row in rows:
+            at = str(row.best_step or 0) if row.best is not None else "-"
+            cells.append([row.name, _number(row.best), *([at] if steps else [])])
+        return ["experiment", f"best {spec.name}", *(["at step"] if steps else [])], cells
+    logged = list(dict.fromkeys(key for row in rows for key in row.newest))[:NEWEST_SHOWN]
+    return ["experiment", *logged], [[row.name, *(_number(row.newest.get(key)) for key in logged)] for row in rows]
 
 
 def as_csv(rows: list[Row], spec: ResultSpec | None) -> str:

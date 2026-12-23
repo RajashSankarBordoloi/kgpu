@@ -183,12 +183,15 @@ def test_the_manifest_lists_every_experiment(tmp_path: Path) -> None:
     json.dumps(summary)
 
 
+KILLED = "experiment a was killed (often: the machine's memory was full) after 2 min; 1 waiting"
+
+
 @pytest.mark.parametrize(
     ("data", "level", "text"),
     [
         ({"exit": 0, "seconds": 720, "waiting": 3}, "info", "experiment a finished after 12 min; 3 waiting"),
-        ({"exit": 1, "seconds": 5, "waiting": 0}, "warn", "experiment a exited with code 1 after 5 s"),
-        ({"exit": -9, "seconds": 90, "waiting": 1}, "warn", "experiment a was ended by SIGKILL after 2 min; 1 waiting"),
+        ({"exit": 1, "seconds": 5, "waiting": 0}, "warn", "experiment a failed after 5 s"),
+        ({"exit": -9, "seconds": 90, "waiting": 1}, "warn", KILLED),
         ({"exit": None, "seconds": 0, "not_run": "the time limit was reached"}, "warn",
          "experiment a was not run: the time limit was reached"),
     ],

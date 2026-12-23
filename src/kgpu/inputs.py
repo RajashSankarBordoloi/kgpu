@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from kgpu.errors import KaggleRefusedError, UsageError
+from kgpu.files import atomic_write_text
 from kgpu.kaggle_client import Kaggle
 from kgpu.packing import excluded
 
@@ -110,8 +111,6 @@ class HashCache:
         return digest.hexdigest()
 
     def save(self) -> None:
-        from kgpu.runs import atomic_write_text
-
         atomic_write_text(self.path, json.dumps({"files": self.files, "datasets": self.datasets}, sort_keys=True))
 
 

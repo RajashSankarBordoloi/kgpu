@@ -24,14 +24,13 @@ WAITING_SHARE = 0.5  # part of the time a program spends waiting for its next ba
 WAIT_WINDOW_S = 15.0  # the shortest stretch of data loading judged: starting the workers alone takes seconds
 MIN_AUTOCASTS = 10  # fewer uses of a number format are a check at startup, not training
 FULL_MEMORY = 0.95  # fraction of a GPU's memory in use
-POWER_CAP_BIT = 0x4  # NVML clock-event reason: SW power cap (nvml.h)
 
 
 @dataclass(frozen=True)
 class Rule:
     key: str
     hold_s: float  # how long the condition must hold before it is reported
-    level: str  # "warn": worth changing the code; "note": good to know
+    level: str  # "warn": worth changing the code
 
 
 RULES = {
@@ -43,7 +42,6 @@ RULES = {
         Rule("no_gpu_use", 180, "warn"),
         Rule("input_bound", 30, "warn"),
         Rule("memory_full", 6, "warn"),
-        Rule("power_capped", 30, "note"),
     )
 }
 
@@ -53,13 +51,6 @@ class Diagnosis:
     key: str
     level: str
     message: str
-
-
-def _throttled(mask: Any, bit: int) -> bool:
-    try:
-        return bool((int(mask, 16) if isinstance(mask, str) else int(mask or 0)) & bit)
-    except ValueError:
-        return False
 
 
 def trains_in_bf16(usage: dict[str, Any]) -> bool:
@@ -83,7 +74,7 @@ class Diagnoser:
         self._since: dict[str, float] = {}  # key -> sample time the condition started holding
         self._messages: dict[str, str] = {}
         self._reported: set[str] = set()
-        self._bf16: list[str] = []  # who trains in bf16: "the program", or a sweep's experiments
+        self._bf16: list[str] = []  # who trains in bf16: "The program", or a sweep's experiments
         self._waiting = ""  # the message, while the program spends its time waiting for data
         self._loaded: dict[str, tuple[float, float]] = {}  # program -> (wait_s, span_s) when last judged
         self._busiest: list[float] = []  # per sample since the last counts: the use of the busier GPU
@@ -94,7 +85,7 @@ class Diagnoser:
     def _usage(self, records: list[dict[str, Any]]) -> None:
         """Judge what the programs counted since the last time (job/usage.py)."""
         for r in records:
-            who = f"experiment {r['experiment']}" if r.get("experiment") else "the program"
+            who = f"Experiment {r['experiment']}" if r.get("experiment") else "The program"
             if who not in self._bf16 and trains_in_bf16(r):
                 self._bf16.append(who)
         shares = []
@@ -119,7 +110,7 @@ class Diagnoser:
         self._waiting = ""
         if min(shares) >= WAITING_SHARE and use < STARVED_UTIL:
             self._waiting = (
-                f"the program spends {min(shares):.0%} of its time waiting for data while the GPU is mostly idle "
+                f"The program spends {min(shares):.0%} of its time waiting for data while the GPU is mostly idle "
                 f"(GPU use {use:.0f}%): try DataLoader num_workers=4 and pin_memory=True, decode on the GPU, or "
                 "pre-process the data once"
             )
@@ -132,7 +123,7 @@ class Diagnoser:
             self._usage(sample["usage"])
         if self._bf16:
             found["slow_format"] = (
-                f"{' and '.join(self._bf16)} trained in bf16, which a T4 has no fast hardware for: fp16 is several "
+                f"{' and '.join(self._bf16)} trained in bf16, which is slow on a T4: fp16 is several "
                 "times faster (torch.autocast('cuda', torch.float16) with a GradScaler, or fp16=True in a Hugging Face "
                 "Trainer)"
             )
@@ -144,11 +135,11 @@ class Diagnoser:
             self._busiest.append(max(utils))
         if not self.sweep and len(utils) == 2 and max(utils) >= BUSY_UTIL and min(utils) <= IDLE_UTIL:
             found["one_gpu_idle"] = (
-                "one GPU is idle: the program uses a single GPU (DistributedDataParallel would use both)"
+                "One GPU is idle: the program uses a single GPU (DistributedDataParallel would use both)"
             )
         if self.running and max(utils) <= IDLE_UTIL:
             found["no_gpu_use"] = (
-                "neither GPU has been used for 3 minutes: is the model and data moved to the GPU (.to('cuda'))?"
+                "Neither GPU has been used for 3 minutes: is the model and data moved to the GPU (.to('cuda'))?"
             )
         cpu = sample.get("cpu")
         mean_util = sum(utils) / len(utils)
@@ -167,9 +158,6 @@ class Diagnoser:
                     "this may be fine, but on 'CUDA out of memory' lower the batch size or use fp16"
                 )
                 break
-        busy = [g for g in gpus if float(g.get("util") or 0.0) >= BUSY_UTIL]
-        if busy and all(_throttled(g.get("throttle"), POWER_CAP_BIT) for g in busy):
-            found["power_capped"] = "the GPUs run at their 70 W power cap, which lowers clocks: normal for T4"
         return found
 
     def update(self, sample: dict[str, Any]) -> list[Diagnosis]:

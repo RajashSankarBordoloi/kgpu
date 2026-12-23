@@ -191,7 +191,7 @@ def test_logs_says_when_a_run_never_wrote_one(
 
 @pytest.mark.parametrize(
     ("last_line_s", "shown"),
-    [(None, None), (720.5, "gpu_quota_used: 0.20 h")],
+    [(None, None), (720.5, "0.20 GPU hours")],
     ids=["cancelled while queued", "cancelled after 12 min"],
 )
 def test_a_run_shows_only_its_own_gpu_time(
@@ -228,8 +228,8 @@ def test_a_run_shows_only_its_own_gpu_time(
     monkeypatch.setattr(runs, "pull", lambda *a, **k: None)
     assert cli.main(["attach", run_id, "--plain"]) == 1
     out = capsys.readouterr().out
-    assert "Canceled by request." in out
-    assert (shown in out) if shown else ("gpu_quota_used" not in out)
+    assert "Run 1 was cancelled" in out
+    assert (shown or "no GPU time used") in out
     assert store.find(run_id).session_s == last_line_s
 
 
@@ -251,4 +251,4 @@ def test_a_failed_run_with_a_known_error_says_how_to_fix_it(
     monkeypatch.setattr(cli, "_connect", lambda rep: CancelledWhileQueued())
     assert cli.main(["attach", run_id, "--plain"]) == 1
     out = capsys.readouterr()
-    assert ("how to fix this error" in out.out + out.err) is advised
+    assert ("add the line torchao>=0.16" in " ".join(out.out.split())) is advised

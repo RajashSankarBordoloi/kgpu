@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from kgpu.errors import UsageError
-from kgpu.results import ResultSpec, Row, as_csv, as_text, hint, ranked, read_rows
+from kgpu.results import ResultSpec, Row, as_csv, hint, ranked, read_rows, short_table, table
 from kgpu.sweep import read_sweep_file
 
 LOW, HIGH = ResultSpec("loss", "min"), ResultSpec("acc", "max")
@@ -49,10 +49,11 @@ def test_without_a_result_nothing_is_ranked() -> None:
     text = log(metric("c", 1, loss=0.1), metric("a", 1, loss=9, acc=0.5), metric("a", 2, loss=8))
     found = rows(text)
     assert [r.name for r in found] == ["a", "b", "c"]
-    assert [" ".join(line.split()) for line in as_text(found, None)[:2]] == [
-        "experiment last loss last acc time ended args", "a 8 0.5 2 min done --id a",
-    ]  # fmt: skip
-    assert "best" not in as_text(found, None)[0] and "[result]" in (hint(found, None) or "")
+    head, cells = table(found, None)
+    assert head == ["experiment", "last loss", "last acc", "time", "ended", "args"]
+    assert cells[0] == ["a", "8", "0.5", "2 min", "done", "--id a"]
+    assert short_table(found, None)[0] == ["experiment", "loss", "acc"]
+    assert "[result]" in (hint(found, None) or "")
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
@@ -129,17 +130,14 @@ def test_normal_runs_can_be_compared_too() -> None:
         ("r2", 1.0, "--lr 2", "done"),
         ("r1", 2.0, "--lr 1", "done"),
     ]
-    assert "run" in as_text(found, LOW)[0].split()
+    assert "run" in table(found, LOW)[0]
 
 
 def test_the_table_and_the_csv_agree() -> None:
     text = log(metric("a", 10, loss=0.123456), metric("b", 0, loss=0.1), names=("a", "b"))
     found = rows(text, LOW)
-    assert [line.split() for line in as_text(found, LOW)] == [
-        ["experiment", "best", "loss", "at", "step", "last", "time", "ended", "args"],
-        ["b", "0.1", "0", "0.1", "2", "min", "done", "--id", "b"],
-        ["a", "0.12346", "10", "0.12346", "2", "min", "done", "--id", "a"],
-    ]
+    head, cells = short_table(found, LOW)
+    assert (head, cells) == (["experiment", "best loss", "at step"], [["b", "0.1", "0"], ["a", "0.12346", "10"]])
     assert as_csv(found, LOW).splitlines()[1] == "b,0.1,0,0.1,2 min,done,--id b"
 
 

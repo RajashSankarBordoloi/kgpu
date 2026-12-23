@@ -5,7 +5,7 @@ from typing import Any
 
 from rich.console import Console
 
-from kgpu.dashboard import JsonReporter, PlainReporter, RichReporter, sparkline, throttle_words
+from kgpu.dashboard import JsonReporter, PlainReporter, RichReporter, sparkline
 from kgpu.diagnose import Diagnoser
 from kgpu.events import parse_event
 from kgpu.kaggle_client import LogLine
@@ -46,30 +46,63 @@ def feed(rep: RichReporter, *events: dict[str, object]) -> None:
         parsed = parse_event("KGPU " + json.dumps(e))
         assert parsed is not None
         if parsed.type == "session":  # avoid starting a live display inside the test
-            rep._static = {g["index"]: g for g in e["gpus"]}  # type: ignore[index, union-attr]
+            rep._memory = {g["index"]: g["mem_total_mib"] for g in e["gpus"]}  # type: ignore[index, union-attr]
             rep._diagnoser.session(e["gpus"])  # type: ignore[arg-type]
         else:
             rep.event(parsed)
 
 
-def test_panel_shows_ratios_and_limiter_in_words() -> None:
+def test_the_panel_says_how_far_what_it_costs_and_what_the_gpus_do(monkeypatch: Any) -> None:
+    rep, _printed = _quiet_live_view(monkeypatch)
+    rep._number = 12
+    began = {**SESSION, "t": 1000.0}
+    phase = {"v": 1, "type": "phase", "name": "run", "t": 1000.0, "time_limit_s": 900, "warn_at": 1900.0}
+    for e in (began, phase, START):
+        parsed = parse_event("KGPU " + json.dumps(e))
+        assert parsed is not None
+        rep.event(parsed)
+    steps = [
+        {"v": 1, "type": "metric", "t": 1000.0 + 10 * i, "step": i, "total_steps": 20, "values": {"loss": v}}
+        for i, v in enumerate([0.9, 0.5, 0.33, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3])
+    ]
+    feed(rep, *steps, sample(99, 48, t=1090.0))
+    assert [line.rstrip() for line in render(rep).splitlines()] == [
+        "",
+        "● Run 12 is running   45%, about 2 min left",
+        "  GPU time  1:30 of at most 15 min",
+        "  GPU 0     ██████████  99%   0.6 of 15 GB",
+        "  GPU 1     █████░░░░░  48%   0.6 of 15 GB",
+        "  loss      █▃▁▁▁▁▁▁▁▁  0.3",
+        "Ctrl-C leaves it running · kgpu stop cancels it",
+    ]
+
+
+def test_ram_is_shown_only_when_it_is_nearly_full() -> None:
     rep = RichReporter()
-    metric = {"v": 1, "type": "metric", "step": 500}
-    feed(rep, SESSION, sample(99, 98), *[{**metric, "values": {"loss": v}} for v in (0.9, 0.5, 0.33)])
+    feed(rep, SESSION, sample(99, 98))
+    assert "RAM" not in render(rep)
+    feed(rep, {**sample(99, 98), "ram_used_mib": 30000.0})
+    assert "RAM" in render(rep) and "29.3 of 32 GB" in render(rep)
+
+
+def test_without_symbols_the_panel_uses_words() -> None:
+    from kgpu import style
+
+    rep = RichReporter()
+    rep.marks = style.WORDS
+    feed(rep, SESSION, sample(70, 0), {"v": 1, "type": "metric", "step": 1, "values": {"loss": 0.5}})
     text = render(rep)
-    assert "0.6/15.0 GiB" in text and "63/70 W" in text and "1560/1590 MHz" in text
-    assert "power cap" in text and "step 500" in text and "loss  █▃▁  0.33" in text
-    assert "idle" not in text
+    assert "#######...  70%" in text and "loss   0.5" in text and text.isascii()
 
 
 def test_idle_second_gpu_is_pointed_out_after_a_while() -> None:
     rep = RichReporter()
     feed(rep, SESSION, START, sample(97, 0, t=100))
-    assert "one GPU is idle" not in render(rep)
+    assert "One GPU is idle" not in render(rep)
     feed(rep, sample(97, 0, t=111))
-    assert "one GPU is idle" in render(rep)
+    assert "One GPU is idle" in render(rep)
     feed(rep, sample(97, 97, t=113))  # it went away: so does the message
-    assert "one GPU is idle" not in render(rep)
+    assert "One GPU is idle" not in render(rep)
 
 
 def test_sparkline() -> None:
@@ -139,8 +172,7 @@ def test_diagnoses() -> None:
     assert _diagnose(sample(0, 0, t=0), sample(0, 0, t=200), running=False) == set()  # e.g. still installing
     assert _diagnose(sample(20, 25, t=0, cpu=99), sample(20, 25, t=40, cpu=99)) == {"input_bound"}
     assert _diagnose(sample(99, 99, t=0, mem=15000), sample(99, 99, t=10, mem=15000)) == {"memory_full"}
-    capped = "0x0000000000000004"
-    assert _diagnose(sample(99, 99, t=0, throttle1=capped), sample(99, 99, t=40, throttle1=capped)) == {"power_capped"}
+    assert _diagnose(sample(99, 99, t=0), sample(99, 99, t=40)) == set()  # at the power cap: normal for a T4
     # a break in the condition restarts its clock
     assert _diagnose(sample(0, 0, t=0), sample(50, 0, t=100), sample(0, 0, t=101), sample(0, 0, t=250)) == set()
 
@@ -152,38 +184,13 @@ def test_plain_reports_each_diagnosis_once() -> None:
         parsed = parse_event("KGPU " + json.dumps(e))
         assert parsed is not None
         rep.event(parsed)
-    assert err.getvalue().count("one GPU is idle") == 1
-
-
-def test_throttle_words() -> None:
-    assert throttle_words("0x0000000000000004") == "power cap"
-    assert throttle_words("0x0000000000000001") == ""  # idle is not a limit worth showing
-    assert throttle_words("0x24") == "power cap, thermal (software)"
-    assert throttle_words("[N/A]") == ""
+    assert err.getvalue().count("One GPU is idle") == 1
 
 
 def test_json_reporter_redacts(tmp_path: Path) -> None:
     out = io.StringIO()
     JsonReporter(out).line(LogLine(0, "stdout", "token KGAT_abcdefghijklmnop0123", 0.0))
     assert "KGAT_abcdefghijklmnop0123" not in out.getvalue()
-
-
-def test_last_metrics_stay_on_screen_when_the_panel_closes() -> None:
-    rep = RichReporter()
-    err = io.StringIO()
-    rep.err = Console(file=err, width=200, color_system=None)
-    metric = {"v": 1, "type": "metric"}
-    feed(
-        rep,
-        SESSION,
-        {**metric, "step": 290, "values": {"loss": 0.52, "learning_rate": 2.5e-6}},
-        {**metric, "step": 313, "values": {"eval_loss": 0.4622, "eval_accuracy": 0.9112}},
-        {**metric, "step": 300, "values": {"loss": 0.4816}},
-        {"v": 1, "type": "done", "exit": 0, "seconds": 134.3},
-    )
-    out = err.getvalue()
-    assert "last metrics (step 300): loss 0.4816, learning_rate 2.5e-06, eval_loss 0.4622, eval_accuracy 0.9112" in out
-    assert out.index("last metrics") < out.index("program exited")
 
 
 BAR = "\rTraining:  10%|#         | 31/313\rTraining:  50%|#####     | 157/313\rTraining: 100%|##########| 313/313\r"
@@ -260,8 +267,8 @@ def test_live_view_shows_the_queue_wait_as_one_updating_line(monkeypatch: Any) -
         rep.queued(seconds)
     assert printed.getvalue() == ""  # nothing scrolls: one line in the panel instead of a line per notice
     text = render(rep)
-    assert "waiting for a Kaggle machine: queued 0:04:3" in text and "no quota" in text
-    assert "the run stays in the queue" in text  # what Ctrl-C does while queued
+    assert "waits for a Kaggle machine   4:3" in text and "free" in text
+    assert "Ctrl-C leaves it waiting" in text
 
 
 def test_live_view_queue_line_gives_way_to_the_running_status(monkeypatch: Any) -> None:
@@ -271,15 +278,15 @@ def test_live_view_queue_line_gives_way_to_the_running_status(monkeypatch: Any) 
     assert parsed is not None
     rep.event(parsed)
     text = render(rep)
-    assert "running (session 1)" in text and "queued" not in text
+    assert "is starting" in text and "waits" not in text
 
 
 def test_plain_and_json_output_keep_one_line_per_queue_notice() -> None:
     err, out = io.StringIO(), io.StringIO()
     PlainReporter(out=io.StringIO(), err=err).queued(150.0)
     JsonReporter(out=out).queued(150.0)
-    assert err.getvalue().startswith("kgpu: waiting for a Kaggle machine: queued 2 min")
-    assert json.loads(out.getvalue())["message"].startswith("waiting for a Kaggle machine: queued 2 min")
+    assert err.getvalue().startswith("kgpu: waiting for a Kaggle machine for 2 min")
+    assert json.loads(out.getvalue())["message"].startswith("waiting for a Kaggle machine for 2 min")
 
 
 def test_no_gpu_notices() -> None:
@@ -300,12 +307,41 @@ def test_no_gpu_notices() -> None:
 
 
 def test_a_run_stopped_for_no_gpu_does_not_claim_the_program_exited() -> None:
-    done = {"v": 1, "type": "done", "exit": 1, "seconds": 3.6, "no_gpu": True}
     out, err = io.StringIO(), io.StringIO()
-    feed(PlainReporter(out=out, err=err), SESSION, done)
-    live = RichReporter()
-    live_err = io.StringIO()
-    live.err = Console(file=live_err, width=200, color_system=None)
-    feed(live, SESSION, done)
-    for text in (err.getvalue() + out.getvalue(), live_err.getvalue()):
-        assert "program not started: no GPU in this session" in text and "exited" not in text, text
+    feed(PlainReporter(out=out, err=err), SESSION, {"v": 1, "type": "done", "exit": 1, "seconds": 3.6, "no_gpu": True})
+    text = err.getvalue() + out.getvalue()
+    assert "program not started: no GPU in this session" in text and "exited" not in text
+
+
+def test_the_programs_stderr_is_not_shown_as_an_error() -> None:
+    """Progress bars and harmless warnings go to stderr. Only a failed run is red, in its ending."""
+    rep = RichReporter()
+    err = io.StringIO()
+    rep.err = Console(file=err, width=200, force_terminal=True, color_system="standard")
+    rep.line(LogLine(index=0, stream="stderr", text="UserWarning: something", time=None))
+    assert err.getvalue() == "UserWarning: something\n"
+
+
+def test_empty_lines_of_a_sweeps_experiments_are_left_out() -> None:
+    out = io.StringIO()
+    rep = PlainReporter(out=out, err=io.StringIO())
+    feed(rep, {"v": 1, "type": "phase", "name": "run", "experiments": ["lr-1"]})  # type: ignore[arg-type]
+    for text in ("[lr-1] ", "[lr-1] loss 0.5", "[0.1]", ""):
+        rep.line(LogLine(index=0, stream="stdout", text=text, time=None))
+    assert out.getvalue() == "[lr-1] loss 0.5\n[0.1]\n\n"
+
+
+def test_an_error_closes_the_panel_first(monkeypatch: Any, capsys: Any) -> None:
+    from kgpu import cli
+    from kgpu.errors import UsageError
+
+    rep = RichReporter()
+
+    def command(_args: object) -> int:
+        rep.busy("packing")
+        raise UsageError("no such file")
+
+    monkeypatch.setattr(cli, "cmd_quota", command)
+    assert cli.main(["quota"]) == 2
+    assert RichReporter.open is None and rep._live is None
+    assert "no such file" in capsys.readouterr().err

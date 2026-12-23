@@ -91,11 +91,15 @@ class Progress:
         t, done = self._marks[-1]
         return max(0.0, t + (1 - done) / pace - self._now)
 
+    def part_done(self) -> float | None:
+        """0 to 1, when there is an estimate."""
+        return self._marks[-1][1] if self.left_s() is not None else None
+
     def words(self) -> str | None:
         left = self.left_s()
         if left is None:
             return None
-        done = f"{self._marks[-1][1]:.0%} of the steps done"
+        done = f"{self._marks[-1][1]:.0%}"
         # Near the end the pace promises seconds, but a last evaluation can come on top: allow for the longest so far.
         if left < self._longest_gap:
             return f"{done}, less than {duration(left + self._longest_gap)} left"

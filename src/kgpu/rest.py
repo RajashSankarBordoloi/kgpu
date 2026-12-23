@@ -39,8 +39,7 @@ def merged_rows(store: RunStore, records: Sequence[RunRecord], spec: ResultSpec 
 
 def _own_rows(store: RunStore, record: RunRecord, spec: ResultSpec | None) -> list[Row]:
     """A sweep session's experiments, also when it ended before it could name them (e.g. cancelled in the queue)."""
-    log = store.log_path(record.run_id)
-    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    text = store.read_log(record.run_id)
     read = {row.name: row for row in read_rows(text, record.run_id, record.args, spec) if row.name != record.run_id}
     for e in record.experiments or []:
         row = read.setdefault(e["name"], Row(e["name"], record.run_id, ended="not run"))

@@ -12,8 +12,6 @@ from kgpu.protocol import EventType
 
 WAITING, RUNNING, DONE, FAILED, NOT_RUN = "waiting", "running", "done", "failed", "not run"
 STOPPED = "stopped by the time limit"
-ENDED_SHOWN = 4  # rows of the live view for experiments that ended last
-METRICS_SHOWN = 3
 
 
 @dataclass
@@ -32,7 +30,6 @@ class SweepStatus:
     def __init__(self) -> None:
         self.experiments: dict[str, Experiment] = {}  # in the sweep file's order; empty for a run that is no sweep
         self._now = 0.0
-        self._ended: list[str] = []
         self._phase: Event | None = None  # carries the time limit, for each experiment's own estimate
 
     def update(self, event: Event) -> None:
@@ -61,7 +58,6 @@ class SweepStatus:
                 NOT_RUN if d.get("not_run") else STOPPED if d.get("time_limit") else FAILED if d.get("exit") else DONE
             )
             one.seconds = float(d.get("seconds") or 0.0)
-            self._ended.append(one.name)
 
     def _in(self, state: str) -> list[Experiment]:
         return [e for e in self.experiments.values() if e.state == state]
@@ -70,8 +66,17 @@ class SweepStatus:
         """How far a running experiment is: an estimate if it gives its steps, else the time it has taken so far."""
         return one.progress.words() or f"{duration(max(0.0, self._now - one.began))} so far"
 
-    def counts(self) -> str:
-        parts = [f"{n} {state}" for state in (DONE, FAILED, STOPPED, NOT_RUN, WAITING) if (n := len(self._in(state)))]
+    def only_a_label(self, text: str) -> bool:
+        """An empty line of an experiment: the job put `[name] ` in front of it."""
+        bare = text.strip()
+        return bare.startswith("[") and bare.endswith("]") and bare[1:-1] in self.experiments
+
+    def running(self) -> list[Experiment]:
+        return self._in(RUNNING)
+
+    def counts(self, running: bool = False) -> str:
+        shown = (DONE, *((RUNNING,) if running else ()), FAILED, STOPPED, NOT_RUN, WAITING)
+        parts = [f"{n} {state}" for state in shown if (n := len(self._in(state)))]
         return ", ".join(parts)
 
     def line(self) -> str | None:
@@ -80,19 +85,6 @@ class SweepStatus:
             return None
         running = [f"{e.name}: {self.running_words(e)}" for e in self._in(RUNNING)]
         return "; ".join(part for part in (*running, self.counts()) if part)
-
-    def rows(self) -> list[tuple[str, str, str, str]]:
-        """For the live view: (experiment, state, progress, newest metrics) of the running and the last ended ones."""
-        ended = [self.experiments[name] for name in self._ended[-ENDED_SHOWN:]]
-        rows = []
-        for one in [*ended, *self._in(RUNNING)]:
-            where = f", GPU {one.gpu}" if one.state == RUNNING and one.gpu is not None else ""
-            took = f"after {duration(one.seconds)}" if one.seconds else ""
-            step = f"step {one.step}  " if one.step is not None else ""
-            shown = "  ".join(f"{k} {v:.4g}" for k, v in list(one.metrics.items())[:METRICS_SHOWN])
-            far = self.running_words(one).replace(" of the steps done", "") if one.state == RUNNING else took
-            rows.append((one.name, one.state + where, far, step + shown))
-        return rows
 
     def limit_warnings(self) -> list[str]:
         """Once per experiment: it will reach the time limit well before its last step."""

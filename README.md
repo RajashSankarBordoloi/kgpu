@@ -38,8 +38,8 @@ full training runs of the unchanged project, side by side, for 0.23 GPU hours.
   official API, and brings the results back. You don't edit a notebook, and nothing is hosted by anyone else.
 - **Both GPUs, without changing your code.** kgpu reads your code and starts it so both T4s are used:
   DistributedDataParallel, the Hugging Face Trainer and Accelerate run with `torchrun`, one process per GPU.
-- **See what the GPUs are doing.** Utilization, memory, power against the 70 W cap, clocks, and your own metrics
-  as live charts. It also warns about waste: a GPU sitting idle, a GPU waiting on data, memory full.
+- **See where your run stands.** How far it is, about how long it still takes, the GPU time it has used, what each GPU
+  does, and your own metrics. When something slows it down, such as an idle GPU, kgpu says what to change.
 - **Many experiments, one wait.** `kgpu sweep` works through a list of experiments, one on each T4 at a time, and ends
   with a table of their results.
 - **Runs longer than 12 hours.** With `--chain`, a run that hits Kaggle's limit starts the next one itself and

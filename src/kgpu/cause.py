@@ -49,7 +49,7 @@ class _Open:
 
 def find(log: str, experiment: str | None = None) -> Cause | None:
     """The cause in a run's whole log, or in the lines of one of a sweep's experiments."""
-    lines = list(_program_lines(log, experiment))
+    lines = list(program_lines(log, experiment))
     best: Cause | None = None
     reading: _Open | None = None
     for line in lines:
@@ -78,7 +78,7 @@ def find(log: str, experiment: str | None = None) -> Cause | None:
     return best
 
 
-def _program_lines(log: str, experiment: str | None) -> Iterable[str]:
+def program_lines(log: str, experiment: str | None = None) -> Iterable[str]:
     for text in _without_stream(log):
         if text.startswith(EVENT_PREFIX):
             if (event := parse_event(text)) and event.type == EventType.DONE:
@@ -91,6 +91,6 @@ def _program_lines(log: str, experiment: str | None) -> Iterable[str]:
 
 
 def _without_stream(log: str) -> Iterator[str]:
-    for raw in log.splitlines():
+    for raw in log.split("\n"):  # not at carriage returns: those only redraw a progress bar
         stream = _STREAM.match(raw)
         yield raw[stream.end() :] if stream else raw

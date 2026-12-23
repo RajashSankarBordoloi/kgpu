@@ -1,0 +1,320 @@
+"""What a run says when it starts, when it ends and when the user stops watching it. Each screen answers the same
+questions: what is happening, what it costs, where the results are, what to do next."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+from kgpu import cause, results, style
+from kgpu.dashboard import as_shown, track
+from kgpu.diagnose import Diagnoser
+from kgpu.events import parse_event
+from kgpu.known_errors import advice
+from kgpu.launch import LaunchPlan
+from kgpu.numbering import KGPU_FOLDER
+from kgpu.overview import Outcome, cost, outcome, program_seconds, shown_path, values, what
+from kgpu.progress import duration
+from kgpu.protocol import EventType
+from kgpu.runs import RunRecord, RunStore, smoke_verdict
+from kgpu.style import BAD, DOT, NEUTRAL, OK, PARTLY, QUIET, STYLES, Line
+
+FILES_SHOWN = 4
+LAST_LINES = 4  # of the program, when nothing says why it ended
+LASTING = 0.25  # advice is repeated at the end if it held for this part of the time the program ran
+KILLED = (-9, 137)
+BY_THE_USER = "Canceled by request."  # what Kaggle says after `kgpu stop` and its own Cancel button
+
+
+def start(
+    record: RunRecord, number: int, plan: LaunchPlan, before: str, installs: str, width: int | None
+) -> list[Line]:
+    title: Line = [(f"Run {number}", "bold"), (f"   {what(record)}{', free test' if record.smoke else ''}", "")]
+    items = [
+        (("GPUs", gpus(plan)) if record.gpu else ("Where", "Kaggle, without a GPU")),
+        ("Cost", limit(record)),
+        ("Before", before),
+        ("Installs", installs),
+        ("Online", record.ref.url),
+    ]
+    return [[], title, *style.facts(items, width), []]
+
+
+def gpus(plan: LaunchPlan) -> str:
+    if plan.launch == "sweep":
+        return "one experiment on each"
+    if plan.launch == "torchrun":
+        return f"both: {plan.reason.split(': ', 1)[-1]}"
+    if plan.reason.startswith("single process"):
+        return "one (DistributedDataParallel would use both)"
+    return plan.reason
+
+
+def limit(record: RunRecord) -> str:
+    longest = duration(record.time_limit_s)
+    if not record.gpu:
+        return f"free, at most {longest}"
+    if record.chain_total > 1:
+        longest = f"{record.chain_total} runs of {longest}"
+    left = record.quota_left_s
+    return f"at most {longest}" + ("" if left is None else f" of your {left / 3600:.1f} GPU hours left")
+
+
+def without_you(record: RunRecord, number: int, width: int | None) -> list[Line]:
+    """After Ctrl-C, and with --detach."""
+    began = next((h["at"] for h in reversed(record.history) if h.get("what") == "session"), None)
+    if began is None:
+        title: Line = [(f"Run {number} stays in Kaggle's queue.", "bold"), (" Waiting is free.", "")]
+    else:
+        used = (datetime.now(UTC) - datetime.fromisoformat(began)).total_seconds()
+        so_far = f" {duration(used)} of GPU time so far." if record.gpu else ""
+        title = [(f"Run {number} goes on without you.", "bold"), (so_far, "")]
+    commands = [
+        ("Watch it", f"kgpu attach {number}"),
+        ("See all runs", "kgpu runs"),
+        ("Cancel it", f"kgpu stop {number}"),
+    ]
+    return [[], title, [], *style.facts(commands, width), []]
+
+
+def end(
+    store: RunStore,
+    record: RunRecord,
+    marks: Mapping[str, str],
+    width: int | None,
+    table: Sequence[Line] = (),
+    counts: Outcome | None = None,
+    hint: str | None = None,
+) -> list[Line]:
+    """`table`, `counts`: a sweep's results, over all its sessions."""
+    number, log = store.number(record.run_id), store.read_log(record.run_id)
+    result = counts or outcome(record, log)
+    said, after = _headline(record, number, result, log)
+    price = _price(record)
+    title: Line = [(f"{marks[result.mark]} ", STYLES[result.mark]), (said, "bold"), (after, "")]
+    if price:
+        title.append((f"{marks[DOT]}{price}", ""))
+    lines: list[Line] = [[], title, []]
+    why = [_cut(line, width) for line in _why(record, result, log, width)]
+    if why:
+        lines += [*why, []]
+    if table:
+        lines += [*table, []]
+    logged = values(log) if result.mark in (OK, PARTLY) and record.launch != "sweep" else []
+    items = [
+        ("Last values", "   ".join(f"{k} {v:.4g}" for k, v in logged[:FILES_SHOWN])),
+        ("Results", _results(store, record)),
+        ("Next", _next(record, result, log) or (hint or "")),
+        ("Full log", f"kgpu logs {number}" if result.mark == BAD else ""),
+    ]
+    lines += style.facts(items, width)
+    for text in lasting_advice(log):
+        lines += [[], *style.remark(text, width, marks[PARTLY])]
+    return [*lines, []]
+
+
+def _cut(line: Line, width: int | None) -> Line:
+    """Quoted code and output stay on one line: enough to recognise them. Everything else wraps."""
+    if width is None or len(line) != 1 or line[0][1] != QUIET or len(line[0][0]) < width:
+        return line
+    return [(line[0][0][: width - 4] + "...", QUIET)]
+
+
+def _price(record: RunRecord) -> str:
+    if not record.gpu:
+        return "free test, no GPU used" if record.smoke else "no GPU used"
+    if record.gpu_time_s == 0:
+        return "no GPU time used"
+    hours = cost(record)
+    return "" if hours in ("", "-") else f"{hours} GPU hours"
+
+
+def exact(seconds: float) -> str:
+    """As measured, not as an estimate: 22 s, 3 min 22 s, 1 h 9 min."""
+    whole = round(seconds)
+    if 60 <= whole < 3600 and whole % 60:
+        return f"{whole // 60} min {whole % 60} s"
+    return duration(whole)
+
+
+def _headline(record: RunRecord, number: int, result: Outcome, log: str) -> tuple[str, str]:
+    seconds = program_seconds(record)
+    took = exact(seconds) if seconds else ""
+    inside, after = (f" in {took}", f" after {took}") if took else ("", "")
+    run = f"Run {number}"
+    if record.no_gpu:
+        return f"{run} got no GPUs from Kaggle", ", so your program did not start"
+    if record.state.startswith("CANCEL"):
+        return f"{run} was cancelled", after
+    if record.launch == "sweep" and result.text.endswith("worked"):
+        return f"{run} finished", f"{inside}: {result.text.replace(' worked', ' experiments worked')}"
+    if record.smoke and result.mark == OK:
+        return f"{run}: no errors", inside
+    if result.mark == PARTLY:
+        return f"{run} reached its time limit", after
+    if result.mark == OK:
+        return f"{run} finished", inside
+    if record.exit_code in KILLED:
+        return f"{run} was killed", after
+    if record.exit_code == 0:
+        return f"{run} ended, but Kaggle could not finish the session", ""
+    return f"{run} {result.text if result.text == 'could not start' else 'failed'}", after
+
+
+def _why(record: RunRecord, result: Outcome, log: str, width: int | None) -> list[Line]:
+    if record.smoke and result.mark == OK:
+        if record.exit_code == 0 and not record.time_limit_reached:
+            return []
+        reason = smoke_verdict(record, log)[1]
+        return [[(f"  It {reason}.", "")]]
+    if record.state.startswith("CANCEL") and record.failure and record.failure != BY_THE_USER:
+        return [[(f"  {record.failure}", "")]]
+    if result.mark != BAD or record.no_gpu or record.launch == "sweep":
+        return []
+    found = result.cause
+    if found is not None:
+        lines: list[Line] = [[(f"  {part}", STYLES[BAD])] for part in _wrapped(found.text, width)]
+        if found.place:
+            lines += (
+                [[(f"  {found.place}", "")], [(f"    {found.code}", QUIET)]]
+                if found.code
+                else [[("  ", ""), (found.place, "")]]
+            )
+        return lines
+    said = next((str(h["message"]) for h in reversed(record.history) if h.get("message")), "") or record.failure
+    lines = [[(f"  {part}", "")] for part in _wrapped(said, width)] if said else []
+    if record.exit_code in KILLED:
+        lines.append([("  Often this means that the machine's memory (RAM) was full.", "")])
+    if last := _last_lines(log):
+        lines += [[("  The last lines it printed:", "")], *([(f"    {text}", QUIET)] for text in last)]
+    return lines
+
+
+def _wrapped(text: str, width: int | None) -> list[str]:
+    return style.wrapped(text, width - 3) if width else [text]
+
+
+def _last_lines(log: str) -> list[str]:
+    printed = []
+    for text in cause.program_lines(log):
+        shown = as_shown(text)
+        if shown and shown.strip():
+            printed.append(shown.rstrip())
+    return printed[-LAST_LINES:]
+
+
+def _next(record: RunRecord, result: Outcome, log: str) -> str:
+    if record.no_gpu:
+        return "try again later, or use --gpus 0 for a run without a GPU"
+    if record.smoke and result.mark == OK:
+        return f"{_real_run(record)}\nGPU speed and GPU memory were not tested"
+    if result.mark == PARTLY and record.launch != "sweep" and record.chain_total == 1:
+        return "give it more time with --time, or save checkpoints and use --chain (see the README)"
+    if record.launch == "sweep" and result.mark != OK and result.text.endswith("worked"):
+        return "kgpu sweep --rest runs only what has no result yet"
+    if result.mark in (BAD, NEUTRAL) and record.launch != "sweep":
+        if fix := advice(log):
+            return fix
+        if result.cause is not None:
+            return "fix it, then run the same command again"
+    return ""
+
+
+def _real_run(record: RunRecord) -> str:
+    """The free test's command as a real run."""
+    ours, dashes, theirs = (record.command or f"kgpu run {what(record)}").partition(" -- ")
+    return re.sub(r" --smoke\b| --time[ =]\S+", "", ours) + dashes + theirs
+
+
+def _results(store: RunStore, record: RunRecord) -> str:
+    folder = shown_path(store, record)
+    if not folder:
+        return ""
+    found = _files(store.results_dir(record))
+    if record.launch == "sweep":
+        return folder
+    if not found:
+        return "none: your program saved no files"
+    width = max(len(name) for name, _ in found[:FILES_SHOWN])
+    lines = [folder, *(f"  {name:<{width}}  {size_words(size)}" for name, size in found[:FILES_SHOWN])]
+    more = len(found) - FILES_SHOWN
+    return "\n".join([*lines, *([f"  and {more} more file{'s' if more > 1 else ''}"] if more > 0 else [])])
+
+
+def _files(folder: Path) -> list[tuple[str, int]]:
+    """The run's own files, the biggest (usually the model) first."""
+    found = []
+    for path in folder.rglob("*"):
+        name = path.relative_to(folder)
+        if path.is_file() and name.parts[0] != KGPU_FOLDER:
+            found.append((name.as_posix(), path.stat().st_size))
+    return sorted(found, key=lambda item: (-item[1], item[0]))
+
+
+def size_words(size: float) -> str:
+    for unit in ("bytes", "KB", "MB"):
+        if size < 1000:
+            return f"{size:.0f} {unit}"
+        size /= 1000
+    return f"{size:.1f} GB"
+
+
+def lasting_advice(log: str) -> list[str]:
+    """What would make the program faster, if it was so for a good part of the run and not only for a moment."""
+    diagnoser, samples = Diagnoser(), 0
+    held: dict[str, int] = {}
+    texts: dict[str, str] = {}
+    for raw in log.splitlines():
+        event = parse_event(raw.split("] ", 1)[-1])
+        if event is None:
+            continue
+        track(diagnoser, event)
+        if event.type != EventType.SAMPLE:
+            continue
+        samples += diagnoser.running
+        for found in diagnoser.update(event.data):
+            if found.level == "warn":
+                held[found.key] = held.get(found.key, 0) + 1
+                texts[found.key] = found.message
+    counted = {"slow_format"}  # known only from the counts at the end
+    return [texts[key] for key in held if key in counted or held[key] >= LASTING * max(1, samples)]
+
+
+def experiments(
+    store: RunStore, rows: Sequence[results.Row], spec: results.ResultSpec | None, marks: Mapping[str, str]
+) -> list[Line]:
+    """The table of a sweep's experiments, or of several runs: the best first if the user said what counts."""
+    numbers = store.numbers()
+    several = len({row.run for row in rows}) > 1 and any(row.name != row.run for row in rows)
+    head, body = results.short_table(rows, spec)
+    head = ["", *head, "time", *(["run"] if several else []), ""]
+    cells: list[tuple[list[str], str, str]] = []
+    logs: dict[str, str] = {}
+    for rank, (row, line) in enumerate(zip(rows, body, strict=True), start=1):
+        if row.ok:
+            first, colour = (str(rank) if spec is not None and row.best is not None else marks[OK]), STYLES[OK]
+        elif row.ran and row.ended != "time limit":
+            first, colour = marks[BAD], STYLES[BAD]
+        else:
+            first, colour = marks[NEUTRAL if not row.ran else PARTLY], STYLES[PARTLY]
+        note = row.args if row.name == row.run else ""
+        if not row.ok:
+            log = logs.setdefault(row.run, store.read_log(row.run))
+            found = cause.find(log, None if row.name == row.run else row.name)
+            note = f"{found.kind}{f', {found.place}' if found.place else ''}" if found else row.ended
+        name = f"run {numbers.get(row.run, row.run)}" if row.name == row.run else row.name
+        run = [str(numbers.get(row.run, row.run))] if several else []
+        took = duration(row.seconds) if row.seconds else "-"
+        cells.append(([first, name, *line[1:], took, *run, note], colour, "bold" if spec and rank == 1 else ""))
+    widths = [max(len(c[i]) for c in (head, *(c for c, _, _ in cells))) for i in range(len(head))]
+
+    def padded(line: Sequence[str]) -> list[str]:
+        return [text.ljust(w) for text, w in zip(line, widths, strict=True)]
+
+    lines: list[Line] = [[("  " + "  ".join(padded(head)).rstrip(), QUIET)]]
+    for line, colour, weight in cells:
+        first, *others = padded(line)
+        lines.append([(f"  {first}", colour), (f"  {'  '.join(others)}".rstrip(), weight)])
+    return lines

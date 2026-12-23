@@ -1,31 +1,23 @@
 """`kgpu runs`: every run of a project in one table, and `kgpu runs 12`: one run in detail.
 
-Both are made from the run records and saved logs, so they also work without a connection. A line is a list of
-(text, style) pairs; a style is one of rich's, and is dropped when the output has no colours. Meaning never depends on
-colour alone: each outcome has a mark and a word.
+Both are made from the run records and saved logs, so they also work without a connection.
 """
 
 from __future__ import annotations
 
 import math
-import textwrap
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from kgpu import cause, results
+from kgpu import cause, results, style
 from kgpu.events import parse_event
 from kgpu.progress import duration
 from kgpu.protocol import EventType
 from kgpu.runs import RunRecord, RunStore, smoke_verdict
+from kgpu.style import BAD, LIVE, NEUTRAL, OK, PARTLY, QUIET, STYLES, Line
 
-Line = list[tuple[str, str]]
-OK, BAD, PARTLY, LIVE, NEUTRAL = "ok", "bad", "partly", "live", "neutral"
-QUIET = "grey50"  # readable on dark and on light backgrounds; "dim" is too dark in some terminals
-STYLES = {OK: "green", BAD: "red", PARTLY: "yellow", LIVE: "green", NEUTRAL: QUIET}
-SYMBOLS = {OK: "✓", BAD: "✗", PARTLY: "!", LIVE: "●", NEUTRAL: "-"}
-WORDS = {OK: "OK", BAD: "FAILED", PARTLY: "!", LIVE: "*", NEUTRAL: "-"}  # for terminals without these symbols
 SHOWN = 20  # runs in the table without --all
 NOT_A_RESULT = {"lr", "learning_rate", "epoch", "step"}  # logged to be looked at, not to judge the run by
 NAMES_SHOWN = 3
@@ -42,19 +34,6 @@ class Outcome:
     cause: cause.Cause | None = None
 
 
-def symbols(encoding: str | None) -> dict[str, str]:
-    try:
-        "".join(SYMBOLS.values()).encode(encoding or "ascii")
-    except (UnicodeEncodeError, LookupError):
-        return WORDS
-    return SYMBOLS
-
-
-def read_log(store: RunStore, record: RunRecord) -> str:
-    path = store.log_path(record.run_id)
-    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
-
-
 def outcome(record: RunRecord, log: str) -> Outcome:
     """How a run went, in a few words that are true for it: a value it reported, or why it ended."""
     if not record.finished:
@@ -69,14 +48,13 @@ def outcome(record: RunRecord, log: str) -> Outcome:
         total = max(len(rows), len(record.experiments or []))
         good = sum(row.ok for row in rows)
         if total:
-            mark = OK if good == total else PARTLY if good else BAD
-            return Outcome(mark, f"{good} of {total} worked")
+            return sweep_outcome(good, total)
     if record.smoke and smoke_verdict(record, log)[0]:
         return Outcome(OK, "no errors")
     if record.time_limit_reached:
         return Outcome(PARTLY, "stopped by the time limit")
     if record.exit_code in (0, None) and record.state == "COMPLETE":
-        value = next(iter(_values(log)), None)
+        value = next(iter(values(log)), None)
         return Outcome(OK, f"{value[0]} {_number(value[1])}" if value else "done")
     if record.exit_code in SIGNALS:
         return Outcome(BAD, SIGNALS[record.exit_code])
@@ -90,7 +68,11 @@ def outcome(record: RunRecord, log: str) -> Outcome:
     return Outcome(BAD, "failed" if record.exit_code is None else f"exit code {record.exit_code}")
 
 
-def _values(log: str) -> list[tuple[str, float]]:
+def sweep_outcome(good: int, total: int) -> Outcome:
+    return Outcome(OK if good == total else PARTLY if good else BAD, f"{good} of {total} worked")
+
+
+def values(log: str) -> list[tuple[str, float]]:
     """The last value of everything the program logged, results before settings such as the learning rate."""
     rows = results.read_rows(log, "", [])
     newest = rows[0].newest if len(rows) == 1 else {}
@@ -143,7 +125,7 @@ def table(
     head = ["#", "when", "what", "result", "time", "GPU hours"]
     rows: list[tuple[list[str], str]] = []
     for record in reversed(records):
-        result = outcome(record, read_log(store, record))
+        result = outcome(record, store.read_log(record.run_id))
         seconds = program_seconds(record) if record.finished else None
         cells = [
             str(numbers[record.run_id]),
@@ -179,11 +161,16 @@ def _row(cells: Sequence[str], widths: Sequence[int]) -> str:
 
 
 def details(
-    store: RunStore, record: RunRecord, marks: Mapping[str, str], now: datetime, width: int | None = None
+    store: RunStore,
+    record: RunRecord,
+    marks: Mapping[str, str],
+    now: datetime,
+    width: int | None = None,
+    advice: Sequence[str] = (),
 ) -> list[Line]:
     """One run: what it was, how it went, what it cost, where everything is. `width` as in table()."""
     numbers = store.numbers()
-    log = read_log(store, record)
+    log = store.read_log(record.run_id)
     number, result, at = numbers[record.run_id], outcome(record, log), started(record)
     day = "" if at is None else f"today at {at:%H:%M}" if at.date() == now.date() else f"{at.day} {at:%b %Y at %H:%M}"
     lines: list[Line] = [
@@ -194,7 +181,7 @@ def details(
     took = duration(seconds) if seconds else ""
     price = cost(record)
     used = "" if price in ("", "-") else f"{price} GPU hours" if record.gpu else "no GPU time"
-    facts: list[tuple[str, str]] = [
+    items: list[tuple[str, str]] = [
         ("Started", day),
         ("Command", record.command or ""),
         ("Program", "" if record.command else what(record)),  # recorded by a kgpu before 0.7.0
@@ -203,27 +190,19 @@ def details(
         ("Error", "" if result.cause is None else result.cause.text),
         ("Where", "" if result.cause is None else result.cause.place),
         *failed_experiments(record, log),
-        ("Values", "   ".join(f"{k} {_number(v)}" for k, v in _values(log)[:VALUES_SHOWN])),
+        ("Values", "   ".join(f"{k} {_number(v)}" for k, v in values(log)[:VALUES_SHOWN])),
         ("Code", code_changes(store, record, numbers)),
         ("Chain", f"part {record.chain_index} of up to {record.chain_total}" if record.chain_total > 1 else ""),
         ("Went on", f"as run {numbers[record.successor]}" if record.successor in numbers else ""),
-        ("Results", _shown_path(store, record)),
+        ("Advice", "\n".join(advice)),
+        ("Results", shown_path(store, record)),
         ("Online", record.ref.url),
         ("Full log", f"kgpu logs {number}"),
     ]
-    shown = [(name, text) for name, text in facts if text]
-    column = max(len(name) for name, _ in shown)
-    room = max(20, width - column - 5) if width else 0
-    for name, text in shown:
-        # continued below its own column; a word longer than the line (a link) stays whole, so it can be clicked
-        parts = textwrap.wrap(text, room, break_long_words=False, break_on_hyphens=False) if room else [text]
-        for i, part in enumerate(parts):
-            label = f"  {'' if i else name:<{column}}  "
-            lines.append([(label, QUIET), (part, STYLES[BAD] if name == "Error" else "")])
-    return lines
+    return lines + style.facts(items, width, {"Error": STYLES[BAD]})
 
 
-def _shown_path(store: RunStore, record: RunRecord) -> str:
+def shown_path(store: RunStore, record: RunRecord) -> str:
     if not record.outputs_dir:
         return ""
     folder = store.results_dir(record)

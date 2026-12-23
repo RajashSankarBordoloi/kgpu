@@ -21,10 +21,20 @@ All notable changes to kgpu are recorded here. The format follows
   own files are in its `_kgpu/` folder. Folders you already have stay as they are.
 - Messages name runs by number. With `--json`, `run` is still the long id, and `number` is new.
 - Python's `__pycache__` folders are no longer downloaded.
+- New screens. A run starts with what runs where and the most it can cost. The live view shows how far it is, the GPU
+  time used, each GPU and your metrics. The end says how it went, what it cost, where the results are and what to do
+  next; a failure ends with its error and the line of your code. Advice such as "One GPU is idle" stays at the end.
+- What your program writes to stderr (progress bars, warnings) is no longer red.
+- Power, clocks and temperature left the live view. `kgpu runs 12` shows the highest temperature.
+- Plain output (`--plain`, pipes) ends with the same text instead of `key: value` lines. Scripts should use `--json`,
+  whose fields stay and which now has `error` and `error_at`.
 
 ### Fixed
 
 - A few digits, as in `kgpu stop 2`, could match the start of a run id. They now always mean a run's number.
+- Two kgpu commands on the same run at the same time, such as `kgpu runs` while another window follows it, could undo
+  each other's changes to its record or damage its saved log.
+- The log among the results had an extra line for every redraw of a progress bar.
 
 ## [0.6.0] - 2026-12-23
 

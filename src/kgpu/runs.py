@@ -17,17 +17,18 @@ import shutil
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TextIO
 
 from kgpu import __version__
 from kgpu.config import Settings
 from kgpu.errors import GpuSlotsBusyError, KgpuError, QuotaError, UsageError
 from kgpu.events import Event, parse_event
+from kgpu.files import atomic_write_text, locked, replace_file
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, OwnItem, PushSpec
 from kgpu.launch import LaunchPlan, plan_launch, plan_sweep
@@ -52,6 +53,8 @@ STATUS_POLL_S = 5.0
 QUEUE_POLL_S = 15.0
 QUEUE_FIRST_NOTICE_S = 30.0  # a normal start leaves the queue within seconds: say nothing before this
 QUEUE_NOTICE_EVERY_S = 120.0
+AS_READ = "_as_read"  # on a record in use, not saved: its fields when it was read, to know what changed since
+OLD_PART_S = 24 * 3600.0  # a log part this old belongs to a command that was killed: a run lasts 12 h at most
 INPUTS_CACHE = "inputs.json"  # in the state dir: file hashes and what each dataset holds (inputs.HashCache)
 SMOKE_TIME_S = 300  # a --smoke run's default time limit: long enough to import, load data and take some steps
 
@@ -68,19 +71,8 @@ def now_utc() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+def _iso(unix_time: float) -> str:
+    return datetime.fromtimestamp(unix_time, UTC).isoformat(timespec="seconds")
 
 
 @dataclass
@@ -162,6 +154,20 @@ class RunRecord:
         self.history.append({"at": now_utc(), "what": what, **details})
 
 
+def _merged(saved: dict[str, Any], mine: dict[str, Any], as_read: dict[str, Any] | None) -> dict[str, Any]:
+    """The record on disk plus this process's own changes to it."""
+    if as_read is None:  # this process made the record new, and another one was faster
+        return {**mine, **saved}
+    changed = {name: value for name, value in mine.items() if value != as_read[name]}
+    if "history" in changed:  # it only grows: add the new entries
+        new = [entry for entry in mine["history"][len(as_read["history"]) :] if entry not in saved["history"]]
+        changed["history"] = saved["history"] + new
+    if saved["state"] in TERMINAL_STATES:  # an ended run stays ended
+        changed.pop("state", None)
+        changed.pop("failure", None)
+    return {**saved, **changed}
+
+
 class RunStore:
     """Run records of one project."""
 
@@ -179,7 +185,50 @@ class RunStore:
         return self.dir / f"{run_id}.log"
 
     def save(self, record: RunRecord) -> None:
-        atomic_write_text(self.record_path(record.run_id), json.dumps(asdict(record), indent=1, sort_keys=True))
+        """Write what this process changed since it read the record. Another kgpu command (a second window that
+        follows the run, `kgpu runs`) may have saved its own changes meanwhile: those stay, and `record` gets them."""
+        path = self.record_path(record.run_id)
+        with locked(self.dir.parent / "lock"):
+            mine = asdict(record)
+            if path.is_file():
+                merged = _merged(json.loads(path.read_text(encoding="utf-8")), mine, getattr(record, AS_READ, None))
+                for name, value in merged.items():
+                    setattr(record, name, value)
+            atomic_write_text(path, json.dumps(asdict(record), indent=1, sort_keys=True))
+            self._remember(record)
+
+    def _remember(self, record: RunRecord) -> None:
+        setattr(record, AS_READ, asdict(record))
+
+    def read_log(self, run_id: str) -> str:
+        """The saved log; while a command is still following the run, what it has written so far."""
+        files = [p for p in (self.log_path(run_id), *self.dir.glob(f"{run_id}.log.*.part")) if p.is_file()]
+        if not files:
+            return ""
+        # as it is: a progress bar redraws itself with bare carriage returns, which are no line ends
+        text = max(files, key=lambda p: p.stat().st_size).read_bytes().decode("utf-8", errors="replace")
+        return text.replace("\r\n", "\n")
+
+    @contextlib.contextmanager
+    def writing_log(self, run_id: str) -> Iterator[TextIO]:
+        """Each command that follows the run writes a file of its own; at the end the longest one is the run's log."""
+        path = self.log_path(run_id)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=self.dir, prefix=path.name + ".", suffix=".part")
+        part = Path(name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                yield fh
+        finally:
+            with locked(self.dir.parent / "lock"):
+                if not path.is_file() or part.stat().st_size >= path.stat().st_size:
+                    replace_file(part, path)
+                else:
+                    part.unlink()
+            for left in self.dir.glob(f"{run_id}.log.*.part"):  # of a command that was killed
+                with contextlib.suppress(OSError):
+                    if time.time() - left.stat().st_mtime > OLD_PART_S:
+                        left.unlink()
 
     def exists(self, run_id: str) -> bool:
         return self.record_path(run_id).is_file()
@@ -249,7 +298,9 @@ class RunStore:
         data = json.loads(path.read_text(encoding="utf-8"))
         if data.get("schema") != RECORD_SCHEMA:
             raise UsageError(f"{path} was written by an incompatible kgpu version.")
-        return RunRecord(**data)
+        record = RunRecord(**data)
+        self._remember(record)
+        return record
 
     def find(self, key: str | None) -> RunRecord:
         """By number, run id or unique id prefix, or None for the most recent run."""
@@ -634,16 +685,24 @@ def submit(
 
 def _apply_event(record: RunRecord, event: Event) -> bool:
     """Update the record from a job event. True if the record changed."""
+
+    def seen(what: str, **details: Any) -> None:
+        """Noted with the time it happened, and once: a run that is watched again repeats all its events."""
+        at = event.data.get("t")
+        entry = {"at": _iso(at) if isinstance(at, int | float) else now_utc(), "what": what, **details}
+        if entry not in record.history:
+            record.history.append(entry)
+
     if event.type == EventType.SESSION and event.data.get("session_id"):
         record.session_id = int(event.data["session_id"])
         record.image = (event.data.get("env") or {}).get(KaggleJobApi.IMAGE_ENV) or record.image
         if not record.finished:  # a log read after the end replays this event: keep the final state
             record.state = "RUNNING"
-        record.note("session", session_id=record.session_id, gpus=event.data.get("gpus"))
+        seen("session", session_id=record.session_id, gpus=event.data.get("gpus"))
         return True
     if event.type == EventType.DEADLINE:
         record.deadline_signal_sent = True
-        record.note("deadline", action=event.data.get("action"))
+        seen("deadline", action=event.data.get("action"))
         return True
     if event.type == EventType.DONE:
         record.exit_code = int(event.data.get("exit", 1))
@@ -651,26 +710,26 @@ def _apply_event(record: RunRecord, event: Event) -> bool:
         record.time_limit_reached = bool(event.data.get("time_limit_reached", record.deadline_signal_sent))
         if isinstance(event.data.get("output_bytes"), int):
             record.output_files, record.output_bytes = int(event.data["output_files"]), event.data["output_bytes"]
-        record.note("done", exit=record.exit_code, seconds=event.data.get("seconds"))
+        seen("done", exit=record.exit_code, seconds=event.data.get("seconds"))
         return True
     if event.type == EventType.RESUMED:
         changed = {k: event.data[k] for k in ("image_from", "image_to") if k in event.data}
-        record.note("resumed", from_session=event.data.get("from_session"), files=event.data.get("files"), **changed)
+        seen("resumed", from_session=event.data.get("from_session"), files=event.data.get("files"), **changed)
         return True
     if event.type == EventType.HANDOFF:
         record.handoff = dict(event.data)
         if event.data.get("ok") and event.data.get("run_id"):
             record.successor = str(event.data["run_id"])
-        record.note("handoff", **event.data)
+        seen("handoff", **event.data)
         return True
     if event.type == EventType.NO_GPU:
         fields = {k: v for k, v in event.data.items() if k not in ("v", "type", "t")}
         if fields.get("action") == "stop":
             record.no_gpu = fields
-        record.note("no_gpu", **fields)
+        seen("no_gpu", **fields)
         return True
     if event.type == EventType.ERROR:
-        record.note("bootstrap_error", message=event.data.get("message"))
+        seen("bootstrap_error", message=event.data.get("message"))
         return True
     return False
 
@@ -713,7 +772,7 @@ def follow(
     """
     wait_while_queued(kaggle, record, on_wait)
     program_done = False
-    with store.log_path(record.run_id).open("w", encoding="utf-8") as log:
+    with store.writing_log(record.run_id) as log:
         for chunk in kaggle.stream_logs(record.ref, record.version):
             if chunk.time is not None:
                 record.session_s = max(record.session_s or 0.0, chunk.time)
@@ -786,8 +845,7 @@ def bring_up_to_date(kaggle: Kaggle, store: RunStore, records: Iterable[RunRecor
 
 def log_complete(store: RunStore, record: RunRecord) -> bool:
     """Whether the saved log goes to the job's end."""
-    log = store.log_path(record.run_id)
-    return log.is_file() and f'"type":"{EventType.DONE}"' in log.read_text(encoding="utf-8", errors="replace")
+    return f'"type":"{EventType.DONE}"' in store.read_log(record.run_id)
 
 
 def latest_link(kaggle: Kaggle, store: RunStore, record: RunRecord) -> RunRecord:
@@ -946,10 +1004,10 @@ def pull(
                     written, skipped = written + (kept is True), skipped + (kept is False)
         finally:
             zpath.unlink(missing_ok=True)
-    log = store.log_path(record.run_id)
+    log = store.read_log(record.run_id)
     (dest / KGPU_FOLDER).mkdir(parents=True, exist_ok=True)
-    if log.is_file():
-        (dest / KGPU_FOLDER / "kgpu.log").write_text(log.read_text(encoding="utf-8"), encoding="utf-8")
+    if log:
+        (dest / KGPU_FOLDER / "kgpu.log").write_text(log, encoding="utf-8", newline="\n")
     record.outputs_dir = str(dest)
     record.note("pulled", files=written, skipped_unchanged=skipped)
     store.save(record)

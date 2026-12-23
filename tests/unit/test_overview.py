@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from kgpu import cli, overview, runs
+from kgpu import cli, overview, runs, style
 from kgpu.config import Settings
 from kgpu.errors import NetworkError
 
@@ -46,7 +46,7 @@ def store(tmp_path: Path) -> runs.RunStore:
     return runs.RunStore(tmp_path, Settings())
 
 
-def _text(lines: list[overview.Line]) -> str:
+def _text(lines: list[style.Line]) -> str:
     return "\n".join("".join(text for text, _ in line) for line in lines)
 
 
@@ -99,17 +99,17 @@ def test_the_table_fits_the_window_and_a_file_gets_everything(store: runs.RunSto
     args = ["--learning-rate", "0.001", "--name", "a-very-long-experiment-name-that-does-not-fit-in-the-window"]
     _add(store, IDS[21], METRICS, args=args)
     _add(store, IDS[22], CRASH, state="ERROR", exit_code=1)
-    narrow = _text(overview.table(store, store.all(), overview.SYMBOLS, NOW, 80))
+    narrow = _text(overview.table(store, store.all(), style.SYMBOLS, NOW, 80))
     assert max(map(len, narrow.splitlines())) < 80 and "loss 0.5432" in narrow and "0.06" in narrow
-    whole = _text(overview.table(store, store.all(), overview.SYMBOLS, NOW, None))
+    whole = _text(overview.table(store, store.all(), style.SYMBOLS, NOW, None))
     assert " ".join(args) in whole
     assert whole.splitlines()[1].startswith("2") and whole.splitlines()[2].startswith("1")  # newest first
 
 
 def test_words_instead_of_symbols_where_the_terminal_has_none() -> None:
-    assert overview.symbols("utf-8") is overview.SYMBOLS
+    assert style.symbols("utf-8") is style.SYMBOLS
     for encoding in ("cp1252", "cp437", "ascii", None, "nonsense"):
-        assert overview.symbols(encoding) is overview.WORDS
+        assert style.symbols(encoding) is style.WORDS
 
 
 def test_one_run_in_detail(store: runs.RunStore) -> None:
@@ -119,7 +119,7 @@ def test_one_run_in_detail(store: runs.RunStore) -> None:
     log += _event("sample", gpus=[gpu]) + _event("sample", gpus=[{**gpu, "util": 100.0, "temp_c": None}]) + CRASH
     typed, files = "kgpu run train.py --time 1h", {"train.py": "b"}
     record = _add(store, IDS[21], log, state="ERROR", exit_code=1, command=typed, bundle_files=files)
-    text = _text(overview.details(store, record, overview.SYMBOLS, NOW))
+    text = _text(overview.details(store, record, style.SYMBOLS, NOW))
     for part in (
         "Run 2   ✗ KeyError",
         "kgpu run train.py --time 1h",
@@ -132,7 +132,7 @@ def test_one_run_in_detail(store: runs.RunStore) -> None:
     ):
         assert part in text, part
     assert "Results" not in text  # nothing was downloaded
-    narrow = _text(overview.details(store, record, overview.SYMBOLS, NOW, 50)).splitlines()
+    narrow = _text(overview.details(store, record, style.SYMBOLS, NOW, 50)).splitlines()
     after_gpu = narrow[next(i for i, line in enumerate(narrow) if "busy on average" in line) + 1]
     assert max(map(len, narrow)) < 50 and after_gpu.startswith(" " * 12) and "70 C" in after_gpu  # below its own column
 
@@ -190,7 +190,7 @@ def test_a_run_that_ended_meanwhile_is_brought_up_to_date(store: runs.RunStore) 
     assert runs.bring_up_to_date(kaggle, store, [record]) == []  # type: ignore[arg-type]
     after = store.find("1")
     assert (after.state, after.exit_code, after.session_s, after.log_read) == ("COMPLETE", 0, 60.0, True)
-    assert overview.outcome(after, overview.read_log(store, after)).text == "loss 0.5432"
+    assert overview.outcome(after, store.read_log(after.run_id)).text == "loss 0.5432"
     runs.bring_up_to_date(kaggle, store, [after])  # type: ignore[arg-type]
     assert kaggle.asked == 1  # an ended log does not change
 

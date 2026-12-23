@@ -42,7 +42,7 @@ def steady(until: int, every: int = 10, total: int = 1000, per_step: float = 1.0
 def test_a_steady_run_is_estimated_exactly() -> None:
     p = feed(Progress(), event("session", 0), *steady(400))
     assert p.left_s() == pytest.approx(600)
-    assert p.words() == "40% of the steps done, about 10 min left"
+    assert p.words() == "40%, about 10 min left"
 
 
 def test_nothing_is_shown_too_early() -> None:
@@ -98,9 +98,9 @@ def test_a_long_last_evaluation_is_allowed_for() -> None:
         t += 280 if step and step % 250 == 0 else 5
         events.append(metric(t, step))
     p = feed(Progress(), *events)
-    assert p.words() == "99% of the steps done, less than 5 min left"
+    assert p.words() == "99%, less than 5 min left"
     feed(p, event("sample", t + 270))  # the evaluation is still going on
-    assert p.words() == "99% of the steps done, less than 5 min left"
+    assert p.words() == "99%, less than 5 min left"
 
 
 def test_no_estimate_after_the_last_step_or_the_end() -> None:
@@ -163,7 +163,7 @@ def test_plain_output(uptime: None) -> None:
     for e in [*SHOWN, SAMPLE, SAMPLE]:
         rep.event(e)
     text = err.getvalue()
-    assert text.count("40% of the steps done, about 10 min left") == 1 and "GPU0 50%" in text
+    assert text.count("40%, about 10 min left") == 1 and "GPU 0 50%" in text
     assert text.count("the time limit stops it") == 1
 
 
@@ -188,7 +188,7 @@ def test_live_view() -> None:
     console.print(rep._render())
     rep.close()
     text = console.file.getvalue()  # type: ignore[attr-defined]
-    assert "step 400   40% of the steps done, about 10 min left" in text and "0:07:40 of at most 0:15:00" in text
+    assert "40%, about 10 min left" in text and "7:40 of at most 15 min" in text
 
 
 @pytest.mark.parametrize(
@@ -277,27 +277,17 @@ def test_anything_different_is_not_the_same_run(tmp_path: Path, changes: dict[st
     assert runs.times_before(store, prepared) == []
 
 
-def _said(store: Any, prepared: Any, settings: Settings, left: float | None = 7200.0) -> str:
-    err = io.StringIO()
-    record = replace(store.all()[0], quota_left_s=left) if store.all() else None
-    cli._say_what_to_expect(PlainReporter(out=io.StringIO(), err=err), store, prepared, record, settings)
-    return err.getvalue()
-
-
-def test_what_is_said_after_the_push(tmp_path: Path) -> None:
+def test_what_is_said_about_the_time_it_took_before(tmp_path: Path) -> None:
     store, prepared, record = _earlier(tmp_path)
-    text = _said(store, prepared, Settings())
-    assert "GPU quota left this week: 2.00 h" in text
-    assert "the same run (same files, arguments and data) took 14 min on 2026-12-22" in text and "warning" not in text
+    assert cli._time_before(store, prepared, 3600) == ("the same run took 14 min on 2026-12-22", None)
     store.save(replace(record, run_id="20261222-010000-bbbb", session_s=1200.0))
-    text = _said(store, prepared, Settings(time_limit_s=600), left=None)
-    assert "took 14 min to 20 min the last 2 times" in text and "GPU quota" not in text
-    assert "longer than this run's time limit (10 min)" in text
+    said, late = cli._time_before(store, prepared, 600)
+    assert said == "the same run took 14 min to 20 min the last 2 times"
+    assert late is not None and "longer than the time limit" in late and "10 min at most" in late
 
 
 def test_a_damaged_record_does_not_stop_a_run_that_has_started(tmp_path: Path) -> None:
-    store, prepared, record = _earlier(tmp_path)
+    store, prepared, _record = _earlier(tmp_path)
     for damaged in ("{half", '{"schema": 99}', "[]", '{"schema": 1, "surprise": 1}'):
         (store.dir / "20261221-000000-zzzz.json").write_text(damaged, encoding="utf-8")
-        rep = PlainReporter(out=io.StringIO(), err=io.StringIO())
-        cli._say_what_to_expect(rep, store, prepared, record, Settings())
+        assert cli._time_before(store, prepared, 3600) == ("", None)

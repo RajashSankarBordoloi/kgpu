@@ -309,4 +309,4 @@ def test_counts_give_one_warning_each_not_one_per_sample() -> None:
 def test_the_bf16_warning_names_the_experiment() -> None:
     slow, fast = ({"autocast": {f"cuda:{f}": 500}, "experiment": f"use-{f}"} for f in ("bfloat16", "float16"))
     (found,) = Diagnoser().new({"t": 0.0, "gpus": [], "usage": [slow, fast]})
-    assert found.message.startswith("experiment use-bfloat16 trained in bf16")
+    assert found.message.startswith("Experiment use-bfloat16 trained in bf16")

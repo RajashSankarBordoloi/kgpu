@@ -19,7 +19,7 @@ kgpu packs the project folder, runs a script on Kaggle and brings the outputs ba
 4. **Do not run `kgpu login` yourself.** It opens the user's browser. If a command exits with code 3, ask the user to
    run it. Never print or read the files in `~/.kaggle`.
 5. **Ask before `kgpu stop` and `kgpu clean`.** Stopping loses unsaved work. Cleaning deletes from the user's account.
-6. **Report what happened, not what should have.** Quote the exit code, the results and `gpu_quota_used`.
+6. **Report what happened, not what should have.** Quote the result, the error if there is one, and the GPU hours used.
 
 ## One run
 
@@ -35,7 +35,7 @@ kgpu attach --plain                                   # follow it; when it is ov
 - Use `--detach` for GPU runs. A run can wait in Kaggle's queue for minutes or hours, and following it blocks. Waiting
   in the queue costs nothing. Check `kgpu status --json` now and then, not every few seconds.
 - When `state` is `COMPLETE` or `ERROR`, run `kgpu attach --plain` once: it downloads the outputs to
-  `outputs/<number>-<script>/` and prints the exit code and the GPU time used. `kgpu logs` prints the whole log again.
+  `outputs/<number>-<script>/` and prints how the run ended, the GPU hours used and, if it failed, the cause. `kgpu logs` prints the whole log again.
 - `kgpu runs` lists all runs with their number, result and cost; `kgpu runs 12` shows one, with the cause if it failed.
 - Every command takes `--json` (one JSON object per line) or `--plain`.
 

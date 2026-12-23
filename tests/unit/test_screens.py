@@ -1,0 +1,142 @@
+"""What a run says when it starts, ends or is left alone: the cost, the results and the next step, and never more
+than is known."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_overview import CRASH, IDS, METRICS, _add, _event, _text
+
+from kgpu import runs, screens, style
+from kgpu.config import Settings
+from kgpu.launch import LaunchPlan
+
+DDP = LaunchPlan(True, "torchrun", 2, "torchrun on both GPUs: the code calls init_process_group")
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> runs.RunStore:
+    return runs.RunStore(tmp_path, Settings())
+
+
+def _end(store: runs.RunStore, log: str = "", files: dict[str, int] | None = None, **fields: Any) -> str:
+    record = _add(store, IDS[0], log, **fields)
+    if files is not None:
+        folder = store.results_dir(record)
+        for name, size in {**files, "_kgpu/kgpu.log": 9}.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(b"0" * size)
+        record.outputs_dir = str(folder)
+    return _text(screens.end(store, record, style.SYMBOLS, 80))
+
+
+def test_the_start_says_what_where_and_the_most_it_can_cost(store: runs.RunStore) -> None:
+    record = _add(store, IDS[0], args=["--lr", "1e-3"], time_limit_s=43200, quota_left_s=91656.0)
+    text = _text(screens.start(record, 12, DDP, "", "requirements.txt", 80))
+    assert text.splitlines()[1:] == [
+        "Run 12   train.py --lr 1e-3",
+        "  GPUs      both: the code calls init_process_group",
+        "  Cost      at most 12 h of your 25.5 GPU hours left",
+        "  Installs  requirements.txt",
+        "  Online    https://www.kaggle.com/code/alice/nb",
+    ]
+    free = _add(store, IDS[1], gpu=False, smoke=True, time_limit_s=300)
+    text = _text(screens.start(free, 13, LaunchPlan(False, "python", 1, ""), "", "", 80))
+    assert "free test" in text and "free, at most 5 min" in text and "without a GPU" in text
+    chain = _add(store, IDS[2], chain_total=3, time_limit_s=43200, quota_left_s=None)
+    assert screens.limit(chain) == "at most 3 runs of 12 h"  # the hours left are not known: not claimed
+
+
+def test_success_shows_cost_values_and_the_biggest_files(store: runs.RunStore) -> None:
+    files = {"model.pt": 26_000_000, "metrics.jsonl": 4000, "a.txt": 1, "b.txt": 2, "sub/c.txt": 3}
+    text = _end(store, METRICS, files)
+    assert "✓ Run 1 finished in 3 min 20 s · 0.06 GPU hours" in text
+    assert "loss 0.5432   acc 0.9   lr 0.1" in text and "outputs/1-train/" in text
+    assert "model.pt       26 MB" in text and "and 1 more file" in text
+    assert "_kgpu" not in text and "Next" not in text and "Full log" not in text
+
+
+def test_a_failure_ends_with_its_cause_and_the_next_step(store: runs.RunStore) -> None:
+    text = _end(store, METRICS + CRASH, state="ERROR", exit_code=1)
+    assert "✗ Run 1 failed after 3 min 20 s" in text
+    assert "  KeyError: 'x'\n  train.py, line 3\n    x\n" in text
+    assert "fix it, then run the same command again" in text and "kgpu logs 1" in text
+    assert "Last values" not in text
+
+
+def test_a_known_error_gets_its_fix(store: runs.RunStore) -> None:
+    crash = CRASH.replace("KeyError: 'x'", "ImportError: Found an incompatible version of torchao")
+    assert "torchao>=0.16" in _end(store, crash, state="ERROR", exit_code=1)
+
+
+def test_when_the_cause_is_not_known_the_last_lines_are_shown(store: runs.RunStore) -> None:
+    log = "".join(f"[stdout] loading shard {i}\n" for i in range(9))
+    text = _end(store, log, state="ERROR", exit_code=-9)
+    assert "Run 1 was killed" in text and "Often this means" in text and "RAM" in text
+    assert "loading shard 8" in text and "loading shard 4" not in text and "fix it" not in text
+
+
+@pytest.mark.parametrize(
+    ("fields", "words"),
+    [
+        ({"state": "CANCEL_ACKNOWLEDGED", "failure": "Canceled by request."}, "- Run 1 was cancelled"),
+        ({"state": "CANCEL_ACKNOWLEDGED", "failure": "Disk quota exceeded"}, "Disk quota exceeded"),
+        ({"state": "ERROR", "exit_code": -15, "time_limit_reached": True}, "! Run 1 reached its time limit"),
+        ({"state": "ERROR", "exit_code": -15, "time_limit_reached": True}, "--chain"),
+        ({"state": "ERROR", "no_gpu": {"action": "stop"}, "exit_code": 1}, "got no GPUs from Kaggle"),
+        ({"state": "ERROR", "exit_code": 0}, "ended, but Kaggle could not finish the session"),
+        ({"state": "ERROR", "exit_code": None, "history": [{"at": "2026-12-01T00:00:00+00:00", "what": "x"},
+          {"what": "bootstrap_error", "message": "pip failed"}]}, "Run 1 could not start"),
+        ({"state": "CANCEL_ACKNOWLEDGED", "session_id": None, "session_s": None}, "no GPU time used"),
+    ],
+)  # fmt: skip
+def test_other_ends(store: runs.RunStore, fields: dict[str, Any], words: str) -> None:
+    assert words in _end(store, **fields)
+
+
+def test_a_passed_free_test_claims_no_more_than_it_showed(store: runs.RunStore) -> None:
+    typed = "kgpu run train.py --smoke --time 2m -- --time 3"
+    text = _end(store, METRICS, gpu=False, smoke=True, command=typed)
+    assert "✓ Run 1: no errors in 3 min 20 s · free test, no GPU used" in text
+    assert "kgpu run train.py -- --time 3\n" in text  # the script's own --time stays
+    assert "GPU speed and GPU memory were not tested" in text
+
+
+def test_advice_is_repeated_at_the_end_only_if_it_lasted() -> None:
+    def log(idle: int, busy: int) -> str:
+        lines = [_event("session", gpus=[{"index": 0, "mem_total_mib": 15360.0}]), _event("start")]
+        for i in range(idle + busy):
+            gpus = [{"index": 0, "util": 95.0}, {"index": 1, "util": 0.0 if i < idle else 95.0}]
+            lines.append(_event("sample", gpus=gpus).replace('"t": 1.0', f'"t": {i * 10}.0'))
+        return "".join(lines)
+
+    assert [text[:15] for text in screens.lasting_advice(log(20, 10))] == ["One GPU is idle"]
+    assert screens.lasting_advice(log(5, 40)) == []
+
+
+def test_leaving_a_run_alone(store: runs.RunStore) -> None:
+    record = _add(store, IDS[0], state="PUSHED", session_id=None)
+    text = _text(screens.without_you(record, 1, 80))
+    assert "Run 1 stays in Kaggle's queue. Waiting is free." in text and "kgpu attach 1" in text
+    began = (datetime.now(UTC) - timedelta(minutes=12)).isoformat()
+    record.history.append({"at": began, "what": "session"})
+    assert "Run 1 goes on without you. 12 min of GPU time so far." in _text(screens.without_you(record, 1, 80))
+
+
+@pytest.mark.parametrize(
+    ("seconds", "words"),
+    [(0.4, "1 s"), (22.4, "22 s"), (59.7, "1 min"), (202, "3 min 22 s"), (3599.6, "1 h"), (4140, "1 h 9 min")],
+)
+def test_exact_times(seconds: float, words: str) -> None:
+    assert screens.exact(seconds) == words
+
+
+def test_every_screen_fits_a_normal_window(store: runs.RunStore) -> None:
+    long = "[stderr] " + "x" * 300 + "\n"
+    crash = CRASH.replace("     x\n", f"     {'y' * 300}\n").replace("KeyError: 'x'", "KeyError: " + "word " * 60)
+    for log, code in ((crash, 1), (long * 5, -9)):
+        text = _end(store, log, state="ERROR", exit_code=code)
+        assert max(map(len, text.splitlines())) <= 80, text

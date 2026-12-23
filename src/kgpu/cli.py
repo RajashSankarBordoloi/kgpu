@@ -7,7 +7,6 @@ import contextlib
 import logging
 import os
 import shlex
-import shutil
 import sys
 import threading
 import time
@@ -18,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kgpu import __version__
+from kgpu import __version__, style
 from kgpu.config import Settings, default_warn_margin, load_settings, parse_duration
 from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter
 from kgpu.errors import EXIT_DETACHED, EXIT_NO_GPU, KgpuError, QuotaError, UsageError
@@ -30,7 +29,7 @@ from kgpu.protocol import EventType, chain_continues
 from kgpu.redact import redact
 
 if TYPE_CHECKING:  # the commands import it when they need it
-    from kgpu.runs import RunRecord, RunStore
+    from kgpu.runs import Prepared, RunRecord, RunStore
 
 INLINE_HINT_BYTES = 512 * 1024  # a bundle this large may go up as a dataset: check quota before uploading it
 
@@ -64,8 +63,10 @@ def _reporter(args: argparse.Namespace) -> Reporter:
 def _connect(rep: Reporter) -> Kaggle:
     from kgpu.auth import load_credentials
 
-    rep.info("checking Kaggle login")
-    return Kaggle(load_credentials())
+    rep.busy("checking the Kaggle login")
+    kaggle = Kaggle(load_credentials())
+    rep.close()  # what follows may ask the user something
+    return kaggle
 
 
 def _project(args: argparse.Namespace, overrides: dict[str, Any] | None = None) -> tuple[Path, Settings]:
@@ -113,10 +114,15 @@ def _named(rep: Reporter, store: RunStore, record: RunRecord) -> dict[str, Any]:
     return {"run": record.run_id, "number": number} if isinstance(rep, JsonReporter) else {"run": number}
 
 
-def _detach_message(rep: Reporter, run: int) -> None:
-    rep.info(
-        f"detached. The job keeps running on Kaggle (quota in use). Watch: kgpu attach {run}   Cancel: kgpu stop {run}"
-    )
+def _say_goodbye(rep: Reporter, store: RunStore, record: RunRecord, result: bool = False) -> None:
+    """The user stops watching (Ctrl-C, or --detach from the start): what goes on, and the way back."""
+    from kgpu import screens
+
+    rep.close()
+    number = store.number(record.run_id)
+    if isinstance(rep, JsonReporter):
+        rep.info(f"run {number} goes on without you; kgpu attach {number} follows it, kgpu stop {number} cancels it")
+    rep.show(screens.without_you(store.find(record.run_id), number, rep.width), result)
 
 
 # -- commands -----------------------------------------------------------------------------------------------------
@@ -181,72 +187,109 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _follow_to_end(
-    kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings
+    kaggle: Kaggle, store: RunStore, record: RunRecord, rep: Reporter, root: Path, settings: Settings
 ) -> tuple[int, Path | None]:
     """Stream until the run ends, then fetch its outputs. -> (exit code for kgpu, local outputs folder or None)."""
-    from kgpu import runs
+    from kgpu import runs, screens
 
+    rep.begin(store.number(record.run_id), queued=record.state in ("PUSHED", "QUEUED") and not record.session_id)
     try:
         runs.follow(kaggle, store, record, rep.line, rep.event, rep.queued)
     except KeyboardInterrupt:
-        rep.close()
-        _detach_message(rep, store.number(record.run_id))
+        _say_goodbye(rep, store, record)
         return EXIT_DETACHED, None
     finally:
         rep.close()
+    rep.busy("Kaggle is saving the files")
     runs.wait_terminal(kaggle, store, record)
     runs.record_quota_after(kaggle, store, record)
-    pulled = runs.pull(kaggle, store, record, root, settings, rep.info)
-    outputs = (
-        f"{pulled[0]} ({pulled[1]} files; {pulled[2]} unchanged project files skipped)" if pulled else "none saved"
-    )
+    rep.busy("downloading the results")
+    pulled = runs.pull(kaggle, store, record, root, settings, rep.busy)
+    dest = pulled[0] if pulled else None
+    if isinstance(rep, JsonReporter):
+        _report_end(rep, store, record, pulled)
+    elif record.launch != "sweep":  # a sweep ends with the table of all its sessions
+        rep.close()
+        rep.show(screens.end(store, record, rep.marks, rep.width), result=True)
+    ended_well = record.state == "COMPLETE" and record.exit_code in (0, None)
+    return (0 if ended_well else 1), dest
+
+
+def _report_end(rep: Reporter, store: RunStore, record: RunRecord, pulled: tuple[Path, int, int] | None) -> None:
+    """The end of a run as one JSON object. The fields before 0.7.0 stay as they were."""
+    from kgpu import cause
+
+    log = store.read_log(record.run_id)
+    ended_well = record.state == "COMPLETE" and record.exit_code in (0, None)
+    found = None if ended_well else cause.find(log)
     rep.result(
         {
             **_named(rep, store, record),
             "state": record.state,
             "exit_code": record.exit_code,
             "failure": record.failure or None,
+            "error": found.text if found else None,
+            "error_at": found.place or None if found else None,
             "gpu_quota_used": _fmt_hours(record.gpu_time_s) if record.gpu_time_s else None,
-            "outputs": outputs,
+            "outputs": f"{pulled[0]} ({pulled[1]} files; {pulled[2]} unchanged project files skipped)"
+            if pulled
+            else "none saved",
         }
     )
-    dest = pulled[0] if pulled else None
-    if record.state == "COMPLETE" and record.exit_code in (0, None):
-        return 0, dest
-    log = store.log_path(record.run_id)
-    fix = advice(log.read_text(encoding="utf-8", errors="replace")) if log.is_file() else None
-    if fix:
+    if not ended_well and (fix := advice(log)):
         rep.info(f"how to fix this error: {fix}")
-    return 1, dest
 
 
-def _say_what_to_expect(rep: Reporter, store: Any, prepared: Any, record: Any, settings: Settings) -> None:
-    """After a push: the quota left, and how long the very same run took before."""
+def _time_before(store: RunStore, prepared: Prepared, limit_s: float) -> tuple[str, str | None]:
+    """-> (how long the very same run took before, a warning if that is longer than the time limit)."""
     from kgpu.runs import times_before
 
-    if record.quota_left_s is not None:
-        rep.info(f"GPU quota left this week: {_fmt_hours(record.quota_left_s)}")
     before = []
     # The run is already going: a damaged or incompatible old record must not stop kgpu from following it.
     with contextlib.suppress(Exception):
         before = times_before(store, prepared)
     if not before:
-        return
+        return "", None
     shortest, longest = min(s for _, s in before), max(s for _, s in before)
     took = duration(longest)
     if duration(shortest) != took:
         took = f"{duration(shortest)} to {took}"
     times = f"the last {len(before)} times" if len(before) > 1 else f"on {before[0][0]}"
-    rep.info(f"the same run (same files, arguments and data) took {took} {times}")
-    if longest > settings.time_limit_s:
-        rep.warn(f"that is longer than this run's time limit ({duration(settings.time_limit_s)})")
+    late = f"it took longer than the time limit before: {took}, and now it may take {duration(limit_s)} at most"
+    return f"the same run took {took} {times}", late if longest > limit_s else None
 
 
-def _warn_slow_code(rep: Reporter, root: Path, prepared: Any, settings: Settings) -> None:
-    """Before a GPU run or sweep: point out code that is slow on a T4 (bf16, nn.DataParallel, no mixed precision).
+def _show_start(
+    rep: Reporter, store: RunStore, prepared: Prepared, record: RunRecord, settings: Settings,
+    installs: Sequence[tuple[str, str]], warnings: Sequence[str]
+) -> None:  # fmt: skip
+    """After the push. For programs (--json) the same facts as single messages."""
+    from kgpu import screens
+
+    before, late = _time_before(store, prepared, settings.time_limit_s)
+    number = store.number(record.run_id)
+    said = [*prepared.warnings, *([late] if late else [])]
+    if isinstance(rep, JsonReporter):
+        rep.info(f"run {number}: version {record.version} queued")
+        if record.quota_left_s is not None:
+            rep.info(f"GPU quota left this week: {_fmt_hours(record.quota_left_s)}")
+        if before:
+            rep.info(before)
+        for text in said:
+            rep.warn(text)
+        return
+    rep.close()
+    what = "; ".join(text for level, text in installs if level == "info").removeprefix("installs in the job: ")
+    rep.show(screens.start(record, number, prepared.plan, before, what, rep.width))
+    for text in [*(text for level, text in installs if level == "warn"), *warnings, *said]:
+        rep.show([*style.remark(text, rep.width, rep.marks[style.PARTLY]), []])
+
+
+def _slow_code(root: Path, prepared: Prepared, settings: Settings) -> list[str]:
+    """Before a GPU run or sweep: code that is slow on a T4 (bf16, nn.DataParallel, no mixed precision).
     Only in the script and the project files it imports, and once for each kind of problem."""
     if not (prepared.plan.gpu and settings.lint):
-        return
+        return []
     from kgpu.lint import lint
     from kgpu.reach import reach
 
@@ -255,16 +298,18 @@ def _warn_slow_code(rep: Reporter, root: Path, prepared: Any, settings: Settings
     places: dict[str, list[Any]] = {}
     for finding in lint(root, [entry, *others]):
         places.setdefault(finding.message, []).append(finding)
+    found = []
     for first, *more in places.values():
         also = f" (and {len(more)} more place{'s' if len(more) > 1 else ''})" if more else ""
-        rep.warn(f"{first}{also}  (set lint = false in kgpu.toml to hide)")
+        found.append(f"{first}{also}")
+    return found
 
 
-def _warn_not_sent(rep: Reporter, root: Path, prepared: Any, settings: Settings, variants: Sequence[str] = ()) -> None:
-    """Before a run or sweep, on CPU too: point out git-ignored files that the script seems to need.
+def _not_sent(root: Path, prepared: Prepared, settings: Settings, variants: Sequence[str] = ()) -> list[str]:
+    """Before a run or sweep, on CPU too: git-ignored files that the script seems to need.
     `variants`: the extra arguments of each --parallel run."""
     if not settings.lint:
-        return
+        return []
     from kgpu.not_sent import find_not_sent
 
     experiments = prepared.config.get("sweep", {}).get("experiments", [])
@@ -275,8 +320,28 @@ def _warn_not_sent(rep: Reporter, root: Path, prepared: Any, settings: Settings,
     ]
     folders = tuple(Path(i.ref) for i in prepared.inputs if i.kind == "local")
     found = find_not_sent(root, prepared.bundle.files, prepared.entry, script_args, folders)
-    if found:
-        rep.warn(f"{found}  (set lint = false in kgpu.toml to hide)")
+    return [str(found)] if found else []
+
+
+def _check_project(
+    rep: Reporter, root: Path, prepared: Prepared, settings: Settings, variants: Sequence[str] = ()
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """What the job installs, and what kgpu noticed in the code. Programs (--json) get it at once."""
+    from kgpu import runs
+
+    installs = runs.install_notes(root, settings)
+    noticed = [*_not_sent(root, prepared, settings, variants), *_slow_code(root, prepared, settings)]
+    if noticed:
+        noticed[-1] += "\n(lint = false in kgpu.toml turns these checks off)"
+    if isinstance(rep, JsonReporter):
+        rep.info(f"launch: {prepared.plan.reason}")
+        for level, text in installs:
+            (rep.warn if level == "warn" else rep.info)(text)
+        for text in noticed:
+            rep.warn(text)
+    kb = prepared.bundle.raw_bytes / 1024
+    rep.busy(f"sending {root.name}: {len(prepared.bundle.files)} files, {kb:.0f} KB")
+    return installs, noticed
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -316,7 +381,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             settings = replace(settings, time_limit_s=runs.SMOKE_TIME_S,
                                warn_margin_s=default_warn_margin(runs.SMOKE_TIME_S))  # fmt: skip
     check_project_folder(root)
-    rep.info(f"project folder: {root}")
+    rep.busy(f"packing {root}")
     kaggle = _connect(rep)
     gpus = 0 if args.smoke else args.gpus
     prepared = runs.prepare(
@@ -331,14 +396,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         module=args.module,
         launch=None if args.smoke else args.launch,
     )
-    rep.info(
-        f"project {root.name}: {len(prepared.bundle.files)} files, {prepared.bundle.raw_bytes / 1024:.0f} KB zipped"
-    )
-    for level, note in runs.install_notes(root, settings):
-        (rep.warn if level == "warn" else rep.info)(note)
-    rep.info(f"launch: {prepared.plan.reason}")
-    _warn_not_sent(rep, root, prepared, settings, args.parallel or ())
-    _warn_slow_code(rep, root, prepared, settings)
+    installs, noticed = _check_project(rep, root, prepared, settings, args.parallel or ())
     count = len(args.parallel or [None])
     if prepared.inputs or prepared.bundle.raw_bytes > INLINE_HINT_BYTES or count > 1:
         runs.check_quota(kaggle, prepared, settings, count)  # before any upload: a refused run should not upload
@@ -346,30 +404,34 @@ def cmd_run(args: argparse.Namespace) -> int:
     store = runs.RunStore(root, settings)
     store.command = args.typed
     if args.parallel:
+        if not isinstance(rep, JsonReporter):
+            for text in noticed:
+                rep.warn(text)
         return _run_parallel(args, kaggle, store, prepared, rep, root, settings)
-    if prepared.plan.gpu and not store.all():
-        rep.info("tip: `kgpu run --smoke` checks a script on a free CPU session before it spends GPU time")
-    rep.info(f"pushing to {prepared.ref.url}" + (f" (chain of up to {args.chain} runs)" if args.chain > 1 else ""))
+    first = prepared.plan.gpu and not store.all()
     record = runs.submit(kaggle, store, prepared, settings)
-    for warning in prepared.warnings:
-        rep.warn(warning)
-    rep.info(f"run {store.number(record.run_id)}: version {record.version} queued")
-    _say_what_to_expect(rep, store, prepared, record, settings)
+    _show_start(rep, store, prepared, record, settings, installs, noticed)
+    if first:
+        rep.info("tip: `kgpu run --smoke` tests a script for free before it spends GPU time")
     if args.detach:
-        if args.chain > 1:
-            rep.info("each run starts the next one itself; `kgpu status` follows the chain, `kgpu attach` watches it")
-        rep.result({**_named(rep, store, record), "notebook": prepared.ref.url, "version": record.version})
+        _started_detached(rep, store, record)
         return 0
     if args.smoke:
         code, _dest = _follow_to_end(kaggle, store, record, rep, root, settings)
         if code == EXIT_DETACHED:
             return code
-        ok, why = runs.smoke_verdict(record, store.log_path(record.run_id).read_text(encoding="utf-8"))
-        (rep.info if ok else rep.warn)(f"smoke check {'passed' if ok else 'FAILED'}: {why}")
-        if ok:
-            rep.info("CPU sessions use a CPU-only PyTorch build; GPU-specific problems show only on a GPU run.")
+        ok, why = runs.smoke_verdict(record, store.read_log(record.run_id))
+        if isinstance(rep, JsonReporter):
+            (rep.info if ok else rep.warn)(f"smoke check {'passed' if ok else 'FAILED'}: {why}")
         return 0 if ok else 1
     return _follow_chain(kaggle, store, record, rep, root, settings, prepared)
+
+
+def _started_detached(rep: Reporter, store: RunStore, record: RunRecord) -> None:
+    if isinstance(rep, JsonReporter):
+        rep.result({**_named(rep, store, record), "notebook": record.ref.url, "version": record.version})
+    else:
+        _say_goodbye(rep, store, record, result=True)
 
 
 def _run_parallel(
@@ -458,7 +520,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         raise UsageError("--allow-changes belongs to --rest.", "A new sweep always uses the present files.")
     sweep = read_sweep_file(root / args.path)
     check_project_folder(root)
-    rep.info(f"project folder: {root}")
+    rep.busy(f"packing {root}")
     kaggle = _connect(rep)
     store = runs.RunStore(root, settings)
     store.command = args.typed
@@ -485,25 +547,15 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         if new:
             rep.info(f"new files since the first sweep, not used by the script as far as kgpu sees: {rest.names(new)}")
         prepared = replace(prepared, rest_of=earlier[0].run_id)
-    kb = prepared.bundle.raw_bytes / 1024
-    rep.info(f"project {root.name}: {len(prepared.bundle.files)} files, {kb:.0f} KB zipped")
-    for level, note in runs.install_notes(root, settings):
-        (rep.warn if level == "warn" else rep.info)(note)
-    rep.info(f"launch: {prepared.plan.reason}")
-    _warn_not_sent(rep, root, prepared, settings)
-    _warn_slow_code(rep, root, prepared, settings)
+    installs, noticed = _check_project(rep, root, prepared, settings)
     runs.check_quota(kaggle, prepared, settings)  # one session: one quota charge
     prepared = runs.stage(kaggle, prepared, settings, rep.info)
     if earlier:
         rest.check_same_inputs(prepared, earlier[0])
-    rep.info(f"pushing to {prepared.ref.url}")
     record = runs.submit(kaggle, store, prepared, settings)
-    for warning in prepared.warnings:
-        rep.warn(warning)
-    rep.info(f"run {store.number(record.run_id)}: version {record.version} queued")
-    _say_what_to_expect(rep, store, prepared, record, settings)
+    _show_start(rep, store, prepared, record, settings, installs, noticed)
     if args.detach:
-        rep.result({**_named(rep, store, record), "notebook": prepared.ref.url, "version": record.version})
+        _started_detached(rep, store, record)
         return 0
     return _follow_sweep(kaggle, store, record, rep, root, settings, sweep.result)
 
@@ -513,16 +565,28 @@ def _follow_sweep(
 ) -> int:
     """Follow a sweep to its end (also when it queues itself again because Kaggle started it without its GPUs), then
     show the results of all its sessions."""
-    from kgpu import rest
+    from kgpu import overview, rest, results, screens
 
     code, followed = _follow_links(kaggle, store, record, rep, root, settings, None)
     if code == EXIT_DETACHED:
         return code
     last = followed[-1]
-    rows = rest.merged_rows(store, rest.family(store, last), spec)
-    _show_results(rep, store, rows, spec, Path(last.outputs_dir) if last.outputs_dir else None)
-    if missing := sum(not row.ok for row in rows):
-        rep.info(f"{missing} without a finished result: `kgpu sweep --rest` runs only those")
+    rows = results.ranked(rest.merged_rows(store, rest.family(store, last), spec), spec)
+    if rows and last.outputs_dir:
+        (Path(last.outputs_dir) / "results.csv").write_text(results.as_csv(rows, spec), encoding="utf-8")
+    missing = sum(not row.ok for row in rows)
+    if isinstance(rep, JsonReporter):
+        _show_results(rep, store, rows, spec)
+        if missing:
+            rep.info(f"{missing} without a finished result: `kgpu sweep --rest` runs only those")
+        return code
+    counts = overview.sweep_outcome(len(rows) - missing, len(rows)) if rows and not last.no_gpu else None
+    table = screens.experiments(store, rows, spec, rep.marks)
+    rep.close()
+    rep.show(
+        screens.end(store, last, rep.marks, rep.width, table if rows else (), counts, results.hint(rows, spec)),
+        result=True,
+    )
     return code
 
 
@@ -547,9 +611,9 @@ def _sweep_to_continue(kaggle: Kaggle, store: Any) -> list[Any]:
     return records
 
 
-def _show_results(rep: Reporter, store: RunStore, rows: list[Any], spec: Any, dest: Path | None = None) -> None:
-    """The table of a sweep's experiments (or of several runs), also as results.csv in a sweep's outputs."""
-    from kgpu import results
+def _show_results(rep: Reporter, store: RunStore, rows: list[Any], spec: Any) -> None:
+    """The table of a sweep's experiments, or of several runs."""
+    from kgpu import results, screens
 
     if not rows:
         return
@@ -557,14 +621,10 @@ def _show_results(rep: Reporter, store: RunStore, rows: list[Any], spec: Any, de
     if isinstance(rep, JsonReporter):
         head, cells = results.table(rows, spec)
         rep.result({"results": [dict(zip(head, line, strict=True)) for line in cells]})
-    else:
-        rep.close()
-        numbers = store.numbers()
-        print("\n".join(["", *results.as_text(results.with_numbers(rows, numbers), spec), ""]), flush=True)
+    rep.close()
+    rep.show([[], *screens.experiments(store, rows, spec, rep.marks), []], result=True)
     if (note := results.hint(rows, spec)) is not None:
         rep.info(note)
-    if dest is not None:
-        (dest / "results.csv").write_text(results.as_csv(rows, spec), encoding="utf-8")
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
@@ -601,11 +661,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
         return 0
     rows = []
     for record in records:
-        log = store.log_path(record.run_id)
-        if log.is_file():
-            rows += results.read_rows(
-                log.read_text(encoding="utf-8", errors="replace"), record.run_id, record.args, spec
-            )
+        if log := store.read_log(record.run_id):
+            rows += results.read_rows(log, record.run_id, record.args, spec)
     _show_results(rep, store, rows, spec)
     return 0
 
@@ -726,19 +783,20 @@ def cmd_runs(args: argparse.Namespace) -> int:
             rep.result({"run": r.run_id, "number": numbers[r.run_id], "state": r.state, "exit": r.exit_code,
                         "entry": r.entry, "version": r.version})  # fmt: skip
         return 0
-    marks, now = overview.symbols(sys.stdout.encoding), datetime.now().astimezone()
-    _print_lines(rep, [[], *overview.table(store, shown, marks, now, _width()), []])
+    now = datetime.now().astimezone()
+    rep.close()
+    rep.show([[], *overview.table(store, shown, rep.marks, now, rep.width), []], result=True)
     if len(shown) < len(records):
-        _print_lines(rep, [[(f"{len(records) - len(shown)} older runs: kgpu runs --all", overview.QUIET)]])
+        rep.show([[(f"{len(records) - len(shown)} older runs: kgpu runs --all", style.QUIET)]], result=True)
     if sys.stdout.isatty():  # the table is already there while Kaggle is asked, which takes a few seconds
         newest = store.number(shown[-1].run_id)
         left = _hours_left(kaggle)
-        _print_lines(rep, [[(f"{left}kgpu runs {newest} shows one run", overview.QUIET)]])
+        rep.show([[(f"{left}kgpu runs {newest} shows one run", style.QUIET)]], result=True)
     return 0
 
 
 def _show_run(rep: Reporter, root: Path, store: RunStore, record: RunRecord) -> int:
-    from kgpu import overview, rest, results
+    from kgpu import overview, rest, results, screens
     from kgpu.sweep import read_sweep_file
 
     _look_again(rep, store, [record])
@@ -746,19 +804,16 @@ def _show_run(rep: Reporter, root: Path, store: RunStore, record: RunRecord) -> 
     if isinstance(rep, JsonReporter):
         rep.result(_status(store, record))
         return 0
+    lasting = screens.lasting_advice(store.read_log(record.run_id))
     now = datetime.now().astimezone()
-    _print_lines(rep, [[], *overview.details(store, record, overview.symbols(sys.stdout.encoding), now, _width()), []])
+    rep.close()
+    rep.show([[], *overview.details(store, record, rep.marks, now, rep.width, lasting), []], result=True)
     if record.launch == "sweep":
         path = root / "sweep.toml"
         spec = read_sweep_file(path).result if path.is_file() else None
-        rows = results.with_numbers(results.ranked(rest.merged_rows(store, [record], spec), spec), {})
-        _print_lines(rep, [*([(line, "")] for line in results.as_text(rows, spec)), []] if rows else [])
+        rows = results.ranked(rest.merged_rows(store, [record], spec), spec)
+        rep.show([*screens.experiments(store, rows, spec, rep.marks), []] if rows else [], result=True)
     return 0
-
-
-def _width() -> int | None:
-    """The terminal's width; None when the output goes to a file or another program."""
-    return shutil.get_terminal_size().columns if sys.stdout.isatty() else None
 
 
 def _look_again(rep: Reporter, store: RunStore, records: list[RunRecord]) -> Kaggle | None:
@@ -788,18 +843,6 @@ def _hours_left(kaggle: Kaggle | None) -> str:
     except KgpuError:
         return ""  # the table does not need it
     return f"{left / 3600:.1f} GPU hours left this week; "
-
-
-def _print_lines(rep: Reporter, lines: list[list[tuple[str, str]]]) -> None:
-    """Lines of (text, style): with colours in the live view, as plain text otherwise."""
-    rep.close()
-    for line in lines:
-        if isinstance(rep, RichReporter):
-            from rich.text import Text
-
-            rep.console.print(Text.assemble(*line), soft_wrap=True)
-        else:
-            print("".join(text for text, _style in line), flush=True)
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -1277,6 +1320,11 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _close_panel() -> None:
+    if RichReporter.open is not None:
+        RichReporter.open.close()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):  # Windows consoles default to a legacy code page
         reconfigure = getattr(stream, "reconfigure", None)
@@ -1300,6 +1348,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except KgpuError as exc:
+        _close_panel()
         print(f"kgpu: error: {redact(exc.message)}", file=sys.stderr)
         if exc.hint:
             print(f"kgpu: next: {redact(exc.hint)}", file=sys.stderr)
@@ -1307,9 +1356,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(redact(traceback.format_exc()), file=sys.stderr)
         return exc.exit_code
     except KeyboardInterrupt:
+        _close_panel()
         print("kgpu: interrupted", file=sys.stderr)
         return EXIT_DETACHED
     except Exception as exc:
+        _close_panel()
         print(f"kgpu: unexpected error: {redact(f'{type(exc).__name__}: {exc}')}", file=sys.stderr)
         print(f"kgpu: next: run again with --debug and report it at {_issues_url()}", file=sys.stderr)
         if args.debug:

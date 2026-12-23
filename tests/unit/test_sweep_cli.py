@@ -80,7 +80,8 @@ def test_detach_starts_one_session_and_does_not_follow(
     followed = _fake_follow(monkeypatch, 0, None)
     assert cli.main(["sweep", "--detach", "--plain"]) == 0
     assert len(submitted) == 1 and followed == []
-    assert "run: 1\n" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Run 1 stays in Kaggle's queue" in out and "kgpu attach 1" in out
 
 
 def test_gpus_zero_runs_both_experiments_on_cpu(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -132,8 +133,8 @@ def test_each_experiments_result_is_printed(
     _logged_follow(monkeypatch, 1, dest)
     assert cli.main(["sweep", "--plain"]) == 1
     lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
-    assert "experiment last loss time ended args" in lines
-    assert "lr-1e-3 0.25 1 min done --lr 1e-3" in lines and "lr-3e-4 - 2 s exit 3 --lr 3e-4" in lines
+    assert "! Run 1 finished: 1 of 2 experiments worked" in lines and "experiment loss time" in lines
+    assert "✓ lr-1e-3 0.25 1 min" in lines and "✗ lr-3e-4 - 2 s exit 3" in lines
     assert (dest / "results.csv").read_text(encoding="utf-8").splitlines()[1] == "lr-1e-3,0.25,1 min,done,--lr 1e-3"
 
 
@@ -189,7 +190,7 @@ def test_chain_is_not_a_sweep_option(project: Path, capsys: pytest.CaptureFixtur
 BF16_LINE = 'dtype = "bfloat16"\n'
 
 
-def test_gpu_sweep_warns_about_slow_code_before_it_starts(
+def test_gpu_sweep_warns_about_slow_code_once(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (project / "train.py").write_text(BF16_LINE, encoding="utf-8")
@@ -198,7 +199,7 @@ def test_gpu_sweep_warns_about_slow_code_before_it_starts(
     out = capsys.readouterr()
     text = out.out + out.err
     assert text.count("train.py:1: bfloat16 is emulated on T4") == 1
-    assert text.index("bfloat16 is emulated") < text.index("pushing to")
+    assert "lint = false in kgpu.toml turns these checks off" in text
 
 
 def test_cpu_sweep_does_not_warn_about_gpu_speed(
@@ -296,4 +297,4 @@ def test_attach_ends_a_sweep_with_its_table(
     assert cli.main(["attach", "--plain"]) == 1
     captured = capsys.readouterr()
     assert "lr-1e-3" in captured.out and "exit 3" in captured.out
-    assert "1 without a finished result" in captured.err and (dest / "results.csv").is_file()
+    assert "kgpu sweep --rest" in captured.out and (dest / "results.csv").is_file()
