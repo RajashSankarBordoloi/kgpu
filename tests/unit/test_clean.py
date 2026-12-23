@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from kgpu import cli
+from kgpu import cli, parser
 from kgpu.errors import UsageError
 from kgpu.kaggle_client import OwnItem
 
@@ -78,7 +78,7 @@ def test_clean_still_refuses_while_a_run_is_going_on(tmp_path: Path, monkeypatch
     monkeypatch.setattr(cli, "_connect", lambda rep: account)
 
     with pytest.raises(UsageError, match="still active"):
-        cli.cmd_clean(cli.build_parser().parse_args(["clean", "--yes", "--plain"]))
+        cli.cmd_clean(parser.parse(["clean", "--yes", "--plain"]))
     assert account.deleted == []
 
 
@@ -103,5 +103,5 @@ def test_clean_follows_a_chain_to_the_run_going_on_now(
     monkeypatch.setattr(cli, "_connect", lambda rep: account)
 
     with pytest.raises(UsageError, match="still active"):
-        cli.cmd_clean(cli.build_parser().parse_args(["clean", "--yes", "--plain"]))
+        cli.cmd_clean(parser.parse(["clean", "--yes", "--plain"]))
     assert account.deleted == []

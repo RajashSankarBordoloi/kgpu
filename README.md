@@ -44,7 +44,7 @@ full training runs of the unchanged project, side by side, for 0.23 GPU hours.
   with a table of their results.
 - **Runs longer than 12 hours.** With `--chain`, a run that hits Kaggle's limit starts the next one itself and
   resumes from the last checkpoint, even with your computer off.
-- **Check before you spend.** `--smoke` runs your script on a free CPU session first. kgpu shows the GPU hours
+- **Check before you spend.** `kgpu try` tests your script for free first, without a GPU. kgpu shows the GPU hours
   left before each run and reports what each run used.
 - **Your project as it is.** Works with `requirements.txt`, `pyproject.toml` dependencies, src layouts,
   notebooks and `python -m` modules. A data folder is uploaded once, and again only when it changes.
@@ -62,7 +62,7 @@ Requirements:
 
 - Python 3.11 or newer, on Windows, macOS or Linux.
 - A Kaggle account with **phone verification** (kaggle.com > Settings > Phone verification). Without it, GPU
-  sessions are refused. CPU sessions (`--gpus 0`, `--smoke`) work without a GPU.
+  sessions are refused. `kgpu try` and `--gpus 0` work without it.
 
 ## First run
 
@@ -70,7 +70,7 @@ kgpu works best if you go through these three steps in order:
 
 ```console
 kgpu init                   # writes kgpu.toml and a train.py template (ResNet-9 on CIFAR-10)
-kgpu run train.py --smoke   # checks the code on a free CPU session: no GPU quota used
+kgpu try train.py           # tests the code for free, without a GPU
 kgpu run train.py           # the real run: 93.7% test accuracy on 2x T4
 ```
 
@@ -105,7 +105,7 @@ Good to know:
   `poetry.lock`) are not used.
 - Files your program writes to `KGPU_OUTPUT_DIR` (in the project folder on Kaggle) come back to
   `outputs/12-train/` on your machine (the run's number and the script's name). Files you didn't change are not copied back.
-- `KGPU_RUN_ID` is set only inside a kgpu job. `KGPU_SMOKE=1` is set only in a `--smoke` run. Use them if your
+- `KGPU_RUN_ID` is set only inside a kgpu job. `KGPU_SMOKE=1` is set only by `kgpu try`. Use them if your
   code needs to know where it is running.
 - kgpu refuses to pack your home folder or the top of a drive, and stops at 200 MB of code. For bigger data, use
   `--data`, or list the big files in `.gitignore`.
@@ -155,7 +155,6 @@ kgpu run train.py --detach                        # start and return at once; kg
 kgpu run train.py --time 2h                       # Kaggle-side time limit (default and maximum 12 h)
 kgpu run train.py --chain 3                       # runs longer than 12 h: each run resumes from the last checkpoint
 kgpu run train.py --pull "*.pt"                   # download only matching outputs (--exclude does the opposite)
-kgpu run train.py --parallel "--lr 1e-3" --parallel "--lr 3e-4"   # side by side, 2 GPU sessions at a time
 kgpu sweep                                        # a list of experiments in one 2x T4 session (sweep.toml)
 kgpu run train.py --secret HF_TOKEN               # a Kaggle Secret, passed as an environment variable
 kgpu shell                                        # a terminal on a Kaggle GPU machine
@@ -288,7 +287,7 @@ args = ["--lr", "1e-4"]
   how far it is, its newest `kgpu.log()` values, and how many experiments are done, failed or waiting.
 - **Results:** `outputs/12-sweep/experiments/<name>/`, and a table of all experiments in `outputs/12-sweep/results.csv`.
   The sweep exits 0 only when all of them ran and exited 0.
-- **Not possible yet:** `--chain`, `--parallel`, `--smoke`, a notebook as the script, or an experiment on both GPUs.
+- **Not possible yet:** `--chain`, `kgpu try`, a notebook as the script, or an experiment on both GPUs.
   `--gpus 0` runs the sweep on a free CPU session.
 
 At the end kgpu prints the table: each experiment's values, its time, and how it ended. To rank it, say in `sweep.toml`
@@ -484,7 +483,7 @@ Kaggle allows about 30 GPU hours a week (the amount varies). The quota resets ev
 session counts once, not twice.
 
 Before each GPU run, kgpu shows what is left. It refuses to start when less than `min_quota_s` remains, and it
-reports what each run used. CPU sessions (`--gpus 0` and `--smoke`) use no GPU quota.
+reports what each run used. `kgpu try` and `--gpus 0` use no GPU quota.
 
 ## Troubleshooting
 
@@ -524,11 +523,11 @@ Exit codes:
 ## Limits
 
 - One machine per run: 2x T4 (15 GB each), 4 CPU cores, 30 GB RAM and 20 GB of output space.
-- Kaggle runs at most 2 GPU sessions at once per account. With `--parallel`, the extra runs wait for a free one.
+- Kaggle runs at most 2 GPU sessions at once per account. It refuses a third.
 - Two experiments of a sweep run at once and share the session's 4 CPU cores and 30 GB RAM, so data loading can slow
   both. All of them share the 20 GB of output space. Each has one T4 (15 GB): a model that needs both GPUs cannot run
   in a sweep.
-- CPU sessions use a CPU-only PyTorch build. `--smoke` catches import errors, wrong paths and missing files. It does
+- CPU sessions use a CPU-only PyTorch build. `kgpu try` catches import errors, wrong paths and missing files. It does
   not catch GPU-specific problems.
 - The T4 has no fast bf16. Use fp16 mixed precision (`torch.autocast("cuda", torch.float16)` with a `GradScaler`).
   In our measurements this trained 2.5 to 3.9 times faster than fp32.

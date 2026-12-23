@@ -452,16 +452,6 @@ def test_gpu_run_config_carries_retry_and_push(tmp_path: Path) -> None:
     assert cpu["gpu"] is False and "gpu_retry" not in cpu and "push" not in cpu
 
 
-def test_parallel_variants_turn_retries_off(tmp_path: Path) -> None:
-    from kgpu.config import Settings
-    from kgpu.runs import variant
-
-    staged = _staged(tmp_path, 1, Settings(notebook="kgpu-demo"))
-    one = variant(staged, ["--lr", "1e-3"])
-    assert one.config["gpu_retry"]["max"] == 0 and "push" not in one.config
-    assert _config_of(one.script)["gpu_retry"]["max"] == 0
-
-
 def test_attached_chain_reports_its_total_gpu_quota(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from kgpu import cli
     from kgpu.config import Settings
@@ -529,51 +519,6 @@ def test_smoke_verdict() -> None:
     assert not smoke_verdict(stopped, "Traceback (most recent call last):\nKeyError: 'x'\n")[0]
     ok, why = smoke_verdict(_record(state="ERROR", exit_code=1), "ModuleNotFoundError: No module named 'foo'")
     assert not ok and "would also stop" in why
-
-
-def test_parallel_variants_and_waiting_for_a_gpu_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from kgpu import runs
-    from kgpu.config import Settings
-    from kgpu.errors import GpuSlotsBusyError
-
-    (tmp_path / "train.py").write_text("print('hi')\n")
-    settings = Settings(notebook="kgpu-demo")
-    prepared = runs.prepare(_Login(), tmp_path, tmp_path / "train.py", ["--epochs", "2"], 0, settings)  # type: ignore[arg-type]
-    prepared = runs.stage(_Login(), prepared, settings, lambda _m: None)  # type: ignore[arg-type]
-    a, b = runs.variant(prepared, ["--lr", "1e-3"]), runs.variant(prepared, ["--lr", "3e-4"])
-    assert a.run_id != b.run_id != prepared.run_id
-    assert _config_of(a.script)["args"] == ["--epochs", "2", "--lr", "1e-3"] and a.args == _config_of(a.script)["args"]
-    assert _config_of(b.script)["run_id"] == b.run_id and prepared.config["args"] == ["--epochs", "2"]
-
-    calls: list[str] = []
-
-    def fake_submit(kaggle: Any, store: Any, prep: Any, s: Any) -> str:
-        calls.append("try")
-        if len(calls) < 3:
-            raise GpuSlotsBusyError("busy")
-        return "record"
-
-    monkeypatch.setattr(runs, "submit", fake_submit)
-    waits: list[int] = []
-    assert runs.submit_when_free(None, None, a, settings, lambda: waits.append(1), poll_s=0) == "record"  # type: ignore[arg-type]
-    assert calls == ["try"] * 3 and waits == [1]  # told once, asked again until a session was free
-
-
-def test_parallel_argument_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from kgpu import cli
-    from kgpu.errors import UsageError
-
-    (tmp_path / "train.py").write_text("print(1)\n")
-    monkeypatch.chdir(tmp_path)
-    for argv, words in (
-        (["run", "train.py", "--parallel", "--lr 1"], "two or more"),
-        (["run", "train.py", "--parallel", "a", "--parallel", "b", "--chain", "2"], "--chain"),
-        (["run", "train.py", "--parallel", "a", "--parallel", "b", "--smoke"], "--smoke"),
-    ):
-        args = cli.build_parser().parse_args(argv)
-        args.script_args = []
-        with pytest.raises(UsageError, match=words):
-            cli.cmd_run(args)
 
 
 # -- the client's view of a GPU retry -----------------------------------------------------------------------------
@@ -701,8 +646,10 @@ def test_status_of_a_dead_attempt_shows_its_retry(
     monkeypatch.setattr(cli, "_connect", lambda rep: FakeClient({}, {6: "QUEUED"}))
     assert cli.main(["status", first.run_id, "--plain"]) == 0
     out = capsys.readouterr().out
-    assert "run: 20261221-010000-bbbb" in out and "state: QUEUED" in out and "gpu_attempt: 2 of 3" in out, out
-    assert "chain_stopped" not in out
+    assert "Run 2   ● waiting for a machine" in out and "2, after a session without GPUs" in out, out
+    assert cli.main(["runs", "2", "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert (shown["run"], shown["state"], shown["gpu_attempt"]) == ("20261221-010000-bbbb", "QUEUED", "2 of 3")
 
 
 def test_follow_links_names_why_a_run_was_not_queued_again(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

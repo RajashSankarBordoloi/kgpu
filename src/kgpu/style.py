@@ -26,6 +26,27 @@ def symbols(encoding: str | None) -> dict[str, str]:
     return SYMBOLS
 
 
+def say(lines: Iterable[Line]) -> None:
+    """To stdout, with colours if it is a terminal."""
+    from rich.console import Console
+    from rich.text import Text
+
+    console = Console(highlight=False)
+    for line in lines:
+        console.print(Text.assemble(*line), soft_wrap=True)
+
+
+def complain(message: str, *more: str) -> None:
+    """Something the user has to change: what is wrong, in red on a terminal, then what to do."""
+    from rich.console import Console
+    from rich.text import Text
+
+    console = Console(stderr=True, highlight=False)
+    console.print(Text.assemble(("kgpu: ", QUIET), (message, STYLES[BAD])), soft_wrap=True)
+    for line in more:
+        console.print(Text(line), soft_wrap=True)
+
+
 def wrapped(text: str, room: int) -> list[str]:
     """A word longer than the line (a link) stays whole, so it can be clicked and copied."""
     return textwrap.wrap(text, max(NARROWEST, room), break_long_words=False, break_on_hyphens=False) or [""]

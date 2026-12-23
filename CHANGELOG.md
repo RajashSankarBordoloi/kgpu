@@ -12,6 +12,9 @@ All notable changes to kgpu are recorded here. The format follows
   too, and the long ids still work.
 - `kgpu runs` shows when each run started, its script and settings, its result or the kind of error, its time and its
   GPU hours. Runs that ended since you last looked are brought up to date.
+- `kgpu try train.py` tests a script for free, without a GPU. It replaces `kgpu run --smoke`, which still works.
+- A mistake on the command line gets a way out: the nearest command or option, the right place for your script's own
+  arguments, or the script you probably meant.
 - `kgpu runs 12` shows one run: the command as you typed it, the error and the line of your code it came from, how busy
   the GPUs were, which files changed since the run before, and for a sweep its table and why experiments failed.
 
@@ -24,10 +27,18 @@ All notable changes to kgpu are recorded here. The format follows
 - New screens. A run starts with what runs where and the most it can cost. The live view shows how far it is, the GPU
   time used, each GPU and your metrics. The end says how it went, what it cost, where the results are and what to do
   next; a failure ends with its error and the line of your code. Advice such as "One GPU is idle" stays at the end.
+- `kgpu` and `kgpu --help` show the commands in groups, the everyday ones first. Rare options are listed apart.
+- `kgpu status` is now `kgpu runs 12`. The old name still works.
+- Options must be written in full: `--t 5` is no longer taken for `--time 5`.
 - What your program writes to stderr (progress bars, warnings) is no longer red.
 - Power, clocks and temperature left the live view. `kgpu runs 12` shows the highest temperature.
 - Plain output (`--plain`, pipes) ends with the same text instead of `key: value` lines. Scripts should use `--json`,
   whose fields stay and which now has `error` and `error_at`.
+
+### Removed
+
+- `kgpu run --parallel`. `kgpu sweep` runs experiments side by side for half the GPU hours. If each one needs both
+  GPUs, start them one by one with `kgpu run --detach`.
 
 ### Fixed
 

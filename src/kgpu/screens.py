@@ -225,7 +225,7 @@ def _next(record: RunRecord, result: Outcome, log: str) -> str:
 def _real_run(record: RunRecord) -> str:
     """The free test's command as a real run."""
     ours, dashes, theirs = (record.command or f"kgpu run {what(record)}").partition(" -- ")
-    return re.sub(r" --smoke\b| --time[ =]\S+", "", ours) + dashes + theirs
+    return re.sub(r" --smoke\b| --time[ =]\S+", "", ours).replace("kgpu try", "kgpu run", 1) + dashes + theirs
 
 
 def _results(store: RunStore, record: RunRecord) -> str:

@@ -193,6 +193,7 @@ def details(
         ("Values", "   ".join(f"{k} {_number(v)}" for k, v in values(log)[:VALUES_SHOWN])),
         ("Code", code_changes(store, record, numbers)),
         ("Chain", f"part {record.chain_index} of up to {record.chain_total}" if record.chain_total > 1 else ""),
+        ("Attempt", f"{record.gpu_attempt}, after a session without GPUs" if record.gpu_attempt > 1 else ""),
         ("Went on", f"as run {numbers[record.successor]}" if record.successor in numbers else ""),
         ("Advice", "\n".join(advice)),
         ("Results", shown_path(store, record)),

@@ -1,6 +1,6 @@
 """Train a small ResNet on CIFAR-10, set up the way that runs fastest on Kaggle's 2x T4 (written by `kgpu init`).
 
-    kgpu run train.py --smoke     check it on a free CPU session first (a few batches, no GPU quota)
+    kgpu try train.py             test it for free first, without a GPU (a few batches)
     kgpu run train.py             both GPUs: kgpu starts it with torchrun because it calls init_process_group
 
 As written it reached 93.7% test accuracy in 24 epochs, 3.3 minutes of training, 0.06 h of GPU quota (2x T4).
@@ -30,7 +30,7 @@ from torch.nn.parallel import DistributedDataParallel
 
 import kgpu
 
-SMOKE = os.environ.get("KGPU_SMOKE") == "1"  # set by `kgpu run --smoke`
+SMOKE = os.environ.get("KGPU_SMOKE") == "1"  # set by `kgpu try`
 EPOCHS = 1 if SMOKE else 24
 BATCH_PER_GPU = 64 if SMOKE else 256
 LR = 0.2  # peak of the one-cycle schedule, for the total batch of both GPUs

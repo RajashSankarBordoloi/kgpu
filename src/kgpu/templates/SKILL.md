@@ -13,8 +13,8 @@ kgpu packs the project folder, runs a script on Kaggle and brings the outputs ba
 ## Rules
 
 1. **Ask before spending GPU time.** Say what will run and the most it can cost: the `--time` value. Wait for a yes.
-   Free, without asking: `--smoke`, `--gpus 0`, `kgpu quota`, `kgpu status`, `kgpu runs`, `kgpu compare`.
-2. **Test for free first.** Run `kgpu run train.py --smoke` before the first GPU run and after every code change.
+   Free, without asking: `kgpu try`, `--gpus 0`, `kgpu quota`, `kgpu runs`, `kgpu compare`.
+2. **Test for free first.** Run `kgpu try train.py` before the first GPU run and after every code change.
 3. **Always set `--time`** on GPU runs, a little above what you expect. It is a hard limit on the cost.
 4. **Do not run `kgpu login` yourself.** It opens the user's browser. If a command exits with code 3, ask the user to
    run it. Never print or read the files in `~/.kaggle`.
@@ -25,15 +25,15 @@ kgpu packs the project folder, runs a script on Kaggle and brings the outputs ba
 
 ```
 kgpu quota                                            # hours left this week
-kgpu run train.py --smoke --plain                     # free check on a CPU session, at most 5 minutes
+kgpu try train.py --plain                             # free test without a GPU, at most 5 minutes
 kgpu run train.py --time 1h --detach --plain -- --epochs 5
-kgpu status --json                                    # the state, without waiting
+kgpu runs 12 --json                                   # the state of run 12, without waiting
 kgpu attach --plain                                   # follow it; when it is over: outputs and result
 ```
 
 - Arguments for the script go after `--`.
 - Use `--detach` for GPU runs. A run can wait in Kaggle's queue for minutes or hours, and following it blocks. Waiting
-  in the queue costs nothing. Check `kgpu status --json` now and then, not every few seconds.
+  in the queue costs nothing. Check `kgpu runs 12 --json` (with the run's own number) now and then, not every few seconds.
 - When `state` is `COMPLETE` or `ERROR`, run `kgpu attach --plain` once: it downloads the outputs to
   `outputs/<number>-<script>/` and prints how the run ended, the GPU hours used and, if it failed, the cause. `kgpu logs` prints the whole log again.
 - `kgpu runs` lists all runs with their number, result and cost; `kgpu runs 12` shows one, with the cause if it failed.
@@ -93,7 +93,7 @@ kgpu sweep --rest --time 1h --detach --plain          # only those that failed, 
 
 | Exit code | Meaning | What to do |
 |---|---|---|
-| 1 | the program failed on Kaggle | read the end of the log (`kgpu logs`), fix it, `--smoke` again |
+| 1 | the program failed on Kaggle | read the end of the log (`kgpu logs`), fix it, `kgpu try` again |
 | 2 | wrong usage | the message says how to fix it |
 | 3 | not logged in | ask the user to run `kgpu login` |
 | 4 | not enough quota | tell the user when it resets (`kgpu quota`) |

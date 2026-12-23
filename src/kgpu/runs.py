@@ -26,7 +26,7 @@ from typing import Any, TextIO
 
 from kgpu import __version__
 from kgpu.config import Settings
-from kgpu.errors import GpuSlotsBusyError, KgpuError, QuotaError, UsageError
+from kgpu.errors import KgpuError, QuotaError, UsageError
 from kgpu.events import Event, parse_event
 from kgpu.files import atomic_write_text, locked, replace_file
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
@@ -56,10 +56,12 @@ QUEUE_NOTICE_EVERY_S = 120.0
 AS_READ = "_as_read"  # on a record in use, not saved: its fields when it was read, to know what changed since
 OLD_PART_S = 24 * 3600.0  # a log part this old belongs to a command that was killed: a run lasts 12 h at most
 INPUTS_CACHE = "inputs.json"  # in the state dir: file hashes and what each dataset holds (inputs.HashCache)
-SMOKE_TIME_S = 300  # a --smoke run's default time limit: long enough to import, load data and take some steps
+SMOKE_TIME_S = (
+    300  # a free test's (`kgpu try`) default time limit: long enough to import, load data and take some steps
+)
 
 # What Kaggle's CPU image raises at a script's first GPU-only step (seen there 2026-12-19; its torch is CPU-only).
-# A --smoke run that stops on one of these got through everything before that step.
+# A free test that stops on one of these got through everything before that step.
 GPU_ONLY_ERRORS = (
     "Torch not compiled with CUDA enabled",  # .cuda(), device="cuda"
     "environment variable RANK expected, but not set",  # init_process_group outside torchrun
@@ -117,7 +119,7 @@ class RunRecord:
     gpu_retries: int = 0  # re-queues this run may make (the job's gpu_retry.max)
     no_gpu: dict[str, Any] | None = None  # the job's `no_gpu` event when it stopped for missing GPUs
     image: str | None = None  # Kaggle image digest the session ran on
-    smoke: bool = False  # a --smoke check (free CPU, short time limit)
+    smoke: bool = False  # a free test (`kgpu try`): no GPU, short
     log_read: bool = False
     output_files: int | None = None  # what the session saved, from its `done` event
     output_bytes: int | None = None  # the whole log of the ended session has been read (no more events to come)
@@ -406,7 +408,7 @@ def prepare(
         if module:
             raise UsageError("A sweep runs a script, not a module.", "Use kgpu run -m for a single module run.")
         if smoke or chain > 1:
-            raise UsageError("A sweep is one session with several experiments: leave out --smoke and --chain.")
+            raise UsageError("A sweep is one session with several experiments: leave out --chain.")
         if gpus == 1:
             raise UsageError("A sweep gives each experiment one GPU of the session.", "Use --gpus 2 (default) or 0.")
         entry = root / sweep.script
@@ -535,16 +537,16 @@ def _script(config: dict[str, Any], bundle: Bundle) -> str:
 
 
 def smoke_verdict(record: RunRecord, log_text: str) -> tuple[bool, str]:
-    """Whether a --smoke run found the script ready for a GPU run, and why, in words."""
+    """Whether a free test found the script ready for a GPU run, and why, in words."""
     took = next((h.get("seconds") for h in reversed(record.history) if h.get("what") == "done"), None)
     after = f" after {took:.0f} s" if isinstance(took, int | float) else ""
     if record.state == "COMPLETE" and record.exit_code == 0:
         if record.time_limit_reached:
-            return True, f"ran{after} without an error until the smoke time limit stopped it"
+            return True, f"ran{after} without an error until the test's time limit stopped it"
         return True, f"finished on CPU without an error{after}"
     if record.deadline_signal_sent and "Traceback (most recent call last)" not in log_text:
         return True, (
-            f"ran{after} without an error until the smoke time limit stopped it (it did not finish: "
+            f"ran{after} without an error until the test's time limit stopped it (it did not finish: "
             "give it longer with --time if you want to see it end)"
         )
     hit = next((e for e in GPU_ONLY_ERRORS if e in log_text), None)
@@ -602,41 +604,6 @@ def check_quota(kaggle: Kaggle, prepared: Prepared, settings: Settings, runs: in
         )
         prepared.warnings.append(f"{what} is more than the {left / 3600:.1f} h of GPU quota left.")
     return quota.used.total_seconds(), left
-
-
-GPU_SLOT_POLL_S = 30.0  # how often a waiting --parallel run asks Kaggle again for a free GPU session
-
-
-def variant(prepared: Prepared, extra_args: list[str]) -> Prepared:
-    """One run of a --parallel set: the staged run with its own id and extra script arguments."""
-    run_id = new_run_id()
-    args = [*prepared.args, *extra_args]
-    config = {**prepared.config, "run_id": run_id, "args": args}
-    if "gpu_retry" in config:  # side by side, both GPU sessions may be busy: Kaggle would refuse the re-queue push
-        config["gpu_retry"] = {**config["gpu_retry"], "max": 0}
-        config.pop("push", None)
-    return replace(prepared, run_id=run_id, args=args, config=config, script=_script(config, prepared.bundle))
-
-
-def submit_when_free(
-    kaggle: Kaggle,
-    store: RunStore,
-    prepared: Prepared,
-    settings: Settings,
-    on_wait: Callable[[], None],
-    poll_s: float = GPU_SLOT_POLL_S,
-) -> RunRecord:
-    """Submit, and while Kaggle answers that both GPU sessions are in use, wait and ask again: Kaggle refuses
-    a third GPU session outright instead of queueing it."""
-    waited = False
-    while True:
-        try:
-            return submit(kaggle, store, prepared, settings)
-        except GpuSlotsBusyError:
-            if not waited:
-                on_wait()
-                waited = True
-            time.sleep(poll_s)
 
 
 def submit(

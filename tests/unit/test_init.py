@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from kgpu import cli
+from kgpu import cli, parser
 from kgpu.config import Settings, load_settings, settings_template
 from kgpu.launch import plan_launch
 from kgpu.lint import lint
@@ -20,7 +20,7 @@ def test_settings_template_lists_every_setting_and_loads_when_uncommented(tmp_pa
 
 
 def _init(folder: Path) -> None:
-    args = cli.build_parser().parse_args(["init", str(folder), "--plain"])
+    args = parser.parse(["init", str(folder), "--plain"])
     assert cli.cmd_init(args) == 0
 
 

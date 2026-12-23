@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import math
 import sys
-import threading
 import time
 from collections import deque
 from collections.abc import Iterable
@@ -25,7 +24,6 @@ from kgpu.redact import redact
 from kgpu.style import EMPTY, LIVE, PARTLY, QUIET, STYLES, Line
 from kgpu.sweep_status import SweepStatus
 
-_print_lock = threading.Lock()  # --parallel: several runs' reporters print from their own threads
 PLAIN_SAMPLE_EVERY_S = 30.0  # plain mode prints one GPU summary line this often (live view shows every sample)
 
 
@@ -173,14 +171,11 @@ def as_shown(text: str) -> str | None:
 
 
 class PlainReporter:
-    """`prefix` marks every line with its run when several are followed at once (--parallel)."""
-
     width = None  # whole lines: other programs and log files cut them where they like
 
-    def __init__(self, out: TextIO | None = None, err: TextIO | None = None, prefix: str = "") -> None:
+    def __init__(self, out: TextIO | None = None, err: TextIO | None = None) -> None:
         self.out = out or sys.stdout
         self.err = err or sys.stderr
-        self.prefix = prefix
         self.marks = style.symbols(getattr(self.out, "encoding", None))
         self._number = 0
         self._memory: dict[int, float] = {}  # each GPU's memory in MiB
@@ -190,8 +185,7 @@ class PlainReporter:
         self._sweep = SweepStatus()
 
     def _print(self, text: str, stream: TextIO) -> None:
-        with _print_lock:
-            print(self.prefix + text, file=stream, flush=True)
+        print(text, file=stream, flush=True)
 
     def info(self, message: str) -> None:
         self._print(f"kgpu: {redact(message)}", self.err)
@@ -268,14 +262,12 @@ class PlainReporter:
 
 
 class JsonReporter:
-    """One JSON object per line on stdout: {"kind": "info"|"warn"|"log"|"event"|"alert"|"result", ...}.
-    `tags` are added to every record (--parallel: which run it belongs to)."""
+    """One JSON object per line on stdout: {"kind": "info"|"warn"|"log"|"event"|"alert"|"result", ...}."""
 
     width = None
 
-    def __init__(self, out: TextIO | None = None, tags: dict[str, Any] | None = None) -> None:
+    def __init__(self, out: TextIO | None = None) -> None:
         self.out = out or sys.stdout
-        self.tags = tags or {}
         self.marks = style.SYMBOLS
         self._diagnoser = Diagnoser()
         self._progress = Progress()
@@ -283,8 +275,7 @@ class JsonReporter:
         self._last_progress = -math.inf
 
     def _emit(self, record: dict[str, Any]) -> None:
-        with _print_lock:
-            print(redact(json.dumps(_json_safe({**record, **self.tags}), default=str)), file=self.out, flush=True)
+        print(redact(json.dumps(_json_safe(record), default=str)), file=self.out, flush=True)
 
     def info(self, message: str) -> None:
         self._emit({"kind": "info", "message": message})

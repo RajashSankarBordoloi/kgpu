@@ -63,7 +63,7 @@ class Env:
     OUTPUT_DIR = "KGPU_OUTPUT_DIR"  # where saved outputs go (also the working directory)
     DATA = "KGPU_DATA"  # mount path of the first --data input, if any
     INPUTS = "KGPU_INPUTS"  # JSON {name: mount path} of every --data input
-    SMOKE = "KGPU_SMOKE"  # "1" in a --smoke run (free CPU, short): code may shorten its work when set
+    SMOKE = "KGPU_SMOKE"  # "1" in a free test (`kgpu try`: no GPU, short): code may shorten its work when set
     USAGE_DIR = "KGPU_USAGE_DIR"  # where job/usage.py writes its counts (unset: it counts nothing)
     RESUME_DIR = "KGPU_RESUME_DIR"  # outputs of the previous run in a chain, for kgpu.Checkpointer.load_latest
 

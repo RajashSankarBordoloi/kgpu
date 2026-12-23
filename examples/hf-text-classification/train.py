@@ -1,6 +1,6 @@
 """Fine-tune DistilBERT on IMDB movie reviews (positive/negative) with the Hugging Face Trainer: a kgpu example.
 
-    kgpu run train.py --smoke     a few steps on a free CPU session
+    kgpu try train.py             a few steps on a free CPU session
     kgpu run train.py             kgpu sees the Trainer and starts it with torchrun on both GPUs, so the Trainer
                                   uses DistributedDataParallel (started with plain python it would fall back to the
                                   slower nn.DataParallel)
@@ -29,7 +29,7 @@ from transformers import (
 
 import kgpu
 
-SMOKE = os.environ.get("KGPU_SMOKE") == "1"  # set by `kgpu run --smoke`
+SMOKE = os.environ.get("KGPU_SMOKE") == "1"  # set by `kgpu try`
 MODEL = "distilbert-base-uncased"
 TRAIN_SIZE, TEST_SIZE = (64, 64) if SMOKE else (20_000, 5_000)
 

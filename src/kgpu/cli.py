@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import difflib
 import logging
 import os
-import shlex
 import sys
-import threading
 import time
 import traceback
 from collections.abc import Callable, Sequence
@@ -17,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kgpu import __version__, style
+from kgpu import __version__, parser, style
 from kgpu.config import Settings, default_warn_margin, load_settings, parse_duration
 from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter
 from kgpu.errors import EXIT_DETACHED, EXIT_NO_GPU, KgpuError, QuotaError, UsageError
@@ -32,23 +31,6 @@ if TYPE_CHECKING:  # the commands import it when they need it
     from kgpu.runs import Prepared, RunRecord, RunStore
 
 INLINE_HINT_BYTES = 512 * 1024  # a bundle this large may go up as a dataset: check quota before uploading it
-
-RUN_HELP = "the run's number, see `kgpu runs`"
-
-EXAMPLES = """examples:
-  kgpu run train.py                 pack this project, run train.py on Kaggle's 2x T4, stream logs, fetch outputs
-  kgpu run train.py -- --epochs 5   arguments after -- go to your script
-  kgpu run prep.py --gpus 0         run on a free CPU session (no GPU quota used)
-  kgpu run train.py --smoke         quick check on a free CPU session before spending GPU time
-  kgpu run train.py --detach        start it and return; follow later with `kgpu attach`
-  kgpu run train.py --chain 3       past 12 h: each run resumes from the last kgpu.Checkpointer checkpoint
-  kgpu run train.py --data ./data   upload ./data once (private dataset); the job reads it at $KGPU_DATA
-  kgpu run train.py --pull "*.pt"   download only the .pt outputs (and kgpu's own small files)
-  kgpu run train.py --parallel "--lr 1e-3" --parallel "--lr 3e-4"   two runs side by side
-  kgpu runs                         list this project's runs
-  kgpu stop                         cancel the latest run
-"""
-
 
 # -- helpers ------------------------------------------------------------------------------------------------------
 
@@ -305,9 +287,8 @@ def _slow_code(root: Path, prepared: Prepared, settings: Settings) -> list[str]:
     return found
 
 
-def _not_sent(root: Path, prepared: Prepared, settings: Settings, variants: Sequence[str] = ()) -> list[str]:
-    """Before a run or sweep, on CPU too: git-ignored files that the script seems to need.
-    `variants`: the extra arguments of each --parallel run."""
+def _not_sent(root: Path, prepared: Prepared, settings: Settings) -> list[str]:
+    """Before a run or sweep, on CPU too: git-ignored files that the script seems to need."""
     if not settings.lint:
         return []
     from kgpu.not_sent import find_not_sent
@@ -316,7 +297,6 @@ def _not_sent(root: Path, prepared: Prepared, settings: Settings, variants: Sequ
     script_args = [
         *prepared.args,
         *(arg for experiment in experiments for arg in experiment["args"]),
-        *(arg for text in variants for arg in shlex.split(text)),
     ]
     folders = tuple(Path(i.ref) for i in prepared.inputs if i.kind == "local")
     found = find_not_sent(root, prepared.bundle.files, prepared.entry, script_args, folders)
@@ -324,13 +304,13 @@ def _not_sent(root: Path, prepared: Prepared, settings: Settings, variants: Sequ
 
 
 def _check_project(
-    rep: Reporter, root: Path, prepared: Prepared, settings: Settings, variants: Sequence[str] = ()
+    rep: Reporter, root: Path, prepared: Prepared, settings: Settings
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """What the job installs, and what kgpu noticed in the code. Programs (--json) get it at once."""
     from kgpu import runs
 
     installs = runs.install_notes(root, settings)
-    noticed = [*_not_sent(root, prepared, settings, variants), *_slow_code(root, prepared, settings)]
+    noticed = [*_not_sent(root, prepared, settings), *_slow_code(root, prepared, settings)]
     if noticed:
         noticed[-1] += "\n(lint = false in kgpu.toml turns these checks off)"
     if isinstance(rep, JsonReporter):
@@ -344,9 +324,31 @@ def _check_project(
     return installs, noticed
 
 
+def cmd_try(args: argparse.Namespace) -> int:
+    """The same as a run, but short and without a GPU. Options that make no sense then are left out, and said."""
+    options = {"--gpus": args.gpus, "--chain": args.chain > 1, "--detach": args.detach}
+    if ignored := [name for name, given in options.items() if given]:
+        _reporter(args).info(f"a free test is one short run without a GPU: {', '.join(ignored)} left out")
+    args.smoke, args.parallel, args.gpus, args.chain, args.detach = True, None, None, 1, False
+    return cmd_run(args)
+
+
+def _similar_scripts(path: Path) -> str:
+    """Scripts here that could be meant: the same name in another folder, or a similar name."""
+    here = [p for pattern in ("*.py", "*.ipynb", "*/*.py", "*/*.ipynb") for p in sorted(Path().glob(pattern))]
+    near = [p for p in here if p.name == path.name]
+    near = near or [p for p in here if difflib.get_close_matches(p.name, [path.name], cutoff=0.7)]
+    return f"Did you mean {near[0].as_posix()}?" if near else "Give the script's path, for example: kgpu run train.py"
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from kgpu import runs
 
+    if args.parallel:
+        raise UsageError(
+            "--parallel is gone: `kgpu sweep` runs experiments side by side for half the GPU hours.",
+            "If each one needs both GPUs, start them one by one with `kgpu run --detach`.",
+        )
     rep = _reporter(args)
     overrides: dict[str, Any] = {}
     if args.time:
@@ -360,23 +362,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     root, settings = _project(args, overrides)
     entry = None if args.module else Path(args.path)
     if entry is not None and not entry.is_file():
-        raise UsageError(f"{args.path} is not a file.", "Usage: kgpu run train.py [-- script args]")
+        raise UsageError(f"There is no file {args.path} here.", _similar_scripts(Path(args.path)))
     if args.chain < 1:
         raise UsageError("--chain must be at least 1.")
-    if args.parallel and (args.chain > 1 or args.smoke):
-        raise UsageError(
-            "--parallel cannot be combined with --chain or --smoke.",
-            "A chain's hand-off briefly needs both of Kaggle's GPU sessions.",
-        )
-    if args.parallel and len(args.parallel) < 2:
-        raise UsageError(
-            '--parallel needs two or more argument sets, e.g. --parallel "--lr 1e-3" --parallel "--lr 3e-4"'
-        )
     if args.smoke:
         if args.chain > 1 or args.detach:
-            raise UsageError("--smoke is a quick attached check; leave out --chain and --detach.")
+            raise UsageError("--smoke is a short free test; leave out --chain and --detach.")
         if args.gpus not in (None, 0):
-            raise UsageError("--smoke runs on a free CPU session; leave out --gpus.")
+            raise UsageError("--smoke tests without a GPU; leave out --gpus.")
         if not args.time:
             settings = replace(settings, time_limit_s=runs.SMOKE_TIME_S,
                                warn_margin_s=default_warn_margin(runs.SMOKE_TIME_S))  # fmt: skip
@@ -396,23 +389,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         module=args.module,
         launch=None if args.smoke else args.launch,
     )
-    installs, noticed = _check_project(rep, root, prepared, settings, args.parallel or ())
-    count = len(args.parallel or [None])
-    if prepared.inputs or prepared.bundle.raw_bytes > INLINE_HINT_BYTES or count > 1:
-        runs.check_quota(kaggle, prepared, settings, count)  # before any upload: a refused run should not upload
+    installs, noticed = _check_project(rep, root, prepared, settings)
+    if prepared.inputs or prepared.bundle.raw_bytes > INLINE_HINT_BYTES:
+        runs.check_quota(kaggle, prepared, settings)  # before any upload: a refused run should not upload
     prepared = runs.stage(kaggle, prepared, settings, rep.info)
     store = runs.RunStore(root, settings)
     store.command = args.typed
-    if args.parallel:
-        if not isinstance(rep, JsonReporter):
-            for text in noticed:
-                rep.warn(text)
-        return _run_parallel(args, kaggle, store, prepared, rep, root, settings)
     first = prepared.plan.gpu and not store.all()
     record = runs.submit(kaggle, store, prepared, settings)
     _show_start(rep, store, prepared, record, settings, installs, noticed)
     if first:
-        rep.info("tip: `kgpu run --smoke` tests a script for free before it spends GPU time")
+        rep.info("tip: `kgpu try` tests a script for free before it costs GPU time")
     if args.detach:
         _started_detached(rep, store, record)
         return 0
@@ -422,7 +409,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             return code
         ok, why = runs.smoke_verdict(record, store.read_log(record.run_id))
         if isinstance(rep, JsonReporter):
-            (rep.info if ok else rep.warn)(f"smoke check {'passed' if ok else 'FAILED'}: {why}")
+            (rep.info if ok else rep.warn)(f"free test {'passed' if ok else 'FAILED'}: {why}")
         return 0 if ok else 1
     return _follow_chain(kaggle, store, record, rep, root, settings, prepared)
 
@@ -432,71 +419,6 @@ def _started_detached(rep: Reporter, store: RunStore, record: RunRecord) -> None
         rep.result({**_named(rep, store, record), "notebook": record.ref.url, "version": record.version})
     else:
         _say_goodbye(rep, store, record, result=True)
-
-
-def _run_parallel(
-    args: argparse.Namespace, kaggle: Kaggle, store: Any, prepared: Any, rep: Reporter, root: Path, settings: Settings
-) -> int:
-    """Run the same code once per --parallel argument set, side by side. Each run is followed in its own thread
-    and labelled [1], [2], ... (the live panel shows one run, so plain lines are used). Kaggle runs at most two
-    GPU sessions per account and refuses a third, so a third run waits here until a session ends."""
-    from kgpu import runs
-    from kgpu.auth import load_credentials
-
-    for warning in prepared.warnings:
-        rep.warn(warning)
-    variants = [runs.variant(prepared, shlex.split(text)) for text in args.parallel]
-    records: list[Any] = []
-    results: dict[int, int] = {}
-    threads: list[threading.Thread] = []
-
-    def follow(index: int, record: Any) -> None:
-        tag = f"[{index}] "
-        own: Reporter = JsonReporter(tags={"parallel": index}) if args.json else PlainReporter(prefix=tag)
-        try:  # one Kaggle client per thread: nothing shared between the followers
-            code, _dest = _follow_to_end(Kaggle(load_credentials()), store, record, own, root, settings)
-        except KgpuError as exc:
-            own.warn(f"{exc.message}" + (f" ({exc.hint})" if exc.hint else ""))
-            code = 1
-        results[index] = code
-
-    try:
-        for index, (text, variant) in enumerate(zip(args.parallel, variants, strict=True), start=1):
-
-            def waiting(index: int = index) -> None:
-                rep.info(f"[{index}] waiting for a free GPU session (Kaggle allows 2 at once); asking every "
-                         f"{runs.GPU_SLOT_POLL_S:.0f} s")  # fmt: skip
-
-            record = runs.submit_when_free(kaggle, store, variant, settings, waiting)
-            records.append(record)
-            rep.info(f"[{index}] run {store.number(record.run_id)}: version {record.version} queued (args: {text})")
-            if not args.detach:
-                thread = threading.Thread(target=follow, args=(index, record), daemon=True)
-                thread.start()
-                threads.append(thread)
-        if args.detach:
-            rep.result({f"run_{i}": r.run_id for i, r in enumerate(records, start=1)})
-            return 0
-        while any(t.is_alive() for t in threads):
-            for thread in threads:
-                thread.join(timeout=0.5)
-    except KeyboardInterrupt:
-        rep.close()
-        started = " ".join(r.run_id for r in records)
-        rep.info(f"detached. Started runs keep running on Kaggle: {started or 'none'}")
-        if len(records) < len(variants):
-            rep.info(f"{len(variants) - len(records)} run(s) were not started")
-        return EXIT_DETACHED
-    finals = [store.find(record.run_id) for record in records]
-    total = runs.total_gpu_time(finals)
-    summary: dict[str, Any] = {}
-    for index, final in enumerate(finals, start=1):
-        summary[f"[{index}]"] = (
-            f"run {store.number(final.run_id)}  {final.state}  exit {final.exit_code}  args: {args.parallel[index - 1]}"
-        )
-    summary["parallel_gpu_quota_used"] = _fmt_hours(total) if total else None
-    rep.result(summary)
-    return 0 if all(code == 0 for code in results.values()) and len(results) == len(variants) else 1
 
 
 def cmd_sweep(args: argparse.Namespace) -> int:
@@ -819,13 +741,13 @@ def _show_run(rep: Reporter, root: Path, store: RunStore, record: RunRecord) -> 
 def _look_again(rep: Reporter, store: RunStore, records: list[RunRecord]) -> Kaggle | None:
     """Bring runs that had not ended up to date. Without a connection, what is known is still shown."""
     from kgpu import runs
-    from kgpu.auth import load_credentials
 
     unsure = [r for r in records if not r.finished or r.may_have_successor or (r.exit_code is None and not r.log_read)]
     if not unsure:
         return None
     try:
-        kaggle = Kaggle(load_credentials())
+        kaggle = _connect(rep)
+        rep.busy("asking Kaggle about runs that had not ended")
         problems = runs.bring_up_to_date(kaggle, store, unsure)
     except KgpuError as exc:
         rep.warn(f"showing what was known before: {exc.message}")
@@ -846,6 +768,7 @@ def _hours_left(kaggle: Kaggle | None) -> str:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    """Until 0.7.0 the way to look at one run. It still works, for the scripts that use it."""
     from kgpu import runs
 
     rep = _reporter(args)
@@ -853,11 +776,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     store = runs.RunStore(root, settings)
     record = store.find(args.run)
     if not record.finished or record.successor or record.may_have_successor:
-        kaggle = _connect(rep)
-        record = runs.latest_link(kaggle, store, record)
-        runs.refresh_state(kaggle, store, record)
-    rep.result(_status(store, record))
-    return 0
+        record = runs.latest_link(_connect(rep), store, record)
+    code = _show_run(rep, root, store, record)
+    if not isinstance(rep, JsonReporter):
+        rep.info(f"`kgpu status` is now `kgpu runs {store.number(record.run_id)}`; `kgpu runs` shows all")
+    return code
 
 
 def _status(store: RunStore, record: RunRecord) -> dict[str, Any]:
@@ -869,6 +792,7 @@ def _status(store: RunStore, record: RunRecord) -> dict[str, Any]:
         "chain": f"run {record.chain_index} of up to {record.chain_total}" if record.chain_total > 1 else None,
         "chain_stopped": None if handoff.get("retry") else handoff.get("reason"),
         "gpu_attempt": f"{record.gpu_attempt} of {record.gpu_retries + 1}" if retried else None,
+        "went_on_as": store.numbers().get(record.successor or ""),
         "no_gpu": "Kaggle started this session without its GPUs; the program did not run" if record.no_gpu else None,
         "not_queued_again": handoff.get("reason") if handoff.get("retry") else None,
         "state": record.state,
@@ -1020,7 +944,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             lead = "\n" if present and present[-1].strip() else ""
             fh.write(lead + "# kgpu: run records and downloaded outputs\n" + "\n".join(missing) + "\n")
         written.append(".gitignore")
-    rep.result({"wrote": ", ".join(written) or "nothing", "next": "kgpu run train.py --smoke, then kgpu run train.py"})
+    rep.result({"wrote": ", ".join(written) or "nothing", "next": "kgpu try train.py, then kgpu run train.py"})
     return 0
 
 
@@ -1187,139 +1111,6 @@ def _issues_url() -> str:
 # -- parser -------------------------------------------------------------------------------------------------------
 
 
-def build_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--json", action="store_true", help="machine-readable output, one JSON object per line")
-    common.add_argument("--plain", action="store_true", help="plain text lines instead of the live view")
-    common.add_argument("--debug", action="store_true", help="show network calls and full error details")
-
-    p = argparse.ArgumentParser(
-        prog="kgpu",
-        description="Run your Python training code on Kaggle's free GPUs from the terminal.",
-        epilog=EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("--version", action="version", version=f"kgpu {__version__}")
-    sub = p.add_subparsers(dest="command", metavar="COMMAND", required=True)
-
-    def add(name: str, func: Callable[[argparse.Namespace], int], help_text: str) -> argparse.ArgumentParser:
-        sp = sub.add_parser(name, parents=[common], help=help_text, description=help_text)
-        sp.set_defaults(func=func)
-        return sp
-
-    sp = add("login", cmd_login, "log in to Kaggle (uses Kaggle's own sign-in)")
-    sp.add_argument("--no-browser", action="store_true", help="print the sign-in URL instead of opening a browser")
-    sp = add("guide", cmd_guide, "print a guide that teaches AI coding assistants to use kgpu well")
-    sp.add_argument("--save", metavar="FOLDER", help="write it to FOLDER/kgpu/SKILL.md, e.g. .agents/skills")
-    sp.add_argument("--replace", action="store_true", help="with --save: write over a different version")
-    add("doctor", cmd_doctor, "check login, quota and terminal setup")
-    add("quota", cmd_quota, "show this week's GPU quota")
-
-    sp = add("run", cmd_run, "run a script on Kaggle and stream its output")
-    program = sp.add_mutually_exclusive_group(required=True)
-    program.add_argument("path", nargs="?", help="the script or notebook to run (inside this project)")
-    program.add_argument("-m", "--module", metavar="MODULE", help="run a module, like python -m (e.g. -m pkg.train)")
-    sp.add_argument("--gpus", type=int, choices=(0, 1, 2), help="0 = CPU session, 1 or 2 (default: automatic)")
-    sp.add_argument(
-        "--launch",
-        choices=("python", "torchrun"),
-        help="start one process (python) or one per GPU (torchrun) instead of the automatic choice",
-    )
-    sp.add_argument("--time", help="Kaggle-side time limit, e.g. 2h or 45m (default 12h, Kaggle's maximum)")
-    sp.add_argument("--detach", action="store_true", help="start the run and return immediately")
-    sp.add_argument(
-        "--chain",
-        type=int,
-        default=1,
-        metavar="N",
-        help="up to N runs in a row: when a run stops at its time limit, its job starts the next, which resumes "
-        "from the checkpoint (works with --detach; needs internet in the job)",
-    )
-    sp.add_argument("--no-internet", action="store_true", help="run without internet access")
-    _add_output_options(sp)
-    sp.add_argument(
-        "--secret",
-        action="append",
-        metavar="NAME",
-        help="a Kaggle Secret to pass to the program as an environment variable (repeatable; attach it to the "
-        "notebook once on kaggle.com: Edit, Add-ons > Secrets)",
-    )
-    sp.add_argument(
-        "--parallel",
-        action="append",
-        metavar="ARGS",
-        help='run once per ARGS side by side, e.g. --parallel "--lr 1e-3" --parallel "--lr 3e-4" (each is added '
-        "after the script arguments; Kaggle runs 2 GPU sessions at once, more wait for a free one)",
-    )
-    sp.add_argument(
-        "--smoke",
-        action="store_true",
-        help="check the script on a free CPU session first (5 min unless --time; KGPU_SMOKE=1 is set): catches "
-        "import errors, missing files and wrong paths without spending GPU quota",
-    )
-    sp.add_argument(
-        "--data",
-        action="append",
-        metavar="INPUT",
-        help="input to mount (repeatable): a local folder (uploaded once as a private dataset, again only when it "
-        "changes), owner/dataset, competition:<slug>, or model:<owner>/<model>/<framework>/<variation>[/<version>]. "
-        "The job finds it via KGPU_DATA (first input) and KGPU_INPUTS (all, as JSON)",
-    )
-
-    sp = add("compare", cmd_compare, "show the results of a sweep's experiments, or of several runs, in one table")
-    sp.add_argument("runs", nargs="*", metavar="run", help="run numbers (default: this project's newest sweep)")
-    sp.add_argument("--file", default="sweep.toml", help="where [result] says what to rank by (default: sweep.toml)")
-    sp = add(
-        "sweep",
-        cmd_sweep,
-        "run a list of experiments of one script in one Kaggle 2x T4 session, one on each T4 at a time",
-    )
-    sp.add_argument("path", nargs="?", default="sweep.toml", help="the sweep file (default: sweep.toml)")
-    sp.add_argument(
-        "--rest",
-        action="store_true",
-        help="continue the newest sweep: run only experiments that failed, were stopped, never ran or are new",
-    )
-    sp.add_argument(
-        "--allow-changes",
-        action="store_true",
-        help="with --rest: continue although project files changed since (e.g. a fixed bug)",
-    )
-    sp.add_argument("--gpus", type=int, choices=(0, 2), help="0 = CPU session; 2 = one T4 per experiment (default)")
-    sp.add_argument("--time", help="Kaggle-side time limit for the session, e.g. 2h (default and maximum 12 h)")
-    sp.add_argument("--detach", action="store_true", help="start the session and return immediately")
-    sp.add_argument("--no-internet", action="store_true", help="run without internet access")
-    sp.add_argument("--data", action="append", metavar="INPUT", help="input to mount for both experiments (repeatable)")
-    sp.add_argument(
-        "--secret", action="append", metavar="NAME", help="a Kaggle Secret for both experiments (repeatable)"
-    )
-    _add_output_options(sp)
-    for name, func, text in (
-        ("attach", cmd_attach, "follow a running job (latest if RUN is omitted)"),
-        ("status", cmd_status, "show a run's state (latest if RUN is omitted)"),
-        ("logs", cmd_logs, "print a run's full log"),
-        ("pull", cmd_pull, "download a run's outputs again"),
-    ):
-        sp = add(name, func, text)
-        sp.add_argument("run", nargs="?", help=f"{RUN_HELP} (default: latest)")
-        if name in ("attach", "pull"):
-            _add_output_options(sp)
-    sp = add("stop", cmd_stop, "cancel a run on Kaggle")
-    sp.add_argument("run", nargs="?", help=f"{RUN_HELP} (default: latest)")
-    sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
-    sp = add("runs", cmd_runs, "all runs of this project, or one in detail: kgpu runs 12")
-    sp.add_argument("run", nargs="?", help=RUN_HELP)
-    sp.add_argument("--all", action="store_true", help="every run, not only the newest ones")
-    sp = add("shell", cmd_shell, "open a terminal on a Kaggle machine (uses quota while open)")
-    sp.add_argument("--gpus", type=int, choices=(0, 2), default=2, help="2: GPU T4 x2 (default); 0: CPU, no quota")
-    sp = add("init", cmd_init, "write a commented kgpu.toml and a fast, checkpointing train.py template")
-    sp.add_argument("folder", nargs="?", default=".", help="project folder (default: the current one)")
-    sp = add("clean", cmd_clean, "delete this project's notebook and uploaded datasets from Kaggle (asks first)")
-    sp.add_argument("--all", action="store_true", help="every kgpu-... notebook and dataset in the account")
-    sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
-    return p
-
-
 def _close_panel() -> None:
     if RichReporter.open is not None:
         RichReporter.open.close()
@@ -1330,28 +1121,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
             reconfigure(errors="replace")
-    # Everything after the first "--" belongs to the user's script, untouched; kgpu parses only what comes before.
-    # (argparse REMAINDER would also swallow kgpu's own options written after the script path.)
-    argv = list(sys.argv[1:] if argv is None else argv)
-    typed = " ".join(["kgpu", *(f'"{a}"' if not a or any(c.isspace() for c in a) else a for a in argv)])
-    script_args: list[str] = []
-    if "--" in argv:
-        cut = argv.index("--")
-        argv, script_args = argv[:cut], argv[cut + 1 :]
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    if script_args and args.command != "run":
-        parser.error("arguments after -- are only for `kgpu run`")
-    args.script_args, args.typed = script_args, typed
+    args = parser.parse(sys.argv[1:] if argv is None else argv)
     if args.debug:
         _enable_debug_logging()
     try:
-        return int(args.func(args))
+        command: Callable[[argparse.Namespace], int] = globals()[f"cmd_{args.command}"]
+        return command(args)
     except KgpuError as exc:
         _close_panel()
-        print(f"kgpu: error: {redact(exc.message)}", file=sys.stderr)
-        if exc.hint:
-            print(f"kgpu: next: {redact(exc.hint)}", file=sys.stderr)
+        style.complain(redact(exc.message), *([redact(exc.hint)] if exc.hint else []))
         if args.debug:
             print(redact(traceback.format_exc()), file=sys.stderr)
         return exc.exit_code
@@ -1361,8 +1139,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_DETACHED
     except Exception as exc:
         _close_panel()
-        print(f"kgpu: unexpected error: {redact(f'{type(exc).__name__}: {exc}')}", file=sys.stderr)
-        print(f"kgpu: next: run again with --debug and report it at {_issues_url()}", file=sys.stderr)
+        style.complain(
+            f"unexpected error: {redact(f'{type(exc).__name__}: {exc}')}",
+            f"Run it again with --debug and report it at {_issues_url()}",
+        )
         if args.debug:
             print(redact(traceback.format_exc()), file=sys.stderr)
         return 1

@@ -261,7 +261,6 @@ def test_run_passes_the_chosen_launch_to_the_job(
     [
         (["run", "train.py", "--gpus", "0"], "data/a.csv"),  # a free CPU session would fail as well
         (["run", "train.py", "--", "--weights", "w.pt"], "data/a.csv and 1 more file"),
-        (["run", "train.py", "--parallel", "--weights w.pt", "--parallel", "--lr 1"], "data/a.csv and 1 more file"),
         (["sweep"], "data/a.csv"),
     ],
 )

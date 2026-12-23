@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from kgpu import cli, errors
+from kgpu import cli, errors, parser
 from kgpu.config import KAGGLE_MAX_SESSION_S
 from kgpu.packing import MAX_TOTAL_BYTES
 from kgpu.runs import SMOKE_TIME_S
@@ -29,14 +29,28 @@ def test_there_are_commands_to_check() -> None:
     assert len(FULL_COMMANDS) >= 9 and len(MENTIONED) >= 8
 
 
-@pytest.mark.parametrize("command", sorted({*FULL_COMMANDS, *MENTIONED} - {"kgpu command"}))
+@pytest.mark.parametrize("command", sorted({*FULL_COMMANDS, *MENTIONED} - {"kgpu command", "kgpu try"}))
 def test_every_command_in_the_guide_is_accepted(command: str) -> None:
-    words = shlex.split(command)[1:]
-    cli.build_parser().parse_args(words[: words.index("--")] if "--" in words else words)  # the rest is the script's
+    parser.parse(shlex.split(command)[1:])
+
+
+README = (Path(__file__).parents[2] / "README.md").read_text(encoding="utf-8")
+NAMES = {"kgpu run", "kgpu try"}  # the command as a name: used on its own, it needs a script
+IN_README = {
+    line.split("  #")[0].strip()
+    for block in re.findall(r"^```console\n(.*?)^```", README, re.DOTALL | re.MULTILINE)
+    for line in block.splitlines()
+    if line.startswith("kgpu ")
+} | set(re.findall(r"`(kgpu [^`\n]+)`", README))
+
+
+@pytest.mark.parametrize("command", sorted(IN_README - NAMES))
+def test_every_command_in_the_readme_is_accepted(command: str) -> None:
+    parser.parse(shlex.split(command)[1:])
 
 
 def test_every_option_in_the_guide_exists() -> None:
-    known = Path(cli.__file__).read_text(encoding="utf-8")
+    known = Path(parser.__file__).read_text(encoding="utf-8")
     for option in set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", GUIDE)) - {"--lr", "--epochs"}:
         assert f'"{option}"' in known, option
 

@@ -1087,7 +1087,7 @@ def requeue(config: dict[str, Any], script_path: str) -> dict[str, Any]:
         result.update(index=chain["index"], total=chain["total"])
     try:
         if most <= 0:
-            raise RuntimeError("re-queue is off (gpu_retries = 0, no internet in the job, or a --parallel run)")
+            raise RuntimeError("re-queue is off (gpu_retries = 0, or no internet in the job)")
         if attempt > most:
             raise RuntimeError(f"retries used up ({most})")
         push = config.get("push")
