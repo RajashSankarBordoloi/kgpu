@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping
 
 Line = list[tuple[str, str]]
 
+DOCS = "https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/"
 OK, BAD, PARTLY, LIVE, NEUTRAL = "ok", "bad", "partly", "live", "neutral"
 DOT = "dot"  # between two facts on one line
 QUIET = "grey50"  # readable on dark and on light backgrounds; "dim" is too dark in some terminals

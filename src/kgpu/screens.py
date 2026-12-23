@@ -211,7 +211,7 @@ def _next(record: RunRecord, result: Outcome, log: str) -> str:
     if record.smoke and result.mark == OK:
         return f"{_real_run(record)}\nGPU speed and GPU memory were not tested"
     if result.mark == PARTLY and record.launch != "sweep" and record.chain_total == 1:
-        return "give it more time with --time, or save checkpoints and use --chain (see the README)"
+        return f"give it more time with --time, or save checkpoints and use --chain:\n{style.DOCS}long-runs.md"
     if record.launch == "sweep" and result.mark != OK and result.text.endswith("worked"):
         return "kgpu sweep --rest runs only what has no result yet"
     if result.mark in (BAD, NEUTRAL) and record.launch != "sweep":

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from kgpu import __version__
-from kgpu.style import QUIET, Line, complain, say
+from kgpu.style import DOCS, QUIET, Line, complain, say
 
 RUN_HELP = "the run's number, see `kgpu runs`"
 GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
@@ -72,7 +72,9 @@ RUN_EXAMPLES = """examples:
   kgpu run train.py --data ./data     upload a folder once; the job finds it at $KGPU_DATA
   kgpu run train.py --detach          start it and return; kgpu attach watches it later
   kgpu run train.py --chain 3         longer than 12 h: each run goes on from the last checkpoint"""
-SWEEP_EXAMPLES = """The experiments are listed in sweep.toml (see the README). examples:
+SWEEP_EXAMPLES = f"""How to write sweep.toml: {DOCS}sweeps.md
+
+examples:
   kgpu sweep --time 2h                use at most 2 GPU hours, however many experiments
   kgpu sweep --rest                   run only those that have no result yet"""
 

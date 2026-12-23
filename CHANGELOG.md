@@ -36,6 +36,7 @@ All notable changes to kgpu are recorded here. The format follows
 - `kgpu` and `kgpu --help` show the commands in groups, the everyday ones first. Rare options are listed apart.
 - `--time 90` is refused: kgpu took it for 90 seconds. Write `90m` or `90s`.
 - `kgpu quota` and `kgpu doctor` answer in plain sentences.
+- The README is a sixth of its length, with a new demo. The details are on their own pages in `docs/`.
 - `kgpu status` is now `kgpu runs 12`. The old name still works.
 - Options must be written in full: `--t 5` is no longer taken for `--time 5`.
 - What your program writes to stderr (progress bars, warnings) is no longer red.

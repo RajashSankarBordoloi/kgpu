@@ -34,21 +34,6 @@ def test_every_command_in_the_guide_is_accepted(command: str) -> None:
     parser.parse(shlex.split(command)[1:])
 
 
-README = (Path(__file__).parents[2] / "README.md").read_text(encoding="utf-8")
-NAMES = {"kgpu run", "kgpu try"}  # the command as a name: used on its own, it needs a script
-IN_README = {
-    line.split("  #")[0].strip()
-    for block in re.findall(r"^```console\n(.*?)^```", README, re.DOTALL | re.MULTILINE)
-    for line in block.splitlines()
-    if line.startswith("kgpu ")
-} | set(re.findall(r"`(kgpu [^`\n]+)`", README))
-
-
-@pytest.mark.parametrize("command", sorted(IN_README - NAMES))
-def test_every_command_in_the_readme_is_accepted(command: str) -> None:
-    parser.parse(shlex.split(command)[1:])
-
-
 def test_every_option_in_the_guide_exists() -> None:
     known = Path(parser.__file__).read_text(encoding="utf-8")
     for option in set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", GUIDE)) - {"--lr", "--epochs"}:

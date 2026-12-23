@@ -33,8 +33,12 @@ CPU sessions only and one private notebook, `kgpu-livetest`, in your account.
   event types, environment variables, file names. Change them there, never as string literals elsewhere.
 - `src/kgpu/job/bootstrap.py` runs on Kaggle, so it uses only the standard library. The same holds for the modules
   shipped into every job for `import kgpu` (`__init__`, `protocol`, `metrics`, `ckpt`).
-- `kaggle_client.py` is the only module that calls Kaggle. `cli.py` parses commands, `runs.py` prepares, submits
-  and downloads runs, and `dashboard.py` renders events.
+- `kaggle_client.py` is the only module that calls Kaggle. `parser.py` defines the commands and their help, `cli.py`
+  carries them out, and `runs.py` prepares, submits and downloads runs.
+- What people see is in `screens.py` (a run's start and end), `overview.py` (`kgpu runs`) and `dashboard.py` (while a run
+  goes on), all in the look of `style.py`. Every screen says what is happening, what it costs, where the results are
+  and what to do next.
+- The README stays short. Details go to a page in `docs/`.
 - User-facing settings are defined once, with their help text, in `config.py`; `kgpu init` generates `kgpu.toml`
   from them.
 

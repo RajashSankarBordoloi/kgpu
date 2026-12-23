@@ -10,13 +10,14 @@ from typing import Any
 
 from kgpu.errors import UsageError
 from kgpu.results import ResultSpec
+from kgpu.style import DOCS
 
 MIN_EXPERIMENTS, MAX_EXPERIMENTS = 2, 100
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 _TOP_KEYS = {"script", "experiment", "result"}
 _RESULT_KEYS = {"name", "best", "pattern"}
 _EXPERIMENT_KEYS = {"name", "args"}
-_USAGE = "How to write it: https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/sweeps.md"
+_USAGE = f"How to write it: {DOCS}sweeps.md"
 _EXAMPLE = f"""
   script = "train.py"
 
@@ -66,7 +67,7 @@ def _experiment(table: Any, index: int) -> Experiment:
 
 
 def _result(table: Any) -> ResultSpec:
-    usage = 'e.g. name = "val_loss" and best = "min" (see the sweep section of the README)'
+    usage = 'e.g. name = "val_loss" and best = "min" '
     if not isinstance(table, dict):
         raise UsageError("[result] must be a table.", usage)
     for key in table:

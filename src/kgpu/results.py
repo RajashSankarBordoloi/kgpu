@@ -18,6 +18,7 @@ from typing import Any
 from kgpu.events import parse_event
 from kgpu.progress import duration
 from kgpu.protocol import EventType
+from kgpu.style import DOCS
 
 STILL_RUNNING = "still running"
 NEWEST_SHOWN = 4  # without [result]: how many of the logged values the table shows
@@ -191,7 +192,7 @@ def hint(rows: list[Row], spec: ResultSpec | None) -> str | None:
     """What to say when the result was not found anywhere, or was not chosen."""
     logged = list(dict.fromkeys(key for row in rows for key in row.newest))
     if spec is None:
-        return "to rank them, add a [result] table to sweep.toml and run `kgpu compare` (see the README)"
+        return f"to rank them, add a [result] table to sweep.toml: {DOCS}sweeps.md"
     if any(row.series for row in rows):
         return None
     if spec.pattern is not None:

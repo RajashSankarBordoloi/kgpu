@@ -1,0 +1,58 @@
+# Problems, exit codes and limits
+
+[Back to the README](../README.md)
+
+## Problems
+
+Start with `kgpu doctor`. It checks your login, your GPU hours and your terminal.
+
+| Symptom | What to do |
+|---|---|
+| `kgpu` is not found after installing | Reopen the terminal. With pipx or uv, run `pipx ensurepath` or check that the tool's folder is on your PATH. |
+| Login fails (exit code `3`) | Run `kgpu login` again. Check that your Kaggle account is phone-verified. |
+| "not enough quota" (exit code `4`) | Wait for the weekly reset, or use `--gpus 0` for a CPU run. Check with `kgpu quota`. |
+| Kaggle refuses the request (exit code `5`) | Read the message. Usually it is a limit: 2 GPU sessions at once, a rate limit, a size limit or a permission. For the 2-session limit, wait for a running job to finish or stop it with `kgpu stop`. |
+| Network error (exit code `6`) | Check your connection, then run the same command again. |
+| "No files to send in ..." or "... is the top of a drive" | You are in an empty folder, your home folder or the top of a drive. Run kgpu from your project folder. |
+| "Kaggle started this session without a GPU" | kgpu queued the run again by itself (up to `gpu_retries` times). If every attempt gets no GPU, it exits with code `5`: try again later, or use `--gpus 0` for a CPU run. |
+| A file is too large | Use `--data` for big files, or list them in `.gitignore`. |
+| A secret is missing | Attach it in the notebook's Add-ons > Secrets (see [Data and secrets](data-and-secrets.md)). |
+| The run is still waiting | It is in Kaggle's queue. Use `kgpu attach` to watch it, or `kgpu stop` to cancel it. |
+
+## Use in scripts
+
+`--json` prints one JSON object per line: events, metrics, alerts and the final result. `--plain` prints plain
+lines without the live view.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| `0` | success |
+| `1` | your program failed on Kaggle |
+| `2` | usage error |
+| `3` | login problem |
+| `4` | not enough quota |
+| `5` | Kaggle refused the request, or started every attempt of a GPU run without a GPU |
+| `6` | network problem |
+| `130` | you detached with Ctrl-C |
+
+## GPU hours
+
+Kaggle allows about 30 GPU hours a week (the amount varies). The quota resets every Saturday at 00:00 UTC. A 2x T4
+session counts once, not twice.
+
+Before each GPU run, kgpu shows what is left. It refuses to start when less than `min_quota_s` remains, and it
+reports what each run used. `kgpu try` and `--gpus 0` use no GPU quota.
+
+## Limits
+
+- One machine per run: 2x T4 (15 GB each), 4 CPU cores, 30 GB RAM and 20 GB of output space.
+- Kaggle runs at most 2 GPU sessions at once per account. It refuses a third.
+- Two experiments of a sweep run at once and share the session's 4 CPU cores and 30 GB RAM, so data loading can slow
+  both. All of them share the 20 GB of output space. Each has one T4 (15 GB): a model that needs both GPUs cannot run
+  in a sweep.
+- CPU sessions use a CPU-only PyTorch build. `kgpu try` catches import errors, wrong paths and missing files. It does
+  not catch GPU-specific problems.
+- The T4 has no fast bf16. Use fp16 mixed precision (`torch.autocast("cuda", torch.float16)` with a `GradScaler`).
+  In our measurements this trained 2.5 to 3.9 times faster than fp32.
