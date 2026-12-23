@@ -20,6 +20,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 - A git repository inside your project (a clone or a submodule) is now sent. It was left out without a message.
 - Checking a large project before a run is much faster.
+- `gpu_quota_used` is now the run's own GPU time. Before, it also counted other runs of your account that ran at the same
+  time. Runs started with `--parallel` now each show theirs too.
 - `kgpu run --smoke` no longer reports a script with `bf16=True` as broken: that error only appears on a CPU session.
 
 ## [0.4.3] - 2026-12-22

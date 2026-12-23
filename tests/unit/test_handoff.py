@@ -468,14 +468,16 @@ def test_attached_chain_reports_its_total_gpu_quota(monkeypatch: pytest.MonkeyPa
     from kgpu.runs import RunStore
 
     store = RunStore(tmp_path, Settings())
-    first = _record(quota_before_s=1000.0, successor="20261219-010000-bbbb")
-    second = _record(run_id="20261219-010000-bbbb", version=6, chain_index=2, chain_total=2, quota_after_s=1252.0)
+    first = _record(state="COMPLETE", session_id=1, session_s=3600.0, successor="20261219-010000-bbbb")
+    second = _record(run_id="20261219-010000-bbbb", version=6, chain_index=2, chain_total=2)
     first.chain_total = 2
     store.save(first)
     store.save(second)
 
     def fake_follow(kaggle: Any, store_: Any, record: Any, *rest: Any) -> tuple[int, None]:
         record.exit_code = 0
+        if record.run_id == second.run_id:
+            record.state, record.session_id, record.session_s = "COMPLETE", 2, 252.0
         return 0, None
 
     monkeypatch.setattr(cli, "_follow_to_end", fake_follow)
@@ -491,7 +493,21 @@ def test_attached_chain_reports_its_total_gpu_quota(monkeypatch: pytest.MonkeyPa
 
     rep = Rep()
     assert cli._follow_chain(None, store, first, rep, tmp_path, Settings()) == 0  # type: ignore[arg-type]
-    assert rep.results == [{"chain_runs": "1-2 of 2", "chain_gpu_quota_used": cli._fmt_hours(252.0)}]
+    assert rep.results == [{"chain_runs": "1-2 of 2", "chain_gpu_quota_used": cli._fmt_hours(3852.0)}]
+
+
+def test_gpu_time_is_unknown_rather_than_guessed() -> None:
+    from kgpu.runs import total_gpu_time
+
+    ended = {"state": "COMPLETE", "session_id": 1}
+    assert _record(**ended, session_s=100.0).gpu_time_s == 100.0
+    assert _record(**ended, session_s=100.0, gpu=False).gpu_time_s is None  # a CPU run uses none
+    assert _record(state="RUNNING", session_id=1, session_s=50.0).gpu_time_s is None  # more to come
+    assert _record(**ended).gpu_time_s is None  # its log was not read
+    assert _record(state="CANCEL_ACKNOWLEDGED").gpu_time_s == 0.0  # never started
+    known = _record(**ended, session_s=100.0)
+    assert total_gpu_time([known, known]) == 200.0
+    assert total_gpu_time([known, _record(**ended)]) is None and total_gpu_time([]) is None
 
 
 def test_smoke_verdict() -> None:

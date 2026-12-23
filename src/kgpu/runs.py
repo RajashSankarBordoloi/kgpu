@@ -16,7 +16,7 @@ import shutil
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -103,8 +103,11 @@ class RunRecord:
     exit_code: int | None = None
     deadline_signal_sent: bool = False
     time_limit_reached: bool = False  # the program ran until its time limit (a chain continues only then)
-    quota_before_s: float | None = None
-    quota_after_s: float | None = None
+    # The time of the log's last line, in seconds since the session began. Kaggle's quota charge was this plus 0.6 to
+    # 0.9 s in 12 of 12 runs of 22 s to 69 min (2026-12-18 to 12-22), so it is what the run itself used.
+    session_s: float | None = None
+    quota_before_s: float | None = None  # the whole account's use this week, at the push and after the end:
+    quota_after_s: float | None = None  # the difference also contains any other run of that time
     outputs_dir: str | None = None
     chain_parent: str | None = None  # run id this run resumed from
     chain_index: int = 1  # position in its chain (1 = first)
@@ -129,6 +132,14 @@ class RunRecord:
     @property
     def finished(self) -> bool:
         return self.state in TERMINAL_STATES
+
+    @property
+    def gpu_time_s(self) -> float | None:
+        """GPU quota this run used: 0 if it never started, None if it is unknown (still going on, or its log was not
+        read to the end)."""
+        if not (self.gpu and self.finished):
+            return None
+        return self.session_s if self.session_id or self.session_s else 0.0
 
     @property
     def may_have_successor(self) -> bool:
@@ -179,6 +190,7 @@ class RunStore:
             exit_code=None,
             deadline_signal_sent=False,
             time_limit_reached=False,
+            session_s=None,
             quota_before_s=None,
             quota_after_s=None,
             outputs_dir=None,
@@ -664,6 +676,8 @@ def follow(
     program_done = False
     with store.log_path(record.run_id).open("w", encoding="utf-8") as log:
         for chunk in kaggle.stream_logs(record.ref, record.version):
+            if chunk.time is not None:
+                record.session_s = max(record.session_s or 0.0, chunk.time)
             for text in chunk.text.split("\n"):
                 line = LogLine(chunk.index, chunk.stream, text, chunk.time)
                 log.write(f"[{line.stream}] {text}\n")
@@ -679,6 +693,7 @@ def follow(
                     store.add_successor(record)
                 on_event(event)
             log.flush()
+    store.save(record)
 
 
 def wait_terminal(kaggle: Kaggle, store: RunStore, record: RunRecord, timeout_s: float = 600) -> None:
@@ -721,6 +736,12 @@ def latest_link(kaggle: Kaggle, store: RunStore, record: RunRecord) -> RunRecord
         if not record.successor:
             return record
         record = store.add_successor(record) if not store.exists(record.successor) else store.find(record.successor)
+
+
+def total_gpu_time(records: Iterable[RunRecord]) -> float | None:
+    """GPU quota several runs used together, or None if it is unknown for one of them."""
+    times = [r.gpu_time_s for r in records]
+    return None if not times or None in times else sum(t for t in times if t is not None)
 
 
 def record_quota_after(kaggle: Kaggle, store: RunStore, record: RunRecord) -> None:

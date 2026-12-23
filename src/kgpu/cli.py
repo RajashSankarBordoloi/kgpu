@@ -167,10 +167,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _follow_to_end(
-    kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings, own_quota: bool = True
+    kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings
 ) -> tuple[int, Path | None]:
-    """Stream until the run ends, then fetch its outputs. -> (exit code for kgpu, local outputs folder or None).
-    own_quota=False leaves out the run's GPU quota figure (runs side by side share the counter; see --parallel)."""
+    """Stream until the run ends, then fetch its outputs. -> (exit code for kgpu, local outputs folder or None)."""
     from kgpu import runs
 
     try:
@@ -187,19 +186,13 @@ def _follow_to_end(
     outputs = (
         f"{pulled[0]} ({pulled[1]} files; {pulled[2]} unchanged project files skipped)" if pulled else "none saved"
     )
-    # The figure is the account's use since the push. A run that never started (no session) used none of it.
-    used = (
-        _fmt_hours(record.quota_after_s - record.quota_before_s)
-        if own_quota and record.session_id and record.quota_after_s is not None and record.quota_before_s is not None
-        else None
-    )
     rep.result(
         {
             "run": record.run_id,
             "state": record.state,
             "exit_code": record.exit_code,
             "failure": record.failure or None,
-            "gpu_quota_used": used,
+            "gpu_quota_used": _fmt_hours(record.gpu_time_s) if record.gpu_time_s else None,
             "outputs": outputs,
         }
     )
@@ -361,7 +354,7 @@ def _run_parallel(
         tag = f"[{index}] "
         own: Reporter = JsonReporter(tags={"parallel": index}) if args.json else PlainReporter(prefix=tag)
         try:  # one Kaggle client per thread: nothing shared between the followers
-            code, _dest = _follow_to_end(Kaggle(load_credentials()), store, record, own, root, settings, False)
+            code, _dest = _follow_to_end(Kaggle(load_credentials()), store, record, own, root, settings)
         except KgpuError as exc:
             own.warn(f"{exc.message}" + (f" ({exc.hint})" if exc.hint else ""))
             code = 1
@@ -394,17 +387,14 @@ def _run_parallel(
         if len(records) < len(variants):
             rep.info(f"{len(variants) - len(records)} run(s) were not started")
         return EXIT_DETACHED
-    befores = [r.quota_before_s for r in records if r.quota_before_s is not None]
-    afters = [store.find(r.run_id).quota_after_s for r in records]
-    known = [a for a in afters if a is not None]
-    total = _fmt_hours(max(known) - min(befores)) if befores and known and len(known) == len(afters) else None
+    finals = [store.find(record.run_id) for record in records]
+    total = runs.total_gpu_time(finals)
     summary: dict[str, Any] = {}
-    for index, record in enumerate(records, start=1):
-        final = store.find(record.run_id)
+    for index, final in enumerate(finals, start=1):
         summary[f"[{index}]"] = (
             f"{final.run_id}  {final.state}  exit {final.exit_code}  args: {args.parallel[index - 1]}"
         )
-    summary["parallel_gpu_quota_used"] = total
+    summary["parallel_gpu_quota_used"] = _fmt_hours(total) if total else None
     rep.result(summary)
     return 0 if all(code == 0 for code in results.values()) and len(results) == len(variants) else 1
 
@@ -465,20 +455,16 @@ def _follow_chain(
     """Follow a run, and in a chain each next run the jobs start themselves. If a job could not start the next run
     (e.g. both GPU sessions were busy), an attached `kgpu run` starts it from here instead: `prepared` holds the
     code bundle it needs. `kgpu attach` (no bundle in hand) reports the stop instead."""
-    first = record
-    code, last = _follow_links(kaggle, store, record, rep, root, settings, prepared)
+    from kgpu import runs
+
+    code, followed = _follow_links(kaggle, store, record, rep, root, settings, prepared)
+    first, last = followed[0], followed[-1]
     if code != EXIT_DETACHED and last.chain_total > 1 and last is not first:
-        # Per-run figures overlap in a chain (a successor's wait is charged while its predecessor ends), so the
-        # chain's own total is the honest number: quota before its first followed run to after its last.
-        used = (
-            _fmt_hours(last.quota_after_s - first.quota_before_s)
-            if last.quota_after_s is not None and first.quota_before_s is not None
-            else None
-        )
+        used = runs.total_gpu_time(followed)
         rep.result(
             {
                 "chain_runs": f"{first.chain_index}-{last.chain_index} of {last.chain_total}",
-                "chain_gpu_quota_used": used,
+                "chain_gpu_quota_used": _fmt_hours(used) if used else None,
             }
         )
     return code
@@ -486,16 +472,19 @@ def _follow_chain(
 
 def _follow_links(
     kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings, prepared: Any
-) -> tuple[int, Any]:
+) -> tuple[int, list[Any]]:
+    """-> (exit code for kgpu, the runs followed, in order)."""
     from kgpu import runs
 
+    followed = [record]
     while True:
         code, dest = _follow_to_end(kaggle, store, record, rep, root, settings)
         if code == EXIT_DETACHED:
-            return code, record
+            return code, followed
         if record.successor:
             retried = bool((record.handoff or {}).get("retry"))
             record = store.find(record.successor)
+            followed.append(record)
             if retried:
                 rep.info(f"following the re-queued run, attempt {record.gpu_attempt} of {record.gpu_retries + 1}: "
                          f"version {record.version}")  # fmt: skip
@@ -509,22 +498,23 @@ def _follow_links(
             else:
                 said = f"Kaggle gave no GPU after {record.gpu_attempt} attempt(s)"
             rep.warn(f"{said}; try again later, or use --gpus 0 for a CPU run")
-            return EXIT_NO_GPU, record
+            return EXIT_NO_GPU, followed
         if code != 0 or not chain_continues(record.exit_code, record.time_limit_reached, record.chain_index,
                                             record.chain_total):  # fmt: skip
-            return code, record  # failed, finished on its own, or the chain is used up
+            return code, followed  # failed, finished on its own, or the chain is used up
         checkpoints = runs.checkpoint_files(dest) if dest else {}
         if not checkpoints:
             rep.warn("the chain stopped: the run reached its time limit without a checkpoint in checkpoints/")
             rep.info("Save one with kgpu.Checkpointer (see `kgpu run --help`) so the next run can resume.")
-            return 1, record
+            return 1, followed
         if prepared is None:
             reason = (record.handoff or {}).get("reason") or "the job did not start the next run"
             rep.warn(f"the chain stopped after run {record.chain_index}/{record.chain_total}: {reason}")
-            return 1, record
+            return 1, followed
         rep.info(f"starting chain run {record.chain_index + 1}/{record.chain_total} from here instead")
         prepared = runs.next_link(prepared, record, checkpoints)
         record = runs.submit(kaggle, store, prepared, settings, parent=record)
+        followed.append(record)
         rep.info(f"run {record.run_id}: version {record.version} queued")
 
 

@@ -189,34 +189,48 @@ def test_logs_says_when_a_run_never_wrote_one(
     assert f"run {run_id} has no log (CANCEL_ACKNOWLEDGED)" in out.out + out.err
 
 
-@pytest.mark.parametrize(("session_id", "shown"), [(None, False), (777, True)])
-def test_a_run_that_never_started_shows_no_gpu_use(
+@pytest.mark.parametrize(
+    ("last_line_s", "shown"),
+    [(None, None), (720.5, "gpu_quota_used: 0.20 h")],
+    ids=["cancelled while queued", "cancelled after 12 min"],
+)
+def test_a_run_shows_only_its_own_gpu_time(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    session_id: int | None,
-    shown: bool,
+    last_line_s: float | None,
+    shown: str | None,
 ) -> None:
-    """The account's quota moved while the run waited, because of other runs."""
+    """Meanwhile the account's quota moved by an hour, because of other runs."""
     from datetime import timedelta
     from types import SimpleNamespace
 
     from kgpu import runs
     from kgpu.config import Settings
+    from kgpu.kaggle_client import LogLine
 
     run_id = _queued_run(tmp_path)
     store = runs.RunStore(tmp_path, Settings())
     record = store.find(run_id)
-    record.gpu, record.quota_before_s, record.session_id = True, 3600.0, session_id
+    record.gpu, record.quota_before_s = True, 3600.0
     store.save(record)
     kaggle = CancelledWhileQueued()
+    if last_line_s is not None:
+        lines = [
+            LogLine(0, "stdout", "start", 1.2),
+            LogLine(1, "stdout", "last", last_line_s),
+            LogLine(2, "", "", None),
+        ]
+        monkeypatch.setattr(kaggle, "stream_logs", lambda ref, version: iter(lines))
     monkeypatch.setattr(kaggle, "quota", lambda: SimpleNamespace(used=timedelta(hours=2)), raising=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "_connect", lambda rep: kaggle)
     monkeypatch.setattr(runs, "pull", lambda *a, **k: None)
     assert cli.main(["attach", run_id, "--plain"]) == 1
     out = capsys.readouterr().out
-    assert ("gpu_quota_used: 1.00 h" in out) is shown and "Canceled by request." in out
+    assert "Canceled by request." in out
+    assert (shown in out) if shown else ("gpu_quota_used" not in out)
+    assert store.find(run_id).session_s == last_line_s
 
 
 @pytest.mark.parametrize(
