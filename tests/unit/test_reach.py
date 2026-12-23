@@ -1,6 +1,7 @@
 """What a script really runs decides how it is started: each case mirrors a public project that went wrong."""
 
 import json
+import warnings
 from pathlib import Path
 
 import pytest
@@ -194,3 +195,14 @@ def test_a_changed_file_is_read_again(tmp_path: Path) -> None:
     assert reach(tmp_path, ["train.py"], "train.py").calls == {"torch.a"}
     (tmp_path / "train.py").write_text("import torch\ntorch.changed()\n")
     assert reach(tmp_path, ["train.py"], "train.py").calls == {"torch.changed"}
+
+
+@pytest.mark.parametrize("action", ["always", "error"])
+def test_python_warnings_about_the_users_code_are_not_kgpus(tmp_path: Path, action: str) -> None:
+    """Python 3.12+ warns about "\\d" in a string while parsing; with -W error that would even hide the file."""
+    (tmp_path / "train.py").write_text('import helper\nx = "\\d"\n', encoding="utf-8")
+    (tmp_path / "helper.py").write_text('y = "\\s"\n', encoding="utf-8")
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter(action)  # type: ignore[arg-type]
+        assert sorted(reach(tmp_path, ["train.py", "helper.py"], "train.py").files) == ["helper.py", "train.py"]
+    assert shown == []

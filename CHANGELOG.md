@@ -23,6 +23,7 @@ All notable changes to kgpu are recorded here. The format follows
 ### Fixed
 
 - `kgpu.log()` no longer stops the training when `step` is a tensor or a NumPy number.
+- kgpu no longer prints Python's `SyntaxWarning`s about your code, such as `invalid escape sequence`, before a run.
 - The live view's clock is right when you attach to a run later.
 - A git repository inside your project (a clone or a submodule) is now sent. It was left out without a message.
 - Checking a large project before a run is much faster.

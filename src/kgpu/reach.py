@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import re
+import warnings
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -77,7 +78,9 @@ class _Reader:
         if rel not in self.modules:
             self.modules[rel] = None  # also ends import cycles
             try:
-                tree = ast.parse(self._source(rel))
+                with warnings.catch_warnings():  # about the user's code (e.g. "\d" in a string): not kgpu's to print
+                    warnings.simplefilter("ignore")
+                    tree = ast.parse(self._source(rel))
             except (OSError, SyntaxError, ValueError, RecursionError):
                 self.unparsed.add(rel)
                 return None
