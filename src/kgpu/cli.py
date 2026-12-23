@@ -7,14 +7,16 @@ import contextlib
 import logging
 import os
 import shlex
+import shutil
 import sys
 import threading
 import time
 import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kgpu import __version__
 from kgpu.config import Settings, default_warn_margin, load_settings, parse_duration
@@ -27,7 +29,12 @@ from kgpu.progress import duration
 from kgpu.protocol import EventType, chain_continues
 from kgpu.redact import redact
 
+if TYPE_CHECKING:  # the commands import it when they need it
+    from kgpu.runs import RunRecord, RunStore
+
 INLINE_HINT_BYTES = 512 * 1024  # a bundle this large may go up as a dataset: check quota before uploading it
+
+RUN_HELP = "the run's number, see `kgpu runs`"
 
 EXAMPLES = """examples:
   kgpu run train.py                 pack this project, run train.py on Kaggle's 2x T4, stream logs, fetch outputs
@@ -100,10 +107,15 @@ def _fmt_hours(seconds: float) -> str:
     return f"{seconds / 3600:.2f} h"
 
 
-def _detach_message(rep: Reporter, run_id: str) -> None:
+def _named(rep: Reporter, store: RunStore, record: RunRecord) -> dict[str, Any]:
+    """A run in a command's result: its number for people, also the id for programs (the fields before 0.7.0)."""
+    number = store.number(record.run_id)
+    return {"run": record.run_id, "number": number} if isinstance(rep, JsonReporter) else {"run": number}
+
+
+def _detach_message(rep: Reporter, run: int) -> None:
     rep.info(
-        f"detached. The job keeps running on Kaggle (quota in use). "
-        f"Watch: kgpu attach {run_id}   Cancel: kgpu stop {run_id}"
+        f"detached. The job keeps running on Kaggle (quota in use). Watch: kgpu attach {run}   Cancel: kgpu stop {run}"
     )
 
 
@@ -178,7 +190,7 @@ def _follow_to_end(
         runs.follow(kaggle, store, record, rep.line, rep.event, rep.queued)
     except KeyboardInterrupt:
         rep.close()
-        _detach_message(rep, record.run_id)
+        _detach_message(rep, store.number(record.run_id))
         return EXIT_DETACHED, None
     finally:
         rep.close()
@@ -190,7 +202,7 @@ def _follow_to_end(
     )
     rep.result(
         {
-            "run": record.run_id,
+            **_named(rep, store, record),
             "state": record.state,
             "exit_code": record.exit_code,
             "failure": record.failure or None,
@@ -332,6 +344,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         runs.check_quota(kaggle, prepared, settings, count)  # before any upload: a refused run should not upload
     prepared = runs.stage(kaggle, prepared, settings, rep.info)
     store = runs.RunStore(root, settings)
+    store.command = args.typed
     if args.parallel:
         return _run_parallel(args, kaggle, store, prepared, rep, root, settings)
     if prepared.plan.gpu and not store.all():
@@ -340,12 +353,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     record = runs.submit(kaggle, store, prepared, settings)
     for warning in prepared.warnings:
         rep.warn(warning)
-    rep.info(f"run {record.run_id}: version {record.version} queued")
+    rep.info(f"run {store.number(record.run_id)}: version {record.version} queued")
     _say_what_to_expect(rep, store, prepared, record, settings)
     if args.detach:
         if args.chain > 1:
             rep.info("each run starts the next one itself; `kgpu status` follows the chain, `kgpu attach` watches it")
-        rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
+        rep.result({**_named(rep, store, record), "notebook": prepared.ref.url, "version": record.version})
         return 0
     if args.smoke:
         code, _dest = _follow_to_end(kaggle, store, record, rep, root, settings)
@@ -394,7 +407,7 @@ def _run_parallel(
 
             record = runs.submit_when_free(kaggle, store, variant, settings, waiting)
             records.append(record)
-            rep.info(f"[{index}] run {record.run_id}: version {record.version} queued (args: {text})")
+            rep.info(f"[{index}] run {store.number(record.run_id)}: version {record.version} queued (args: {text})")
             if not args.detach:
                 thread = threading.Thread(target=follow, args=(index, record), daemon=True)
                 thread.start()
@@ -417,7 +430,7 @@ def _run_parallel(
     summary: dict[str, Any] = {}
     for index, final in enumerate(finals, start=1):
         summary[f"[{index}]"] = (
-            f"{final.run_id}  {final.state}  exit {final.exit_code}  args: {args.parallel[index - 1]}"
+            f"run {store.number(final.run_id)}  {final.state}  exit {final.exit_code}  args: {args.parallel[index - 1]}"
         )
     summary["parallel_gpu_quota_used"] = _fmt_hours(total) if total else None
     rep.result(summary)
@@ -448,16 +461,20 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     rep.info(f"project folder: {root}")
     kaggle = _connect(rep)
     store = runs.RunStore(root, settings)
+    store.command = args.typed
     earlier: list[Any] = []
     if args.rest:
         earlier = _sweep_to_continue(kaggle, store)
         left = rest.what_is_left(sweep, earlier, rest.merged_rows(store, earlier, None))
         if not left.experiments:
-            rep.info(f"nothing is left of sweep {earlier[0].run_id}: every experiment in {args.path} has finished")
-            _show_results(rep, rest.merged_rows(store, earlier, sweep.result), sweep.result)
+            rep.info(
+                f"nothing is left of sweep {store.number(earlier[0].run_id)}: "
+                f"every experiment in {args.path} has finished"
+            )
+            _show_results(rep, store, rest.merged_rows(store, earlier, sweep.result), sweep.result)
             return 0
         names = ", ".join(e.name for e in left.experiments)
-        rep.info(f"continuing sweep {earlier[0].run_id}, {len(left.experiments)} to run: {names}")
+        rep.info(f"continuing sweep {store.number(earlier[0].run_id)}, {len(left.experiments)} to run: {names}")
         sweep = left
     prepared = runs.prepare(kaggle, root, None, [], args.gpus, settings, sweep=sweep)
     if earlier:
@@ -483,10 +500,10 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     record = runs.submit(kaggle, store, prepared, settings)
     for warning in prepared.warnings:
         rep.warn(warning)
-    rep.info(f"run {record.run_id}: version {record.version} queued")
+    rep.info(f"run {store.number(record.run_id)}: version {record.version} queued")
     _say_what_to_expect(rep, store, prepared, record, settings)
     if args.detach:
-        rep.result({"run": record.run_id, "notebook": prepared.ref.url, "version": record.version})
+        rep.result({**_named(rep, store, record), "notebook": prepared.ref.url, "version": record.version})
         return 0
     return _follow_sweep(kaggle, store, record, rep, root, settings, sweep.result)
 
@@ -503,7 +520,7 @@ def _follow_sweep(
         return code
     last = followed[-1]
     rows = rest.merged_rows(store, rest.family(store, last), spec)
-    _show_results(rep, rows, spec, Path(last.outputs_dir) if last.outputs_dir else None)
+    _show_results(rep, store, rows, spec, Path(last.outputs_dir) if last.outputs_dir else None)
     if missing := sum(not row.ok for row in rows):
         rep.info(f"{missing} without a finished result: `kgpu sweep --rest` runs only those")
     return code
@@ -519,16 +536,18 @@ def _sweep_to_continue(kaggle: Kaggle, store: Any) -> list[Any]:
     records = rest.family(store, runs.latest_link(kaggle, store, newest[0]))
     for record in records:
         if record.experiments is None:
-            raise UsageError(f"Sweep {record.run_id} was made by a kgpu older than 0.6.0.", rest.NEW_SWEEP)
+            raise UsageError(
+                f"Sweep {store.number(record.run_id)} was made by a kgpu older than 0.6.0.", rest.NEW_SWEEP
+            )
         if not (record.finished and runs.log_complete(store, record)):
             if not runs.refresh_state(kaggle, store, record).finished:
-                raise UsageError(f"Sweep {record.run_id} is still going on ({record.state}).",
+                raise UsageError(f"Sweep {store.number(record.run_id)} is still going on ({record.state}).",
                                  "Wait for it (kgpu attach), or cancel it first (kgpu stop).")  # fmt: skip
             runs.read_whole_log(kaggle, store, record)
     return records
 
 
-def _show_results(rep: Reporter, rows: list[Any], spec: Any, dest: Path | None = None) -> None:
+def _show_results(rep: Reporter, store: RunStore, rows: list[Any], spec: Any, dest: Path | None = None) -> None:
     """The table of a sweep's experiments (or of several runs), also as results.csv in a sweep's outputs."""
     from kgpu import results
 
@@ -540,7 +559,8 @@ def _show_results(rep: Reporter, rows: list[Any], spec: Any, dest: Path | None =
         rep.result({"results": [dict(zip(head, line, strict=True)) for line in cells]})
     else:
         rep.close()
-        print("\n".join(["", *results.as_text(rows, spec), ""]), flush=True)
+        numbers = store.numbers()
+        print("\n".join(["", *results.as_text(results.with_numbers(rows, numbers), spec), ""]), flush=True)
     if (note := results.hint(rows, spec)) is not None:
         rep.info(note)
     if dest is not None:
@@ -572,9 +592,12 @@ def cmd_compare(args: argparse.Namespace) -> int:
         if runs.refresh_state(kaggle, store, record).finished:
             runs.read_whole_log(kaggle, store, record)
         else:
-            rep.warn(f"run {record.run_id} is still going on: the table has only what was read so far (kgpu attach)")
+            rep.warn(
+                f"run {store.number(record.run_id)} is still going on: "
+                "the table has only what was read so far (kgpu attach)"
+            )
     if not args.runs:  # a sweep and its --rest runs are one table
-        _show_results(rep, rest.merged_rows(store, records, spec), spec)
+        _show_results(rep, store, rest.merged_rows(store, records, spec), spec)
         return 0
     rows = []
     for record in records:
@@ -583,7 +606,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
             rows += results.read_rows(
                 log.read_text(encoding="utf-8", errors="replace"), record.run_id, record.args, spec
             )
-    _show_results(rep, rows, spec)
+    _show_results(rep, store, rows, spec)
     return 0
 
 
@@ -653,7 +676,7 @@ def _follow_links(
         prepared = runs.next_link(prepared, record, checkpoints)
         record = runs.submit(kaggle, store, prepared, settings, parent=record)
         followed.append(record)
-        rep.info(f"run {record.run_id}: version {record.version} queued")
+        rep.info(f"run {store.number(record.run_id)}: version {record.version} queued")
 
 
 def cmd_attach(args: argparse.Namespace) -> int:
@@ -666,7 +689,9 @@ def cmd_attach(args: argparse.Namespace) -> int:
     record = store.find(args.run)
     kaggle = _connect(rep)
     record = runs.latest_link(kaggle, store, record)
-    rep.info(f"attaching to run {record.run_id} ({record.notebook} v{record.version}){_chain_words(record)}")
+    rep.info(
+        f"attaching to run {store.number(record.run_id)} ({record.notebook} v{record.version}){_chain_words(record)}"
+    )
     if record.launch == "sweep":
         path = root / "sweep.toml"
         spec = read_sweep_file(path).result if path.is_file() else None
@@ -679,20 +704,102 @@ def _chain_words(record: Any) -> str:
 
 
 def cmd_runs(args: argparse.Namespace) -> int:
-    from kgpu import runs
+    """All runs in a table, or one in detail. Kaggle is asked only about runs that had not ended when last seen."""
+    from kgpu import overview, runs
 
     rep = _reporter(args)
     root, settings = _project(args)
-    records = runs.RunStore(root, settings).all()
+    store = runs.RunStore(root, settings)
+    if args.run is not None:
+        return _show_run(rep, root, store, store.find(args.run))
+    records = store.all()
     if not records:
         rep.info("no runs in this project yet")
-    for r in records:
-        rep.result(
-            {"run": r.run_id, "state": r.state, "exit": r.exit_code, "entry": r.entry, "version": r.version}
-            if isinstance(rep, JsonReporter)
-            else {r.run_id: f"{r.state:<20} v{r.version:<4} {r.entry} (exit {r.exit_code})"}
-        )
+        return 0
+    everything = args.all or isinstance(rep, JsonReporter)
+    kaggle = _look_again(rep, store, records if everything else records[-overview.SHOWN :])
+    records = store.all()  # again: a job may have started the next run itself
+    shown = records if everything else records[-overview.SHOWN :]
+    if isinstance(rep, JsonReporter):
+        numbers = store.numbers()
+        for r in shown:
+            rep.result({"run": r.run_id, "number": numbers[r.run_id], "state": r.state, "exit": r.exit_code,
+                        "entry": r.entry, "version": r.version})  # fmt: skip
+        return 0
+    marks, now = overview.symbols(sys.stdout.encoding), datetime.now().astimezone()
+    _print_lines(rep, [[], *overview.table(store, shown, marks, now, _width()), []])
+    if len(shown) < len(records):
+        _print_lines(rep, [[(f"{len(records) - len(shown)} older runs: kgpu runs --all", overview.QUIET)]])
+    if sys.stdout.isatty():  # the table is already there while Kaggle is asked, which takes a few seconds
+        newest = store.number(shown[-1].run_id)
+        left = _hours_left(kaggle)
+        _print_lines(rep, [[(f"{left}kgpu runs {newest} shows one run", overview.QUIET)]])
     return 0
+
+
+def _show_run(rep: Reporter, root: Path, store: RunStore, record: RunRecord) -> int:
+    from kgpu import overview, rest, results
+    from kgpu.sweep import read_sweep_file
+
+    _look_again(rep, store, [record])
+    record = store.find(record.run_id)
+    if isinstance(rep, JsonReporter):
+        rep.result(_status(store, record))
+        return 0
+    now = datetime.now().astimezone()
+    _print_lines(rep, [[], *overview.details(store, record, overview.symbols(sys.stdout.encoding), now, _width()), []])
+    if record.launch == "sweep":
+        path = root / "sweep.toml"
+        spec = read_sweep_file(path).result if path.is_file() else None
+        rows = results.with_numbers(results.ranked(rest.merged_rows(store, [record], spec), spec), {})
+        _print_lines(rep, [*([(line, "")] for line in results.as_text(rows, spec)), []] if rows else [])
+    return 0
+
+
+def _width() -> int | None:
+    """The terminal's width; None when the output goes to a file or another program."""
+    return shutil.get_terminal_size().columns if sys.stdout.isatty() else None
+
+
+def _look_again(rep: Reporter, store: RunStore, records: list[RunRecord]) -> Kaggle | None:
+    """Bring runs that had not ended up to date. Without a connection, what is known is still shown."""
+    from kgpu import runs
+    from kgpu.auth import load_credentials
+
+    unsure = [r for r in records if not r.finished or r.may_have_successor or (r.exit_code is None and not r.log_read)]
+    if not unsure:
+        return None
+    try:
+        kaggle = Kaggle(load_credentials())
+        problems = runs.bring_up_to_date(kaggle, store, unsure)
+    except KgpuError as exc:
+        rep.warn(f"showing what was known before: {exc.message}")
+        return None
+    for problem in problems:
+        rep.warn(problem)
+    return kaggle
+
+
+def _hours_left(kaggle: Kaggle | None) -> str:
+    from kgpu.auth import load_credentials
+
+    try:
+        left = (kaggle or Kaggle(load_credentials())).quota().remaining.total_seconds()
+    except KgpuError:
+        return ""  # the table does not need it
+    return f"{left / 3600:.1f} GPU hours left this week; "
+
+
+def _print_lines(rep: Reporter, lines: list[list[tuple[str, str]]]) -> None:
+    """Lines of (text, style): with colours in the live view, as plain text otherwise."""
+    rep.close()
+    for line in lines:
+        if isinstance(rep, RichReporter):
+            from rich.text import Text
+
+            rep.console.print(Text.assemble(*line), soft_wrap=True)
+        else:
+            print("".join(text for text, _style in line), flush=True)
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -706,28 +813,29 @@ def cmd_status(args: argparse.Namespace) -> int:
         kaggle = _connect(rep)
         record = runs.latest_link(kaggle, store, record)
         runs.refresh_state(kaggle, store, record)
+    rep.result(_status(store, record))
+    return 0
+
+
+def _status(store: RunStore, record: RunRecord) -> dict[str, Any]:
     handoff = record.handoff or {}
     retried = record.gpu_attempt > 1 or record.no_gpu
-    rep.result(
-        {
-            "run": record.run_id,
-            "chain": f"run {record.chain_index} of up to {record.chain_total}" if record.chain_total > 1 else None,
-            "chain_stopped": None if handoff.get("retry") else handoff.get("reason"),
-            "gpu_attempt": f"{record.gpu_attempt} of {record.gpu_retries + 1}" if retried else None,
-            "no_gpu": "Kaggle started this session without its GPUs; the program did not run"
-            if record.no_gpu
-            else None,
-            "not_queued_again": handoff.get("reason") if handoff.get("retry") else None,
-            "state": record.state,
-            "failure": record.failure or None,
-            "exit_code": record.exit_code,
-            "notebook": f"{record.ref.url} (version {record.version})",
-            "session": record.session_id,
-            "launch": record.launch_reason,
-            "outputs": record.outputs_dir,
-        }
-    )
-    return 0
+    return {
+        "run": record.run_id,
+        "number": store.number(record.run_id),
+        "chain": f"run {record.chain_index} of up to {record.chain_total}" if record.chain_total > 1 else None,
+        "chain_stopped": None if handoff.get("retry") else handoff.get("reason"),
+        "gpu_attempt": f"{record.gpu_attempt} of {record.gpu_retries + 1}" if retried else None,
+        "no_gpu": "Kaggle started this session without its GPUs; the program did not run" if record.no_gpu else None,
+        "not_queued_again": handoff.get("reason") if handoff.get("retry") else None,
+        "state": record.state,
+        "failure": record.failure or None,
+        "exit_code": record.exit_code,
+        "notebook": f"{record.ref.url} (version {record.version})",
+        "session": record.session_id,
+        "launch": record.launch_reason,
+        "outputs": record.outputs_dir,
+    }
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
@@ -744,7 +852,7 @@ def cmd_logs(args: argparse.Namespace) -> int:
         empty = False
     if empty:
         state = runs.refresh_state(kaggle, store, record).state
-        rep.info(f"run {record.run_id} has no log ({state})")
+        rep.info(f"run {store.number(record.run_id)} has no log ({state})")
     return 0
 
 
@@ -760,7 +868,7 @@ def cmd_pull(args: argparse.Namespace) -> int:
         record = runs.latest_link(kaggle, store, record)
     pulled = runs.pull(kaggle, store, record, root, settings, rep.info)
     if pulled is None:
-        rep.info(f"run {record.run_id} saved no outputs")
+        rep.info(f"run {store.number(record.run_id)} saved no outputs")
         return 0
     dest, written, skipped = pulled
     rep.result({"outputs": str(dest), "files": written, "unchanged_project_files_skipped": skipped})
@@ -952,13 +1060,14 @@ def cmd_stop(args: argparse.Namespace) -> int:
     root, settings = _project(args)
     store = runs.RunStore(root, settings)
     record = store.find(args.run)
+    number = store.number(record.run_id)
     kaggle = _connect(rep)
     record = runs.latest_link(kaggle, store, record)  # in a chain, the run going on now
     runs.refresh_state(kaggle, store, record)
     if record.finished:
-        rep.info(f"run {record.run_id} already ended ({record.state})")
+        rep.info(f"run {number} already ended ({record.state})")
         return 0
-    question = f"Cancel run {record.run_id} on Kaggle? Work not yet saved by the job is lost."
+    question = f"Cancel run {number} on Kaggle? Work not yet saved by the job is lost."
     if not args.yes and not _confirm(question, "cancel"):
         rep.info("not cancelled")
         return 0
@@ -966,7 +1075,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
         # A queued run has no session yet, and only a session can be cancelled (no API gives its id earlier;
         # the log stream answers HTTP 400 until the run starts). So wait for the start, then cancel at once.
         rep.info(
-            f"run {record.run_id} is still in Kaggle's queue. Kaggle can cancel a run only once it starts, "
+            f"run {number} is still in Kaggle's queue. Kaggle can cancel a run only once it starts, "
             "so kgpu waits for that and cancels it right away (queue time uses no quota; Ctrl-C stops waiting)"
         )
         try:
@@ -974,10 +1083,10 @@ def cmd_stop(args: argparse.Namespace) -> int:
                 kaggle, record, lambda s: rep.info(f"still queued after {s / 60:.0f} min; waiting to cancel")
             )
         except KeyboardInterrupt:
-            rep.info(f"not cancelled: run {record.run_id} stays in the queue. Later: kgpu stop {record.run_id}")
+            rep.info(f"not cancelled: run {number} stays in the queue. Later: kgpu stop {number}")
             return EXIT_DETACHED
         if runs.refresh_state(kaggle, store, record).finished:
-            rep.info(f"run {record.run_id} ended before it could be cancelled ({record.state})")
+            rep.info(f"run {number} ended before it could be cancelled ({record.state})")
             return 0
     session_id = record.session_id or _discover_session(kaggle, record, store, wait_s=180)
     if session_id is None:
@@ -997,9 +1106,10 @@ def cmd_stop(args: argparse.Namespace) -> int:
     ):  # its job may have pushed a run before the cancel landed (a re-queue, a chain's next run)
         newest = runs.latest_link(kaggle, store, record)
         if newest.run_id != record.run_id and not newest.finished:
-            rep.warn(f"run {record.run_id} had already queued itself again: run {newest.run_id} (version "
-                     f"{newest.version}). To cancel that one too: kgpu stop {newest.run_id}")  # fmt: skip
-    rep.result({"run": record.run_id, "state": record.state})
+            later = store.number(newest.run_id)
+            rep.warn(f"run {number} had already queued itself again: run {later} (version "
+                     f"{newest.version}). To cancel that one too: kgpu stop {later}")  # fmt: skip
+    rep.result({**_named(rep, store, record), "state": record.state})
     return 0
 
 
@@ -1114,7 +1224,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     sp = add("compare", cmd_compare, "show the results of a sweep's experiments, or of several runs, in one table")
-    sp.add_argument("runs", nargs="*", metavar="run", help="run ids (default: this project's newest sweep)")
+    sp.add_argument("runs", nargs="*", metavar="run", help="run numbers (default: this project's newest sweep)")
     sp.add_argument("--file", default="sweep.toml", help="where [result] says what to rank by (default: sweep.toml)")
     sp = add(
         "sweep",
@@ -1148,13 +1258,15 @@ def build_parser() -> argparse.ArgumentParser:
         ("pull", cmd_pull, "download a run's outputs again"),
     ):
         sp = add(name, func, text)
-        sp.add_argument("run", nargs="?", help="run id or unique prefix (default: latest)")
+        sp.add_argument("run", nargs="?", help=f"{RUN_HELP} (default: latest)")
         if name in ("attach", "pull"):
             _add_output_options(sp)
     sp = add("stop", cmd_stop, "cancel a run on Kaggle")
-    sp.add_argument("run", nargs="?", help="run id or unique prefix (default: latest)")
+    sp.add_argument("run", nargs="?", help=f"{RUN_HELP} (default: latest)")
     sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
-    add("runs", cmd_runs, "list this project's runs")
+    sp = add("runs", cmd_runs, "all runs of this project, or one in detail: kgpu runs 12")
+    sp.add_argument("run", nargs="?", help=RUN_HELP)
+    sp.add_argument("--all", action="store_true", help="every run, not only the newest ones")
     sp = add("shell", cmd_shell, "open a terminal on a Kaggle machine (uses quota while open)")
     sp.add_argument("--gpus", type=int, choices=(0, 2), default=2, help="2: GPU T4 x2 (default); 0: CPU, no quota")
     sp = add("init", cmd_init, "write a commented kgpu.toml and a fast, checkpointing train.py template")
@@ -1173,6 +1285,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Everything after the first "--" belongs to the user's script, untouched; kgpu parses only what comes before.
     # (argparse REMAINDER would also swallow kgpu's own options written after the script path.)
     argv = list(sys.argv[1:] if argv is None else argv)
+    typed = " ".join(["kgpu", *(f'"{a}"' if not a or any(c.isspace() for c in a) else a for a in argv)])
     script_args: list[str] = []
     if "--" in argv:
         cut = argv.index("--")
@@ -1181,7 +1294,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if script_args and args.command != "run":
         parser.error("arguments after -- are only for `kgpu run`")
-    args.script_args = script_args
+    args.script_args, args.typed = script_args, typed
     if args.debug:
         _enable_debug_logging()
     try:

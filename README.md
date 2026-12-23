@@ -104,7 +104,7 @@ Good to know:
   your version ranges. Pinning other versions downloads them again on every run. Lock files (`uv.lock`,
   `poetry.lock`) are not used.
 - Files your program writes to `KGPU_OUTPUT_DIR` (in the project folder on Kaggle) come back to
-  `outputs/<run id>/` on your machine. Files you didn't change are not copied back.
+  `outputs/12-train/` on your machine (the run's number and the script's name). Files you didn't change are not copied back.
 - `KGPU_RUN_ID` is set only inside a kgpu job. `KGPU_SMOKE=1` is set only in a `--smoke` run. Use them if your
   code needs to know where it is running.
 - kgpu refuses to pack your home folder or the top of a drive, and stops at 200 MB of code. For bigger data, use
@@ -137,10 +137,12 @@ Good to know:
    memory full, bf16 or `nn.DataParallel` on a T4. In PyTorch programs it counts which number formats the training uses
    and how long it waits for its `DataLoader`; `lint = false` in `kgpu.toml` turns this off. If Kaggle starts the session without its GPUs, the run stops at
    once and queues itself again (setting `gpu_retries`, default 2) instead of running on CPU.
-4. **Downloads the outputs** to `outputs/<run id>/`.
+4. **Downloads the outputs** to a folder with the run's number and the script's name, such as `outputs/12-train/`.
+   The log and kgpu's own files are in its `_kgpu/` folder.
 
-Every run is recorded in `.kgpu/` in your project. Use `kgpu runs`, `kgpu status`, `kgpu logs` and `kgpu pull`
-to look at past runs.
+Each run of a project has a number: 1, 2, 3. `kgpu runs` shows them all, with their settings, result and cost.
+`kgpu runs 12` shows one: why it failed, how busy the GPUs were, and which files changed since the run before. The
+other commands take the number too, as in `kgpu logs 12`. All this is recorded in `.kgpu/` in your project.
 
 ## Common tasks
 
@@ -284,7 +286,7 @@ args = ["--lr", "1e-4"]
   it did not change from its folder, to save space.
 - **Output:** every line is marked with its experiment: `[lr-1e-3] loss 0.5`. The live view shows what runs on each GPU,
   how far it is, its newest `kgpu.log()` values, and how many experiments are done, failed or waiting.
-- **Results:** `outputs/<run id>/experiments/<name>/`, and a table of all experiments in `outputs/<run id>/results.csv`.
+- **Results:** `outputs/12-sweep/experiments/<name>/`, and a table of all experiments in `outputs/12-sweep/results.csv`.
   The sweep exits 0 only when all of them ran and exited 0.
 - **Not possible yet:** `--chain`, `--parallel`, `--smoke`, a notebook as the script, or an experiment on both GPUs.
   `--gpus 0` runs the sweep on a free CPU session.
@@ -437,15 +439,15 @@ compare. Lower is better. At the end kgpu prints these numbers as a table, best 
 The results are on your machine, one folder per experiment:
 
 ```text
-outputs/<run id>/experiments/lr-1e-3/out-shakespeare-char/ckpt.pt
-outputs/<run id>/experiments/lr-3e-3/out-shakespeare-char/ckpt.pt
+outputs/1-sweep/experiments/lr-1e-3/out-shakespeare-char/ckpt.pt
+outputs/1-sweep/experiments/lr-3e-3/out-shakespeare-char/ckpt.pt
 ```
 
 nanoGPT's `sample.py` writes new text with a checkpoint. This runs on your own computer, without a GPU. It needs
-`pip install torch numpy tiktoken`. Put your run id in the path:
+`pip install torch numpy tiktoken`. If your sweep has another number (see `kgpu runs`), change it in the path:
 
 ```console
-python sample.py --out_dir=outputs/<run id>/experiments/lr-1e-3/out-shakespeare-char --device=cpu --num_samples=1
+python sample.py --out_dir=outputs/1-sweep/experiments/lr-1e-3/out-shakespeare-char --device=cpu --num_samples=1
 ```
 
 Our checkpoint wrote:

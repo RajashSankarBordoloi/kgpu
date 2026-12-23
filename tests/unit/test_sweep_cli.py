@@ -80,7 +80,7 @@ def test_detach_starts_one_session_and_does_not_follow(
     followed = _fake_follow(monkeypatch, 0, None)
     assert cli.main(["sweep", "--detach", "--plain"]) == 0
     assert len(submitted) == 1 and followed == []
-    assert "20261221-000000-aaaa" in capsys.readouterr().out
+    assert "run: 1\n" in capsys.readouterr().out
 
 
 def test_gpus_zero_runs_both_experiments_on_cpu(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:

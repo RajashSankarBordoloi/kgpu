@@ -104,7 +104,7 @@ def test_ctrl_c_while_waiting_leaves_the_queued_run_alone_and_says_so(
     assert cli.main(["stop", run_id, "--yes", "--plain"]) == EXIT_DETACHED
     assert kaggle.cancelled == []
     err = capsys.readouterr().err
-    assert "not cancelled" in err and f"kgpu stop {run_id}" in err  # says how to try again later
+    assert "not cancelled" in err and "kgpu stop 1" in err  # says how to try again later
 
 
 class DeadAttempt:
@@ -161,8 +161,8 @@ def test_stop_says_when_the_run_had_already_queued_itself_again(
     assert cli.main(["stop", run_id, "--yes", "--plain"]) == 0
     assert kaggle.cancelled == [777]
     err = capsys.readouterr().err
-    assert "had already queued itself again: run 20261220-000100-bbbb (version 6)" in err
-    assert "kgpu stop 20261220-000100-bbbb" in err
+    assert "had already queued itself again: run 2 (version 6)" in err
+    assert "kgpu stop 2" in err
 
 
 class CancelledWhileQueued(QueuedThenRunning):
@@ -186,7 +186,7 @@ def test_logs_says_when_a_run_never_wrote_one(
     monkeypatch.setattr(cli, "_connect", lambda rep: CancelledWhileQueued())
     assert cli.main(["logs", run_id, "--plain"]) == 0
     out = capsys.readouterr()
-    assert f"run {run_id} has no log (CANCEL_ACKNOWLEDGED)" in out.out + out.err
+    assert "run 1 has no log (CANCEL_ACKNOWLEDGED)" in out.out + out.err
 
 
 @pytest.mark.parametrize(

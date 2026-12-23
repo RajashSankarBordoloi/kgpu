@@ -4,6 +4,28 @@ All notable changes to kgpu are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Runs have numbers: 1, 2, 3 in each project. Every command takes them, as in `kgpu logs 12`. Earlier runs get numbers
+  too, and the long ids still work.
+- `kgpu runs` shows when each run started, its script and settings, its result or the kind of error, its time and its
+  GPU hours. Runs that ended since you last looked are brought up to date.
+- `kgpu runs 12` shows one run: the command as you typed it, the error and the line of your code it came from, how busy
+  the GPUs were, which files changed since the run before, and for a sweep its table and why experiments failed.
+
+### Changed
+
+- Results are downloaded to `outputs/12-train/` (number and script) instead of `outputs/<run id>/`. The log and kgpu's
+  own files are in its `_kgpu/` folder. Folders you already have stay as they are.
+- Messages name runs by number. With `--json`, `run` is still the long id, and `number` is new.
+- Python's `__pycache__` folders are no longer downloaded.
+
+### Fixed
+
+- A few digits, as in `kgpu stop 2`, could match the start of a run id. They now always mean a run's number.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

@@ -31,6 +31,12 @@ def test_wanted_patterns() -> None:
     assert keep == ["kgpu_manifest.json", "metrics.jsonl", "model.pt", "train.py"]  # kgpu's own files stay
 
 
+def test_pythons_cache_is_left_out(tmp_path: Path) -> None:
+    _store, record, _settings = _setup(tmp_path)
+    assert runs._keep(record, tmp_path, "experiments/a/__pycache__/model.cpython-313.pyc", b"x") is False
+    assert not (tmp_path / "experiments").exists()
+
+
 def test_unsafe_names_are_refused() -> None:
     assert runs._safe("a/b.txt")
     assert not any(runs._safe(n) for n in ("../x", "/etc/x", "a/../../x", "a\\..\\x", ""))
@@ -92,6 +98,9 @@ def test_pull_selection_goes_file_by_file(tmp_path: Path) -> None:
     assert (dest / "model.pt").read_bytes() == b"weights" and written == 3 and skipped == 0
     assert said[0] == "outputs: 6 files, 0.0 MB" and "3 of 6" in said[1]
     assert not (store.dir / "r1.files").exists()  # staging cleaned up
+    assert dest == tmp_path / "outputs" / "1-train"
+    assert (dest / "_kgpu" / "kgpu_manifest.json").is_file()  # kgpu's own files stay apart from the results
+    assert not (dest / "kgpu_manifest.json").exists() and (dest / "metrics.jsonl").is_file()
 
 
 def test_pull_big_selection_uses_the_zip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

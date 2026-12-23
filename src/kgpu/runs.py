@@ -1,7 +1,8 @@
 """The run lifecycle: prepare -> submit -> follow -> finish (pull outputs). No terminal output here.
 
 Each run has a record at <project>/.kgpu/runs/<run id>.json (written atomically: temp file, fsync, replace) and
-a full log at <run id>.log, appended as lines arrive. The record keeps every state change with its time, so a
+a full log at <run id>.log, appended as lines arrive. Its number is in <project>/.kgpu/numbers (numbering.py), its
+outputs go to <project>/outputs/<number>-<script>/. The record keeps every state change with its time, so a
 run can be traced and debugged afterwards, and re-attached after the client crashed or the user detached.
 """
 
@@ -25,11 +26,12 @@ from typing import Any
 
 from kgpu import __version__
 from kgpu.config import Settings
-from kgpu.errors import GpuSlotsBusyError, QuotaError, UsageError
+from kgpu.errors import GpuSlotsBusyError, KgpuError, QuotaError, UsageError
 from kgpu.events import Event, parse_event
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
 from kgpu.kaggle_client import TERMINAL_STATES, Kaggle, KernelRef, LogLine, OwnItem, PushSpec
 from kgpu.launch import LaunchPlan, plan_launch, plan_sweep
+from kgpu.numbering import KGPU_FOLDER, Numbers, folder_name, is_number
 from kgpu.packing import (
     Bundle,
     build_bundle,
@@ -113,6 +115,7 @@ class RunRecord:
     experiments: list[dict[str, Any]] | None = None  # a sweep's: name and args (None: made by kgpu before 0.6.0)
     rest_of: str | None = None  # `kgpu sweep --rest`: the run id of the sweep it continues
     outputs_dir: str | None = None
+    command: str | None = None  # the kgpu command that started it, as typed (None: started by a kgpu before 0.7.0)
     chain_parent: str | None = None  # run id this run resumed from
     chain_index: int = 1  # position in its chain (1 = first)
     chain_total: int = 1  # runs the chain may have (kgpu run --chain N)
@@ -163,7 +166,11 @@ class RunStore:
     """Run records of one project."""
 
     def __init__(self, root: Path, settings: Settings) -> None:
+        self.root = root
+        self.command: str | None = None  # the kgpu command that is running, kept in the runs it starts
         self.dir = root / settings.state_dir / "runs"
+        self.outputs = root / settings.outputs_dir
+        self._numbers = Numbers(root / settings.state_dir / "numbers", self.outputs)
 
     def record_path(self, run_id: str) -> Path:
         return self.dir / f"{run_id}.json"
@@ -176,6 +183,21 @@ class RunStore:
 
     def exists(self, run_id: str) -> bool:
         return self.record_path(run_id).is_file()
+
+    def numbers(self) -> dict[str, int]:
+        """{run id: number} of every run of this project."""
+        return self._numbers.give(sorted(p.stem for p in self.dir.glob("*.json")) if self.dir.is_dir() else [])
+
+    def number(self, run_id: str) -> int:
+        return self.numbers().get(run_id) or self._numbers.give([run_id])[run_id]
+
+    def results_dir(self, record: RunRecord) -> Path:
+        """Where the run's outputs go. Downloaded again, they go to the folder they already have."""
+        for before in (Path(record.outputs_dir) if record.outputs_dir else None, self.outputs / record.run_id):
+            if before is not None and before.is_dir() and before.parent.resolve() == self.outputs.resolve():
+                return before
+        what = "sweep" if record.launch == "sweep" else record.entry
+        return self.outputs / folder_name(self.number(record.run_id), what)
 
     def add_successor(self, parent: RunRecord) -> RunRecord:
         """Record the run a job pushed itself (from its `handoff` event: a chain's next link, or a re-queue after a
@@ -230,12 +252,18 @@ class RunStore:
         return RunRecord(**data)
 
     def find(self, key: str | None) -> RunRecord:
-        """By run id, unique id prefix, or None for the most recent run."""
+        """By number, run id or unique id prefix, or None for the most recent run."""
         runs = self.all()
         if not runs:
             raise UsageError("No runs in this project yet.", "Start one with `kgpu run train.py`.")
         if key is None:
             return runs[-1]
+        if is_number(key):  # never the start of an id: `kgpu stop 2` must not stop run 20261218-... instead
+            numbers = self.numbers()
+            for run in runs:
+                if numbers[run.run_id] == int(key):
+                    return run
+            raise UsageError(f"There is no run {key} in this project.", "`kgpu runs` lists them.")
         matches = [r for r in runs if r.run_id == key] or [r for r in runs if r.run_id.startswith(key)]
         if len(matches) != 1:
             hint = "`kgpu runs` lists them." if not matches else "Use more of the run id."
@@ -590,6 +618,7 @@ def submit(
         inputs=prepared.config.get("inputs") or [],
         experiments=(prepared.config.get("sweep") or {}).get("experiments"),
         rest_of=prepared.rest_of,
+        command=store.command,
         chain_parent=parent.run_id if parent else None,
         chain_index=int(chain.get("index", 1)),
         chain_total=int(chain.get("total", 1)),
@@ -599,6 +628,7 @@ def submit(
     )
     record.note("pushed", version=version)
     store.save(record)
+    store.numbers()  # take the number now: runs are numbered in the order they start
     return record
 
 
@@ -735,6 +765,25 @@ def read_whole_log(kaggle: Kaggle, store: RunStore, record: RunRecord) -> None:
     store.save(record)
 
 
+def bring_up_to_date(kaggle: Kaggle, store: RunStore, records: Iterable[RunRecord]) -> list[str]:
+    """Ask Kaggle about runs that may have gone on since a kgpu command last looked at them, and read the logs of
+    those that ended meanwhile. -> what could not be found out, in words."""
+
+    def look(record: RunRecord) -> str | None:
+        try:
+            newest = latest_link(kaggle, store, record)  # a chain's job starts the next run by itself
+            if refresh_state(kaggle, store, newest).finished and not newest.log_read:
+                if log_complete(store, newest) and newest.exit_code is not None:
+                    return None
+                read_whole_log(kaggle, store, newest)
+        except KgpuError as exc:
+            return f"run {store.number(record.run_id)}: {exc.message}"
+        return None
+
+    with ThreadPoolExecutor(DOWNLOAD_THREADS) as pool:
+        return [problem for problem in pool.map(look, records) if problem]
+
+
 def log_complete(store: RunStore, record: RunRecord) -> bool:
     """Whether the saved log goes to the job's end."""
     log = store.log_path(record.run_id)
@@ -832,11 +881,17 @@ def _project_name(record: RunRecord, name: str) -> str:
     return name
 
 
+# Saved with every session, but not by the user's program: kept apart from its results.
+NOT_THE_USERS = (JobPaths.MANIFEST, "__huggingface_repos__.json")  # the second one is Kaggle's
+
+
 def _keep(record: RunRecord, dest: Path, name: str, data: bytes) -> bool | None:
     """Write one output file. -> True written, False skipped (an unchanged project file), None unsafe name."""
-    target = (dest / name).resolve()
+    target = (dest / KGPU_FOLDER / name if name in NOT_THE_USERS else dest / name).resolve()
     if dest.resolve() not in target.parents:
         return None  # never write outside the destination
+    if "__pycache__" in PurePosixPath(name).parts:
+        return False  # Python's own cache, of no use here
     if record.bundle_files.get(_project_name(record, name)) == hashlib.sha256(data).hexdigest():
         return False  # the job's copy of an unchanged project file
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -852,14 +907,14 @@ def pull(
     settings: Settings,
     info: Callable[[str], None] | None = None,
 ) -> tuple[Path, int, int] | None:
-    """Download outputs (all, or those settings.pull / settings.exclude select) into <outputs_dir>/<run id>/.
+    """Download outputs (all, or those settings.pull / settings.exclude select) into <outputs_dir>/<number>-<script>/.
     -> (dir, files written, unchanged code skipped), or None when the session saved nothing."""
     session_id = _session_id_for_outputs(kaggle, record)
     if session_id is None:
         record.note("pulled", files=0, skipped_unchanged=0, reason="no saved outputs")
         store.save(record)
         return None
-    dest = root / settings.outputs_dir / record.run_id
+    dest = store.results_dir(record)
     say = info or (lambda _m: None)
     if record.output_bytes is not None:
         say(f"outputs: {record.output_files} files, {_megabytes(record.output_bytes)}")
@@ -892,9 +947,9 @@ def pull(
         finally:
             zpath.unlink(missing_ok=True)
     log = store.log_path(record.run_id)
+    (dest / KGPU_FOLDER).mkdir(parents=True, exist_ok=True)
     if log.is_file():
-        dest.mkdir(parents=True, exist_ok=True)
-        (dest / "kgpu.log").write_text(log.read_text(encoding="utf-8"), encoding="utf-8")
+        (dest / KGPU_FOLDER / "kgpu.log").write_text(log.read_text(encoding="utf-8"), encoding="utf-8")
     record.outputs_dir = str(dest)
     record.note("pulled", files=written, skipped_unchanged=skipped)
     store.save(record)
@@ -918,8 +973,3 @@ def leftovers(kaggle: Kaggle, root: Path, settings: Settings, everything: bool) 
     notebook = f"{kaggle.username}/{settings.notebook or notebook_slug(root.name)}"
     uploaded = set(HashCache(root / settings.state_dir / INPUTS_CACHE).datasets)
     return [n for n in notebooks if n.ref == notebook] + [d for d in datasets if d.ref in uploaded]
-
-
-def manifest_in(dest: Path) -> dict[str, Any] | None:
-    path = dest / JobPaths.MANIFEST
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None

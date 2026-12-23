@@ -11,8 +11,8 @@ import csv
 import io
 import math
 import re
-from collections.abc import Iterable
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kgpu.events import parse_event
@@ -132,6 +132,15 @@ def ranked(rows: list[Row], spec: ResultSpec | None) -> list[Row]:
         return rows
     sign = 1 if spec.best == "min" else -1
     return sorted(rows, key=lambda r: (r.best is None, sign * (r.best or 0.0)))
+
+
+def with_numbers(rows: list[Row], numbers: Mapping[str, int]) -> list[Row]:
+    """For people: runs by their number instead of their id."""
+
+    def number(run_id: str) -> str:
+        return str(numbers.get(run_id, run_id))
+
+    return [replace(r, run=number(r.run), name=f"run {number(r.run)}" if r.name == r.run else r.name) for r in rows]
 
 
 def _number(value: float | None) -> str:
