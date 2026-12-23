@@ -99,7 +99,8 @@ def test_rendered_script_compiles_and_carries_payload(tmp_path: Path) -> None:
     exec(script, namespace)  # defines everything without running main()
     assert base64.b64decode(str(namespace["KGPU_PAYLOAD"])) == bundle.zip_bytes
     assert namespace["EVENT_PREFIX"] == "KGPU "
-    assert set(namespace["KGPU_RUNTIME"]) == {"__init__.py", "protocol.py", "metrics.py", "ckpt.py"}  # type: ignore[arg-type]
+    shipped = {"__init__.py", "protocol.py", "metrics.py", "ckpt.py", "job/usage.py"}
+    assert set(namespace["KGPU_RUNTIME"]) == shipped  # type: ignore[arg-type]
     config = namespace["KGPU_CONFIG"]
     assert isinstance(config, dict) and config["code"]["sha256"] == bundle.sha256
     assert config["requirements"] is True and config["docker"] is None

@@ -62,6 +62,8 @@ except NameError:  # pragma: no cover - imported as a module (tests, type checki
 WORK_DIR = JobPaths.WORK_DIR
 INPUT_DIR = JobPaths.INPUT_DIR
 RUNTIME_DIR = JobPaths.RUNTIME_DIR
+USAGE_DIR = JobPaths.USAGE_DIR
+USAGE_EVERY_S = 30.0  # how often a sample carries the program's own counts
 _SECRETISH = re.compile(r"TOKEN|KEY|SECRET|PASS|CRED|AUTH", re.IGNORECASE)
 _IDENTITY_ENV = re.compile(r"^(KAGGLE_|COLAB_|BUILD|IMAGE|DOCKER|GIT_COMMIT)")
 
@@ -198,22 +200,68 @@ def unpack(config: dict[str, Any], payload: str) -> list[str]:
 
 
 def install_runtime(runtime_files: dict[str, str]) -> None:
-    """Make `import kgpu` (checkpoint and metric helpers) work for the user's code on Kaggle."""
+    """Make `import kgpu` (checkpoint and metric helpers) work for the user's code on Kaggle. job/usage.py goes to a
+    folder of its own, under the name Python runs at startup: only programs that get that folder are counted."""
     pkg = posixpath.join(RUNTIME_DIR, "kgpu")
     os.makedirs(pkg, exist_ok=True)
+    os.makedirs(USAGE_DIR, exist_ok=True)
     for name, source in runtime_files.items():
-        with open(posixpath.join(pkg, name), "w", encoding="utf-8") as fh:
+        usage = name == "job/usage.py"
+        path = posixpath.join(USAGE_DIR, "sitecustomize.py") if usage else posixpath.join(pkg, name)
+        with open(path, "w", encoding="utf-8") as fh:
             fh.write(source)
+
+
+# -- what the program counted (job/usage.py) ------------------------------------------------------------------------
+
+
+def usage_folder(experiment: str | None) -> str:
+    return posixpath.join(USAGE_DIR, "counts", experiment or "")
+
+
+def read_usage(experiment: str | None = None) -> dict[str, Any] | None:
+    """One record for a program's processes: the formats of all of them added up, and the data wait of the process
+    that asked for the most batches (with DistributedDataParallel each process waits for its own data)."""
+    record: dict[str, Any] = {"autocast": {}, "params": {}, "wait_s": 0.0, "span_s": 0.0, "batches": 0}
+    found = False
+    folder = usage_folder(experiment)
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(posixpath.join(folder, name), encoding="utf-8") as fh:
+                counts = json.load(fh)
+            for kind in ("autocast", "params"):
+                for key, value in counts[kind].items():
+                    record[kind][key] = record[kind].get(key, 0) + value
+            if counts["batches"] > record["batches"]:
+                record.update({k: round(counts[k], 2) for k in ("wait_s", "span_s", "batches")})
+            found = True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    if not found:
+        return None
+    return {**record, **_tag(experiment)}
+
+
+def usage_records(config: dict[str, Any]) -> list[dict[str, Any]]:
+    if not config.get("usage"):
+        return []
+    experiments = config["sweep"]["experiments"] if config.get("launch") == "sweep" else []
+    names = [e["name"] for e in experiments] or [None]
+    return [record for name in names if (record := read_usage(name)) is not None]
 
 
 # -- sampling -----------------------------------------------------------------------------------------------------
 
 
 class Sampler(threading.Thread):
-    def __init__(self, interval: float, has_gpu: bool) -> None:
+    def __init__(self, interval: float, has_gpu: bool, config: dict[str, Any] | None = None) -> None:
         super().__init__(daemon=True, name="kgpu-sampler")
         self.interval = interval
         self.has_gpu = has_gpu
+        self.config = config or {}
+        self._usage_at = time.monotonic()
         self.stop = threading.Event()
         self._cpu_prev: tuple[int, int] | None = None
 
@@ -263,17 +311,34 @@ class Sampler(threading.Thread):
                 )
         return rows
 
+    def sample(self, last: bool = False) -> None:
+        """Emit one sample. Every USAGE_EVERY_S it also carries what the program counted, and so does the last one."""
+        used, total = self._ram_mib()
+        usage = []
+        if last or time.monotonic() - self._usage_at >= USAGE_EVERY_S:
+            self._usage_at = time.monotonic()
+            usage = usage_records(self.config)
+        emit(
+            EventType.SAMPLE,
+            gpus=self._gpus() if self.has_gpu else [],
+            cpu=self._cpu_percent(),
+            ram_used_mib=used,
+            ram_total_mib=total,
+            **({"usage": usage} if usage else {}),
+        )
+
     def run(self) -> None:
         while not self.stop.is_set():
-            used, total = self._ram_mib()
-            emit(
-                EventType.SAMPLE,
-                gpus=self._gpus() if self.has_gpu else [],
-                cpu=self._cpu_percent(),
-                ram_used_mib=used,
-                ram_total_mib=total,
-            )
+            self.sample()
             self.stop.wait(self.interval)
+
+    def finish(self) -> None:
+        """The program has ended: stop sampling, then report its final counts (a short run has had none yet)."""
+        self.stop.set()
+        if self.is_alive():
+            self.join(timeout=15)
+        if self.config.get("usage"):
+            self.sample(last=True)
 
 
 # -- the user's process -------------------------------------------------------------------------------------------
@@ -417,12 +482,19 @@ def child_env(
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     project = [posixpath.join(WORK_DIR, p) for p in config.get("paths", [])]
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (RUNTIME_DIR, *project, WORK_DIR, env.get("PYTHONPATH", "")) if p)
+    usage = [USAGE_DIR] if config.get("usage") else []
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (*usage, RUNTIME_DIR, *project, WORK_DIR, env.get("PYTHONPATH", "")) if p
+    )
     env[Env.DEADLINE] = str(int(program_deadline(deadline, warn_at)))
     env[Env.RUN_ID] = config["run_id"]
     env[Env.OUTPUT_DIR] = WORK_DIR
     for key, value in config.get("env", {}).items():
         env[key] = value
+    if usage:
+        env[Env.USAGE_DIR] = usage_folder(experiment["name"] if experiment is not None else None)
+        with contextlib.suppress(OSError):  # without the folder nothing is counted
+            os.makedirs(env[Env.USAGE_DIR], exist_ok=True)
     if experiment is not None:
         env[Env.OUTPUT_DIR] = posixpath.join(WORK_DIR, experiment["dir"])
         gpu = experiment.get("gpu")
@@ -948,7 +1020,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
     exit_code = 1
     warned = reached = no_gpu = False
     results: dict[str | None, tuple[int, bool]] = {}  # a sweep's experiments, by name
-    sampler = Sampler(config.get("sample_s", 2.0), has_gpu=bool(static))
+    sampler = Sampler(config.get("sample_s", 2.0), has_gpu=bool(static), config=config)
     files: list[str] = []
     try:
         verdict = gpu_verdict(config, len(static))
@@ -1000,6 +1072,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
         else:
             exit_code, warned = run_child(config, deadline, warn_at, secrets)
         reached = warned or time.time() >= program_deadline(deadline, warn_at)  # stopped for the time limit
+        sampler.finish()
         handed = handoff(original, exit_code, reached, script_path)
         if handed is not None:
             emit(EventType.HANDOFF, **handed)
@@ -1028,6 +1101,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             "deadline_signal_sent": warned,
             "time_limit_reached": reached,
             "inputs": config.get("inputs", []),  # what --data resolved to (dataset version, content SHA-256)
+            "usage": usage_records(config) or None,  # number formats and data waits the program counted
             "resumed_from": (config.get("resume") or {}).get("session_id"),
             "chain": {k: v for k, v in (config.get("chain") or {}).items() if k != "push"} or None,
             **({"no_gpu": True} if no_gpu else {}),

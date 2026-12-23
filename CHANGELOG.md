@@ -12,6 +12,9 @@ All notable changes to kgpu are recorded here. The format follows
   run would stop on Kaggle with "No such file". The warning names the files and says how to send them.
 - When a run fails on an error that is common on Kaggle, kgpu says how to fix it. The first ones are LoRA with Kaggle's
   outdated `torchao`, TRL's bf16, and fp16 training of a model that was loaded in bf16 or fp16.
+- While a PyTorch program trains on a GPU, kgpu warns when it really trains in bf16 (slow on a T4), and when it spends
+  most of its time waiting for data while the GPU is mostly idle. To know this, kgpu counts inside your program which
+  number formats it uses and how long it waits for its `DataLoader`. `lint = false` turns this off.
 
 ### Fixed
 

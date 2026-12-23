@@ -6,6 +6,7 @@ sampling interval does not matter). The effects behind them were measured on Kag
 - both GPUs idle while the program runs: the model or data never reached the GPU;
 - low GPU use with the 4 CPUs saturated: the input pipeline is the limit (CPU image decoding topped out at about
   547 images/s, below what two T4s consume on ResNet-50);
+- the program's own counts (job/usage.py): it trains in bf16, or waits for data while the GPUs are mostly idle;
 - GPU memory almost full;
 - the clock held down by the power cap: normal on T4 (98% of busy samples) and worth knowing once, not fixing.
 """
@@ -19,6 +20,9 @@ IDLE_UTIL = 2.0  # % at or below which a GPU counts as idle
 BUSY_UTIL = 30.0  # % at or above which a GPU counts as busy
 STARVED_UTIL = 50.0  # mean GPU use below this, with the CPUs saturated, means the GPUs wait for data
 SATURATED_CPU = 90.0  # % host CPU (all cores) counted as saturated
+WAITING_SHARE = 0.5  # part of the time a program spends waiting for its next batch that counts as waiting for data
+WAIT_WINDOW_S = 15.0  # the shortest stretch of data loading judged: starting the workers alone takes seconds
+MIN_AUTOCASTS = 10  # fewer uses of a number format are a check at startup, not training
 FULL_MEMORY = 0.95  # fraction of a GPU's memory in use
 POWER_CAP_BIT = 0x4  # NVML clock-event reason: SW power cap (nvml.h)
 
@@ -33,6 +37,8 @@ class Rule:
 RULES = {
     r.key: r
     for r in (
+        Rule("slow_format", 0, "warn"),  # counted by the program itself: nothing to wait for
+        Rule("waits_for_data", 0, "warn"),  # already judged over a stretch of time
         Rule("one_gpu_idle", 10, "warn"),
         Rule("no_gpu_use", 180, "warn"),
         Rule("input_bound", 30, "warn"),
@@ -56,6 +62,17 @@ def _throttled(mask: Any, bit: int) -> bool:
         return False
 
 
+def trains_in_bf16(usage: dict[str, Any]) -> bool:
+    """From the counts of one program: is most of its training done in bf16? Autocast decides the format where the
+    program uses it; otherwise the format of the trained parameters does."""
+    autocast = {k: n for k, n in (usage.get("autocast") or {}).items() if k.startswith("cuda:")}
+    if sum(autocast.values()) >= MIN_AUTOCASTS:
+        return bool(2 * autocast.get("cuda:bfloat16", 0) > sum(autocast.values()))
+    params = usage.get("params") or {}
+    bf16: int = sum(n for k, n in params.items() if k.endswith(":bfloat16"))
+    return not autocast and 2 * bf16 > sum(params.values())
+
+
 class Diagnoser:
     """Feed it every sample; it says which diagnoses hold now and which just started."""
 
@@ -65,16 +82,65 @@ class Diagnoser:
         self._since: dict[str, float] = {}  # key -> sample time the condition started holding
         self._messages: dict[str, str] = {}
         self._reported: set[str] = set()
+        self._bf16: list[str] = []  # who trains in bf16: "the program", or a sweep's experiments
+        self._waiting = ""  # the message, while the program spends its time waiting for data
+        self._loaded: dict[str, tuple[float, float]] = {}  # program -> (wait_s, span_s) when last judged
+        self._busiest: list[float] = []  # per sample since the last counts: the use of the busier GPU
 
     def session(self, gpus: list[dict[str, Any]]) -> None:
         self.mem_total = {int(g["index"]): float(g["mem_total_mib"]) for g in gpus if g.get("mem_total_mib")}
+
+    def _usage(self, records: list[dict[str, Any]]) -> None:
+        """Judge what the programs counted since the last time (job/usage.py)."""
+        for r in records:
+            who = f"experiment {r['experiment']}" if r.get("experiment") else "the program"
+            if who not in self._bf16 and trains_in_bf16(r):
+                self._bf16.append(who)
+        shares = []
+        for r in records:
+            name = str(r.get("experiment") or "")
+            wait, span = float(r.get("wait_s") or 0.0), float(r.get("span_s") or 0.0)
+            if not span:
+                continue
+            if name not in self._loaded:  # training has started: judge from here on, not the idle start-up before it
+                self._loaded[name] = (wait, span)
+                self._busiest = []
+                continue
+            old_wait, old_span = self._loaded[name]
+            if span - old_span < WAIT_WINDOW_S:
+                continue
+            self._loaded[name] = (wait, span)
+            shares.append((wait - old_wait) / (span - old_span))
+        if not shares:
+            return
+        use = sum(self._busiest) / len(self._busiest) if self._busiest else 100.0
+        self._busiest = []
+        self._waiting = ""
+        if min(shares) >= WAITING_SHARE and use < STARVED_UTIL:
+            self._waiting = (
+                f"the program spends {min(shares):.0%} of its time waiting for data while the GPU is mostly idle "
+                f"(GPU use {use:.0f}%): try DataLoader num_workers=4 and pin_memory=True, decode on the GPU, or "
+                "pre-process the data once"
+            )
 
     def _conditions(self, sample: dict[str, Any]) -> dict[str, str]:
         gpus = sample.get("gpus") or []
         utils = [float(g.get("util") or 0.0) for g in gpus]
         found: dict[str, str] = {}
+        if sample.get("usage"):
+            self._usage(sample["usage"])
+        if self._bf16:
+            found["slow_format"] = (
+                f"{' and '.join(self._bf16)} trained in bf16, which a T4 has no fast hardware for: fp16 is several "
+                "times faster (torch.autocast('cuda', torch.float16) with a GradScaler, or fp16=True in a Hugging Face "
+                "Trainer)"
+            )
+        if self._waiting:
+            found["waits_for_data"] = self._waiting
         if not utils:
             return found
+        if self.running and not sample.get("usage"):  # the last sample with counts comes after the program's end
+            self._busiest.append(max(utils))
         if len(utils) == 2 and max(utils) >= BUSY_UTIL and min(utils) <= IDLE_UTIL:
             found["one_gpu_idle"] = (
                 "one GPU is idle: the program uses a single GPU (DistributedDataParallel would use both)"
@@ -85,7 +151,8 @@ class Diagnoser:
             )
         cpu = sample.get("cpu")
         mean_util = sum(utils) / len(utils)
-        if self.running and cpu is not None and cpu >= SATURATED_CPU and mean_util < STARVED_UTIL:
+        starved = self.running and cpu is not None and cpu >= SATURATED_CPU and mean_util < STARVED_UTIL
+        if starved and not self._waiting:  # the counts say it better
             found["input_bound"] = (
                 f"GPUs are waiting for data (GPU use {mean_util:.0f}%, CPU {cpu:.0f}%): try DataLoader "
                 "num_workers=4 and pin_memory=True, decode on the GPU, or pre-process the data once"

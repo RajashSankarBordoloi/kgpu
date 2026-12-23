@@ -359,6 +359,8 @@ def prepare(
         config["paths"] = paths
     if module:
         config["module"] = module
+    if plan.gpu and settings.lint:
+        config["usage"] = True  # count number formats and data waits in the program (job/usage.py)
     if smoke:
         config["env"] = {Env.SMOKE: "1"}
     if settings.secrets:

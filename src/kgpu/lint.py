@@ -19,7 +19,9 @@ from pathlib import Path
 _BF16 = re.compile(r"\bbfloat16\b|\bbf16\b")
 _DATA_PARALLEL = re.compile(r"(?<!Distributed)DataParallel\s*\(")
 _TRAINS = re.compile(r"\.backward\s*\(|\bTrainer\s*\(|\.fit\s*\(")
-BF16_MESSAGE = "bfloat16 is emulated on T4 (slower than fp32); use fp16 autocast with GradScaler"
+BF16_MESSAGE = (
+    "bfloat16 is emulated on T4 (slower than fp32); if this run trains in it, use fp16 autocast with GradScaler"
+)
 DATA_PARALLEL_MESSAGE = (
     "nn.DataParallel scales worse than DistributedDataParallel; call init_process_group and kgpu launches torchrun"
 )

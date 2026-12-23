@@ -132,7 +132,8 @@ Good to know:
    `device_map="auto"` is one case to choose yourself: if the model fits on one GPU, use `--launch torchrun`.
 3. **Runs it on Kaggle.** It pushes the project, installs the dependencies, and streams the output with live GPU
    readings and your own metrics. It also warns about common waste, such as one GPU idle, the GPU waiting on data,
-   memory full, bf16 or `nn.DataParallel` on a T4. If Kaggle starts the session without its GPUs, the run stops at
+   memory full, bf16 or `nn.DataParallel` on a T4. In PyTorch programs it counts which number formats the training uses
+   and how long it waits for its `DataLoader`; `lint = false` in `kgpu.toml` turns this off. If Kaggle starts the session without its GPUs, the run stops at
    once and queues itself again (setting `gpu_retries`, default 2) instead of running on CPU.
 4. **Downloads the outputs** to `outputs/<run id>/`.
 
@@ -331,8 +332,9 @@ kgpu sends the project to Kaggle, starts one experiment on each T4, and prints b
 [lr-3e-3] step 1750: train loss 1.1527, val loss 1.4643
 ```
 
-Before it starts, kgpu 0.4.1 and newer warn that `train.py` mentions bf16, which is slow on a T4. You can ignore that
-here: kgpu checks the code, not the `args`, and `--dtype=float16` already avoids bf16.
+Before it starts, kgpu warns that `train.py` mentions bf16, which is slow on a T4. You can ignore that here: this check
+reads the code, not the `args`, and `--dtype=float16` already avoids bf16. From 0.5.0, kgpu warns again during the run
+only if the training really uses bf16.
 
 You can press Ctrl-C or close the terminal: the run continues on Kaggle. `kgpu attach` picks it up again and downloads
 the results when it ends.

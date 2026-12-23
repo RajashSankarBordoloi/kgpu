@@ -28,7 +28,9 @@ class EventType:
     PHASE = "phase"  # name: "install" | "run" | "wait_previous"; deadline/warn_at for "run"
     INSTALLED = "installed"  # exit, seconds
     START = "start"  # cmd, cwd; experiment (sweep only)
-    SAMPLE = "sample"  # gpus (live readings), cpu, ram_used_mib, ram_total_mib
+    # gpus (live readings), cpu, ram_used_mib, ram_total_mib; now and then usage: what each program counted so far
+    # (job/usage.py), one record per program: autocast, params, wait_s, span_s, batches; experiment (sweep only)
+    SAMPLE = "sample"
     METRIC = "metric"  # step, values
     DEADLINE = "deadline"  # action: "SIGTERM" | "SIGKILL", seconds_left; experiment (sweep only)
     ERROR = "error"  # message (failure inside the bootstrap itself)
@@ -58,6 +60,7 @@ class Env:
     DATA = "KGPU_DATA"  # mount path of the first --data input, if any
     INPUTS = "KGPU_INPUTS"  # JSON {name: mount path} of every --data input
     SMOKE = "KGPU_SMOKE"  # "1" in a --smoke run (free CPU, short): code may shorten its work when set
+    USAGE_DIR = "KGPU_USAGE_DIR"  # where job/usage.py writes its counts (unset: it counts nothing)
     RESUME_DIR = "KGPU_RESUME_DIR"  # outputs of the previous run in a chain, for kgpu.Checkpointer.load_latest
 
 
@@ -65,6 +68,7 @@ class JobPaths:
     WORK_DIR = "/kaggle/working"  # saved as the session's output
     INPUT_DIR = "/kaggle/input"  # read-only mounts of datasets, notebooks, competitions, models
     RUNTIME_DIR = "/tmp/kgpu_runtime"  # the shipped `kgpu` helpers; not saved
+    USAGE_DIR = "/tmp/kgpu_usage"  # job/usage.py as sitecustomize.py, and the counts it writes; not saved
     MANIFEST = "kgpu_manifest.json"  # provenance record written at the end of every run
     METRICS = "metrics.jsonl"  # one JSON object per kgpu.log() call
     KGPU_FILES = (MANIFEST, METRICS)  # always downloaded, whatever --pull / --exclude say
