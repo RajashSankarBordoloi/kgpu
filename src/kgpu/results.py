@@ -157,7 +157,12 @@ def table(rows: list[Row], spec: ResultSpec | None) -> tuple[list[str], list[lis
                      _number(row.last)]  # fmt: skip
         else:
             line += [_number(row.newest.get(key)) for key in logged]
-        line += [duration(row.seconds) if row.seconds else "-", row.ended, *([row.run] if runs else []), row.args]
+        line += [
+            duration(row.seconds) if row.seconds else "-",
+            row.ended.split(" (")[0],
+            *([row.run] if runs else []),
+            row.args,
+        ]
         cells.append(line)
     return head, cells
 

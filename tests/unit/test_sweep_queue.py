@@ -201,3 +201,11 @@ def test_one_stopped_by_the_time_limit_did_not_finish() -> None:
     stopped = {"experiment": "a", "exit": 0, "seconds": 720, "waiting": 3, "time_limit": True}
     said = "experiment a was stopped by the time limit after 12 min; 3 waiting"
     assert chain_notices(Event("experiment_end", stopped)) == [("warn", said)]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "words"),
+    [(58.4, "58 s"), (60, "1 min 0 s"), (65, "1 min 5 s"), (3599.6, "1 h 0 min"), (7800, "2 h 10 min")],
+)
+def test_two_times_can_be_compared(seconds: float, words: str) -> None:
+    assert bootstrap._clock_words(seconds) == words

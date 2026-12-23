@@ -621,13 +621,21 @@ def _group_alive(pid: int) -> bool:
     return False
 
 
+def _clock_words(seconds: float) -> str:
+    """Precise enough to compare two times: 58 s, 1 min 5 s, 2 h 10 min."""
+    s = round(seconds)
+    if s < 60:
+        return f"{s} s"
+    return f"{s // 60} min {s % 60} s" if s < 3600 else f"{s // 3600} h {s % 3600 // 60} min"
+
+
 def _why_not_start(warn_at: float, shortest: float | None) -> str:
     """Why the next experiment must not start, or "". It never depends on the experiments' results."""
     left = warn_at - time.time()
     if left <= 0:
         return "the time limit was reached"
     if shortest is not None and left < shortest:
-        return f"too little time left ({left / 60:.0f} min; the shortest experiment took {shortest / 60:.0f} min)"
+        return f"too little time left ({_clock_words(left)}; the shortest experiment took {_clock_words(shortest)})"
     if os.path.isdir(WORK_DIR) and shutil.disk_usage(WORK_DIR).free < MIN_FREE_BYTES:
         return "the output disk is full (Kaggle saves at most 20 GB)"
     return ""

@@ -95,11 +95,15 @@ def test_a_match_that_is_no_number_is_skipped() -> None:
 def test_failed_and_missing_experiments_are_named() -> None:
     text = "\n".join([ev("phase", name="run", experiments=["a", "b", "c"]), ev("start", cmd=["p", "t"], experiment="a"),
                       metric("a", 1, loss=1), ev("experiment_end", experiment="a", exit=1, seconds=5),
-                      ev("experiment_end", experiment="b", exit=None, seconds=0, not_run="the time limit was reached"),
+                      ev("experiment_end", experiment="b", exit=None, seconds=0,
+                         not_run="too little time left (58 s; the shortest experiment took 1 min 2 s)"),
                       ev("done", exit=1)])  # fmt: skip
     assert [(r.name, r.ended) for r in rows(text, LOW)] == [
-        ("a", "exit 1"), ("b", "not run: the time limit was reached"), ("c", "not run"),
+        ("a", "exit 1"), ("b", "not run: too little time left (58 s; the shortest experiment took 1 min 2 s)"),
+        ("c", "not run"),
     ]  # fmt: skip
+    shown = as_csv(rows(text, LOW), LOW)
+    assert "not run: too little time left" in shown and "shortest" not in shown  # said in full when it happened
     started = text.split("\n")[:3]
     assert rows("\n".join(started), LOW)[0].ended == "still running"
 
