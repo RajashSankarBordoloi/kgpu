@@ -11,10 +11,13 @@ All notable changes to kgpu are recorded here. The format follows
 - `kgpu sweep` runs any number of experiments from 2 to 100, not only two. Each T4 starts the next one as soon as it is
   free, a failed one does not stop the others, and none is started that cannot finish before the time limit. The summary
   says how each one ended, or why it did not run.
+- While a sweep runs, kgpu shows which experiments run on which GPU, how far they are, their newest `kgpu.log()` values,
+  and how many are done, failed or waiting. With `total_steps`, each gets its own finish time.
 
 ### Changed
 
 - When a sweep's experiment ends, the project files it did not change are removed from its output folder.
+- Values logged with `kgpu.log()` in a sweep are shown like in a normal run, not as raw JSON.
 - Experiment names must differ in more than upper and lower case: they are folder names.
 
 ## [0.5.0] - 2026-12-23

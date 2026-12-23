@@ -525,6 +525,7 @@ class ChildSpec:
     cmd: list[str]
     env: dict[str, str]
     cwd: str
+    gpu: int | None = None  # a sweep experiment's T4
 
 
 SWEEP_SLOTS = 2  # experiments running at once: one per T4 (on CPU too: 4 cores and 30 GB are shared)
@@ -537,9 +538,20 @@ def _relay(name: str, stream: IO[bytes]) -> None:
     for raw in iter(stream.readline, b""):
         text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
         with _emit_lock:
-            sys.stdout.write(f"[{name}] {text}\n")
+            sys.stdout.write(_labelled(name, text) + "\n")
             sys.stdout.flush()
     stream.close()
+
+
+def _labelled(name: str, text: str) -> str:
+    """An experiment's line with its name in front. What it reports with kgpu.log() stays an event, with the name in
+    it, so the client can show it."""
+    if text.startswith(EVENT_PREFIX):
+        with contextlib.suppress(ValueError):
+            record = json.loads(text[len(EVENT_PREFIX) :])
+            if isinstance(record, dict) and record.get("type") == EventType.METRIC:
+                return EVENT_PREFIX + json.dumps({**record, "experiment": name}, separators=(",", ":"))
+    return f"[{name}] {text}"
 
 
 def _tag(name: str | None) -> dict[str, str]:
@@ -582,7 +594,8 @@ MIN_FREE_BYTES = 10**9  # with less disk space than this an experiment would onl
 
 
 def _start(child: ChildSpec, relays: list[threading.Thread]) -> subprocess.Popen[bytes]:
-    emit(EventType.START, cmd=child.cmd, cwd=child.cwd, **_tag(child.name))
+    where = {} if child.name is None else {"gpu": child.gpu}
+    emit(EventType.START, cmd=child.cmd, cwd=child.cwd, **_tag(child.name), **where)
     labelled = child.name is not None  # a sweep experiment: its lines are relayed with the name in front
     proc = subprocess.Popen(
         child.cmd,
@@ -716,7 +729,7 @@ def sweep_queue(
             folder = prepare_experiment(config, experiment["name"], files, WORK_DIR)
             placed = {**experiment, "gpu": slot if config.get("gpu") else None}
             env = child_env(config, deadline, warn_at, secrets, placed)
-            return ChildSpec(experiment["name"], child_command(config, placed), env, folder)
+            return ChildSpec(experiment["name"], child_command(config, placed), env, folder, placed["gpu"])
 
         return Queued(experiment["name"], make, lambda: tidy_experiment(experiment["name"], files, WORK_DIR))
 
@@ -1192,8 +1205,9 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
         limit = float(config["time_limit_s"])
         deadline = started + limit - 30  # Kaggle's clock started a little before this script did
         warn_at = deadline - float(config["warn_margin_s"])
+        names = {"experiments": [e["name"] for e in config["sweep"]["experiments"]]} if config.get("sweep") else {}
         emit(EventType.PHASE, name="run", deadline=round(deadline), warn_at=round(warn_at), time_limit_s=round(limit),
-             chain=bool(config.get("chain")))  # fmt: skip
+             chain=bool(config.get("chain")), **names)  # fmt: skip
         secrets = load_secrets(config.get("secrets", []))
         if config["launch"] == "sweep":
             queue = sweep_queue(config, files, deadline, warn_at, secrets)

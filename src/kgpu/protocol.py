@@ -25,13 +25,14 @@ SCHEMA_VERSION = 1
 class EventType:
     SESSION = "session"  # session_id, run_id, gpus (static facts), python, env (identity variables)
     UNPACKED = "unpacked"  # files, mounts
-    PHASE = "phase"  # name: "install" | "run" | "wait_previous"; for "run": deadline, warn_at, time_limit_s, chain
+    PHASE = "phase"  # name: "install" | "run" | "wait_previous"; for "run": deadline, warn_at, time_limit_s, chain,
+    # experiments (sweep only: their names, in order)
     INSTALLED = "installed"  # exit, seconds
-    START = "start"  # cmd, cwd; experiment (sweep only)
+    START = "start"  # cmd, cwd; experiment and gpu (sweep only)
     # gpus (live readings), cpu, ram_used_mib, ram_total_mib; now and then usage: what each program counted so far
     # (job/usage.py), one record per program: autocast, params, wait_s, span_s, batches; experiment (sweep only)
     SAMPLE = "sample"
-    METRIC = "metric"  # step, values; total_steps if the program gave it
+    METRIC = "metric"  # step, values; total_steps if the program gave it; experiment (sweep only)
     DEADLINE = "deadline"  # action: "SIGTERM" | "SIGKILL", seconds_left; experiment (sweep only)
     ERROR = "error"  # message (failure inside the bootstrap itself)
     # from_session, files (checkpoint files fetched and verified for a chained run); image_from/image_to when the

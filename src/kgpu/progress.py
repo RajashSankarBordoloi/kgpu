@@ -23,7 +23,8 @@ MAX_MARKS = 2000  # steps kept; beyond that every second one is dropped
 
 
 class Progress:
-    def __init__(self) -> None:
+    def __init__(self, experiment: str | None = None) -> None:
+        self._experiment = experiment  # a sweep's experiment: only its own steps count
         self._began: float | None = None  # the session's start
         self._now = 0.0  # the newest event's time, and when it arrived here
         self._arrived = time.monotonic()
@@ -46,7 +47,7 @@ class Progress:
         elif event.type == EventType.PHASE and d.get("name") == "run":
             self._stop_at, self.time_limit_s = d.get("warn_at"), d.get("time_limit_s")
             self._chain = bool(d.get("chain"))
-        elif event.type == EventType.METRIC:
+        elif event.type == EventType.METRIC and d.get("experiment") == self._experiment:
             self._mark(float(t), d.get("step"), d.get("total_steps"))
         elif event.type == EventType.DONE:
             self._marks = []

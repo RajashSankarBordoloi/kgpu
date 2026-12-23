@@ -438,7 +438,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     from kgpu import runs
     from kgpu.sweep import read_sweep_file
 
-    rep: Reporter = JsonReporter() if args.json else PlainReporter()
+    rep = _reporter(args)
     overrides: dict[str, Any] = {}
     if args.time:
         overrides["time_limit_s"] = parse_duration(args.time)

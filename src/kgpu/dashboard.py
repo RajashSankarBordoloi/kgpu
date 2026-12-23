@@ -20,6 +20,7 @@ from kgpu.kaggle_client import LogLine
 from kgpu.progress import Progress, duration
 from kgpu.protocol import EventType
 from kgpu.redact import redact
+from kgpu.sweep_status import DONE, FAILED, NOT_RUN, RUNNING, SweepStatus
 
 # NVML clock-event reasons (bit values from NVIDIA's nvml.h), in words a user can act on.
 THROTTLE_REASONS = {
@@ -149,10 +150,24 @@ def track(diagnoser: Diagnoser, event: Event) -> None:
     """Keep a Diagnoser in step with the run: GPU sizes from the session, whether the program is running."""
     if event.type == EventType.SESSION:
         diagnoser.session(event.data.get("gpus") or [])
+    elif event.type == EventType.PHASE and event.data.get("experiments"):
+        diagnoser.sweep = True
     elif event.type == EventType.START:
         diagnoser.running = True
     elif event.type == EventType.DONE:
         diagnoser.running = False
+
+
+def limit_warnings(progress: Progress, sweep: SweepStatus) -> list[str]:
+    own = progress.limit_warning()
+    return [*([own] if own else []), *sweep.limit_warnings()]
+
+
+def start_words(d: dict[str, Any]) -> str:
+    if "experiment" not in d:
+        return "started: " + " ".join(str(c) for c in d.get("cmd", []))
+    where = f" on GPU {d['gpu']}" if d.get("gpu") is not None else ""
+    return f"experiment {d['experiment']} started{where}: {' '.join(str(c) for c in d.get('cmd', [])[2:])}".rstrip(": ")
 
 
 def as_shown(text: str) -> str | None:
@@ -180,6 +195,7 @@ class PlainReporter:
         self._last_sample = -math.inf  # never: monotonic() starts near 0 when the computer does
         self._diagnoser = Diagnoser()
         self._progress = Progress()
+        self._sweep = SweepStatus()
 
     def _print(self, text: str, stream: TextIO) -> None:
         with _print_lock:
@@ -203,6 +219,7 @@ class PlainReporter:
         d = event.data
         track(self._diagnoser, event)
         self._progress.update(event)
+        self._sweep.update(event)
         for level, message in chain_notices(event):
             (self.warn if level == "warn" else self.info)(message)
         if event.type == EventType.SESSION:
@@ -212,21 +229,25 @@ class PlainReporter:
         elif event.type == EventType.PHASE and d.get("name") == "install":
             self.info("installing dependencies")
         elif event.type == EventType.START:
-            self.info("started: " + " ".join(str(c) for c in d.get("cmd", [])))
+            self.info(start_words(d))
         elif event.type == EventType.SAMPLE:
             now = time.monotonic()
             if now - self._last_sample >= PLAIN_SAMPLE_EVERY_S:
-                parts = [_gpu_summary(d["gpus"]) if d.get("gpus") else None, self._progress.words()]
+                parts = [
+                    _gpu_summary(d["gpus"]) if d.get("gpus") else None,
+                    self._sweep.line() or self._progress.words(),
+                ]
                 if any(parts):
                     self._last_sample = now
                     self.info(" | ".join(part for part in parts if part))
-            if late := self._progress.limit_warning():
+            for late in limit_warnings(self._progress, self._sweep):
                 self.warn(late)
             for found in self._diagnoser.new(d):
                 (self.warn if found.level == "warn" else self.info)(found.message)
         elif event.type == EventType.METRIC:
             values = " ".join(f"{k}={v:.4g}" for k, v in (d.get("values") or {}).items())
-            self.info(f"metric step={d.get('step')} {values}")
+            whose = f"[{d['experiment']}] " if d.get("experiment") else ""
+            self.info(f"metric {whose}step={d.get('step')} {values}")
         elif event.type == EventType.DEADLINE:
             self.warn(f"time limit near: sent {d.get('action')} to your program")
         elif event.type == EventType.ERROR:
@@ -252,6 +273,7 @@ class JsonReporter:
         self.tags = tags or {}
         self._diagnoser = Diagnoser()
         self._progress = Progress()
+        self._sweep = SweepStatus()
         self._last_progress = -math.inf
 
     def _emit(self, record: dict[str, Any]) -> None:
@@ -274,12 +296,17 @@ class JsonReporter:
         self._emit({"kind": "event", **event.data})
         track(self._diagnoser, event)
         self._progress.update(event)
+        self._sweep.update(event)
         if event.type == EventType.SAMPLE:
             left, now = self._progress.left_s(), time.monotonic()
             if left is not None and now - self._last_progress >= PLAIN_SAMPLE_EVERY_S:
                 self._last_progress = now
                 self._emit({"kind": "progress", "left_s": round(left), "message": self._progress.words()})
-            if late := self._progress.limit_warning():
+            if (line := self._sweep.line()) and now - self._last_progress >= PLAIN_SAMPLE_EVERY_S:
+                self._last_progress = now
+                states = {e.name: e.state for e in self._sweep.experiments.values()}
+                self._emit({"kind": "sweep", "experiments": states, "message": line})
+            for late in limit_warnings(self._progress, self._sweep):
                 self._emit({"kind": "alert", "key": "time_limit", "level": "warn", "message": late})
             for found in self._diagnoser.new(event.data):
                 self._emit({"kind": "alert", "key": found.key, "level": found.level, "message": found.message})
@@ -339,6 +366,7 @@ class RichReporter:
         self._last: dict[str, float] = {}  # every metric's latest value, shown when the (transient) panel closes
         self._status = "waiting for Kaggle to start the session"
         self._progress = Progress()
+        self._sweep = SweepStatus()
         self._queued_from: float | None = None  # while the run waits for a machine: when the wait began
         self._diagnoser = Diagnoser()
         self._diagnoses: list[Any] = []
@@ -371,6 +399,7 @@ class RichReporter:
         d = event.data
         track(self._diagnoser, event)
         self._progress.update(event)
+        self._sweep.update(event)
         for level, message in chain_notices(event):
             (self.warn if level == "warn" else self.info)(message)
         if event.type == EventType.SESSION:
@@ -383,14 +412,14 @@ class RichReporter:
         elif event.type == EventType.PHASE and d.get("name") == "wait_previous":
             self._status = "waiting for the previous run to end"
         elif event.type == EventType.START:
-            self._status = "running your program"
-            self.info("started: " + " ".join(str(c) for c in d.get("cmd", [])))
+            self._status = "running your experiments" if "experiment" in d else "running your program"
+            self.info(start_words(d))
         elif event.type == EventType.SAMPLE:
             self._sample = d
             self._diagnoses = self._diagnoser.update(d)
-            if late := self._progress.limit_warning():
+            for late in limit_warnings(self._progress, self._sweep):
                 self.warn(late)
-        elif event.type == EventType.METRIC:
+        elif event.type == EventType.METRIC and not d.get("experiment"):  # an experiment's are in the sweep's table
             self._step = d.get("step")
             for key, value in (d.get("values") or {}).items():
                 self._last[key] = float(value)
@@ -498,6 +527,17 @@ class RichReporter:
             host.append(_ratio(self._sample["ram_used_mib"], self._sample.get("ram_total_mib"), 1024, "GiB RAM"))
         if host:
             parts.append(Text("  ".join(host), style="dim"))
+        if self._sweep.experiments:
+            table = Table(box=None, pad_edge=False, header_style="dim")
+            rows = self._sweep.rows()
+            for i, col in enumerate(("experiment", "state", "progress", "metrics")):
+                needed = max((len(row[i]) for row in rows), default=0)  # a narrow window cuts the metrics first
+                table.add_column(col, no_wrap=True, min_width=needed if col != "metrics" else None)
+            colours = {RUNNING: "green", DONE: "dim", FAILED: "red", NOT_RUN: "yellow"}
+            for name, state, progress, metrics in rows:
+                style = next((c for word, c in colours.items() if state.startswith(word)), "")
+                table.add_row(_escape(name), Text(state, style=style), progress, Text(metrics, style="cyan"))
+            parts += [table, Text(self._sweep.counts(), style="dim")]
         if self._history:
             if self._step is not None:
                 words = self._progress.words()

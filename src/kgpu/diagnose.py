@@ -78,6 +78,7 @@ class Diagnoser:
 
     def __init__(self) -> None:
         self.mem_total: dict[int, float] = {}  # GPU index -> MiB, from the session event
+        self.sweep = False  # an idle GPU is then one without an experiment left, not a program that uses only one
         self.running = False  # between the program's start and its end: idle GPUs before that are expected
         self._since: dict[str, float] = {}  # key -> sample time the condition started holding
         self._messages: dict[str, str] = {}
@@ -141,7 +142,7 @@ class Diagnoser:
             return found
         if self.running and not sample.get("usage"):  # the last sample with counts comes after the program's end
             self._busiest.append(max(utils))
-        if len(utils) == 2 and max(utils) >= BUSY_UTIL and min(utils) <= IDLE_UTIL:
+        if not self.sweep and len(utils) == 2 and max(utils) >= BUSY_UTIL and min(utils) <= IDLE_UTIL:
             found["one_gpu_idle"] = (
                 "one GPU is idle: the program uses a single GPU (DistributedDataParallel would use both)"
             )

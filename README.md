@@ -207,8 +207,8 @@ DistributedDataParallel, only rank 0 writes.
 
 With `total_steps`, kgpu shows about how long the training still needs, once a fifth of it is done, and warns if the time
 limit will come first. It never guesses the total: without `total_steps` it shows no finish time. If exactly the same
-run (same files, arguments and data) finished before, kgpu tells you how long it took. In a sweep, no finish time is
-shown.
+run (same files, arguments and data) finished before, kgpu tells you how long it took. In a sweep, each experiment gets
+its own estimate.
 
 `import kgpu` also works outside a job. There, the same calls save to `./checkpoints` and print metrics.
 
@@ -278,8 +278,8 @@ args = ["--lr", "1e-4"]
 - **Folders:** each experiment runs in its own copy of the project folder. Relative paths work as in a normal run, and
   `kgpu.Checkpointer` and the metrics go to that experiment's own folder. When it ends, kgpu removes the project files
   it did not change from its folder, to save space.
-- **Output:** every line is marked with its experiment: `[lr-1e-3] loss 0.5`. The live view shows plain lines, not a
-  panel per experiment.
+- **Output:** every line is marked with its experiment: `[lr-1e-3] loss 0.5`. The live view shows what runs on each GPU,
+  how far it is, its newest `kgpu.log()` values, and how many experiments are done, failed or waiting.
 - **Results:** `outputs/<run id>/experiments/<name>/`. The summary lists how each experiment ended, or why it did not
   run. The sweep exits 0 only when all of them ran and exited 0.
 - **Not possible yet:** `--chain`, `--parallel`, `--smoke`, a notebook as the script, or an experiment on both GPUs.
