@@ -40,6 +40,8 @@ full training runs of the unchanged project, side by side, for 0.23 GPU hours.
   DistributedDataParallel, the Hugging Face Trainer and Accelerate run with `torchrun`, one process per GPU.
 - **See what the GPUs are doing.** Utilization, memory, power against the 70 W cap, clocks, and your own metrics
   as live charts. It also warns about waste: a GPU sitting idle, a GPU waiting on data, memory full.
+- **Many experiments, one wait.** `kgpu sweep` works through a list of experiments, one on each T4 at a time, and ends
+  with a table of their results.
 - **Runs longer than 12 hours.** With `--chain`, a run that hits Kaggle's limit starts the next one itself and
   resumes from the last checkpoint, even with your computer off.
 - **Check before you spend.** `--smoke` runs your script on a free CPU session first. kgpu shows the GPU hours
@@ -375,7 +377,14 @@ args = ["config/train_shakespeare_char.py", "--dtype=float16", "--learning_rate=
 [[experiment]]
 name = "lr-3e-3"
 args = ["config/train_shakespeare_char.py", "--dtype=float16", "--learning_rate=3e-3"]
+
+[result]
+name = "val loss"
+best = "min"
+pattern = 'step (?P<step>\d+): .*val loss (?P<value>[\d.]+)'
 ```
+
+`[result]` tells kgpu to rank the experiments by the validation loss that nanoGPT prints; lower is better.
 
 Each `args` list is what you would type after `python train.py`. The parts are nanoGPT's own options:
 
@@ -399,7 +408,7 @@ kgpu sends the project to Kaggle, starts one experiment on each T4, and prints b
 ```
 
 Before it starts, kgpu warns that `train.py` mentions bf16, which is slow on a T4. You can ignore that here: this check
-reads the code, not the `args`, and `--dtype=float16` already avoids bf16. From 0.5.0, kgpu warns again during the run
+reads the code, not the `args`, and `--dtype=float16` already avoids bf16. kgpu warns again during the run
 only if the training really uses bf16.
 
 You can press Ctrl-C or close the terminal: the run continues on Kaggle. `kgpu attach` picks it up again and downloads
@@ -410,7 +419,7 @@ the results when it ends.
 ![Line chart of loss against iteration for both learning rates. Training loss falls throughout, to 0.62 and 0.70. Validation loss falls to about 1.46 near iterations 1750 to 2500, then rises to 1.69 and 1.63](https://raw.githubusercontent.com/RajashSankarBordoloi/kgpu/main/docs/nanogpt-sweep.png)
 
 Training loss measures the text the model learns from. Validation loss measures text it has not seen, so it is the one to
-compare. Lower is better.
+compare. Lower is better. At the end kgpu prints these numbers as a table, best first (`kgpu compare` shows it again):
 
 | Learning rate | Lowest validation loss | At iteration | Validation loss at the end (5,000) |
 |---|---|---|---|
@@ -454,7 +463,8 @@ Good she is, I would not the people.
 The names and the layout are right, and most of the words are real. The sentences make little sense, which is normal for a
 model this small.
 
-To try your own idea, change the `args` in `sweep.toml` and run `kgpu sweep` again.
+To try your own ideas, add more `[[experiment]]` tables with new names to `sweep.toml`. `kgpu sweep --rest` runs only the
+new ones and puts them into the same table.
 
 <details>
 <summary>Exact versions and measurements</summary>

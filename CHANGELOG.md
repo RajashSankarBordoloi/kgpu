@@ -4,13 +4,12 @@ All notable changes to kgpu are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-23
 
 ### Added
 
 - `kgpu sweep` runs any number of experiments from 2 to 100, not only two. Each T4 starts the next one as soon as it is
-  free, a failed one does not stop the others, and none is started that cannot finish before the time limit. The summary
-  says how each one ended, or why it did not run.
+  free, and a failed one does not stop the others. None is started when less time is left than the shortest one took.
 - While a sweep runs, kgpu shows which experiments run on which GPU, how far they are, their newest `kgpu.log()` values,
   and how many are done, failed or waiting. With `total_steps`, each gets its own finish time.
 - A sweep ends with a table of its results, also saved as `results.csv`. A `[result]` table in `sweep.toml` says which
@@ -25,9 +24,13 @@ All notable changes to kgpu are recorded here. The format follows
 ### Changed
 
 - When a sweep's experiment ends, the project files it did not change are removed from its output folder.
+- Experiment names must differ in more than upper and lower case: they are folder names.
+
+### Fixed
+
 - A sweep that Kaggle starts without its GPUs is still followed after it queued itself again.
 - Values logged with `kgpu.log()` in a sweep are shown like in a normal run, not as raw JSON.
-- Experiment names must differ in more than upper and lower case: they are folder names.
+- The last experiment of a sweep running alone no longer causes the warning that one GPU is idle.
 
 ## [0.5.0] - 2026-12-23
 
@@ -233,7 +236,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.4.1...v0.4.2
