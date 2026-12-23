@@ -16,6 +16,9 @@ All notable changes to kgpu are recorded here. The format follows
 - A sweep ends with a table of its results, also saved as `results.csv`. A `[result]` table in `sweep.toml` says which
   value ranks it; with a pattern, kgpu also reads values that a script only prints. `kgpu compare` shows the table again,
   or puts several runs into one.
+- `kgpu sweep --rest` runs what is left of the newest sweep: experiments that failed, were stopped, never ran or were
+  added. All sessions share one table. It refuses if the code, arguments or data changed;
+  `--allow-changes` accepts changed files, for example a fixed bug.
 
 ### Changed
 

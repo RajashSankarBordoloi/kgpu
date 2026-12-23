@@ -121,8 +121,9 @@ def plan_sweep(count: int, gpu: bool) -> LaunchPlan:
     """Several experiments in one session: each is one process on its own T4 (or on CPU with --gpus 0), two at a time.
     Never torchrun."""
     rest = "" if count <= GPUS_PER_SESSION else "; the next starts when one ends"
+    noun = "experiment" if count == 1 else "experiments"
     if not gpu:
         return LaunchPlan(
-            False, "sweep", 2, f"sweep, --gpus 0: {count} experiments on CPU, two at a time (uses no GPU quota){rest}"
+            False, "sweep", 2, f"sweep, --gpus 0: {count} {noun} on CPU, two at a time (uses no GPU quota){rest}"
         )
-    return LaunchPlan(True, "sweep", GPUS_PER_SESSION, f"sweep: {count} single-GPU experiments, one on each T4{rest}")
+    return LaunchPlan(True, "sweep", GPUS_PER_SESSION, f"sweep: {count} single-GPU {noun}, one on each T4{rest}")

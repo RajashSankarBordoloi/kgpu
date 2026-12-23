@@ -11,6 +11,7 @@ from kgpu.progress import Progress, duration
 from kgpu.protocol import EventType
 
 WAITING, RUNNING, DONE, FAILED, NOT_RUN = "waiting", "running", "done", "failed", "not run"
+STOPPED = "stopped by the time limit"
 ENDED_SHOWN = 4  # rows of the live view for experiments that ended last
 METRICS_SHOWN = 3
 
@@ -56,7 +57,9 @@ class SweepStatus:
             one.metrics.update({k: float(v) for k, v in (d.get("values") or {}).items()})
             one.progress.update(event)
         elif event.type == EventType.EXPERIMENT_END:
-            one.state = NOT_RUN if d.get("not_run") else DONE if d.get("exit") == 0 else FAILED
+            one.state = (
+                NOT_RUN if d.get("not_run") else STOPPED if d.get("time_limit") else FAILED if d.get("exit") else DONE
+            )
             one.seconds = float(d.get("seconds") or 0.0)
             self._ended.append(one.name)
 
@@ -68,7 +71,7 @@ class SweepStatus:
         return one.progress.words() or f"{duration(max(0.0, self._now - one.began))} so far"
 
     def counts(self) -> str:
-        parts = [f"{n} {state}" for state in (DONE, FAILED, NOT_RUN, WAITING) if (n := len(self._in(state)))]
+        parts = [f"{n} {state}" for state in (DONE, FAILED, STOPPED, NOT_RUN, WAITING) if (n := len(self._in(state)))]
         return ", ".join(parts)
 
     def line(self) -> str | None:

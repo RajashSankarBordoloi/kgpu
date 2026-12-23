@@ -425,9 +425,9 @@ def _run_parallel(
 
 
 def cmd_sweep(args: argparse.Namespace) -> int:
-    """Two experiments of one script, side by side in one Kaggle 2x T4 session: one session, one quota charge.
+    """A list of experiments of one script in one Kaggle 2x T4 session, two at a time: one session, one quota charge.
     Plain labelled lines (JSON with --json); each experiment's line is marked with its name by the job."""
-    from kgpu import runs
+    from kgpu import rest, runs
     from kgpu.sweep import read_sweep_file
 
     rep = _reporter(args)
@@ -441,11 +441,33 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     if args.secret:
         overrides["secrets"] = list(args.secret)
     root, settings = _project(args, overrides)
+    if args.allow_changes and not args.rest:
+        raise UsageError("--allow-changes belongs to --rest.", "A new sweep always uses the present files.")
     sweep = read_sweep_file(root / args.path)
     check_project_folder(root)
     rep.info(f"project folder: {root}")
     kaggle = _connect(rep)
+    store = runs.RunStore(root, settings)
+    earlier: list[Any] = []
+    if args.rest:
+        earlier = _sweep_to_continue(kaggle, store)
+        left = rest.what_is_left(sweep, earlier, rest.merged_rows(store, earlier, None))
+        if not left.experiments:
+            rep.info(f"nothing is left of sweep {earlier[0].run_id}: every experiment in {args.path} has finished")
+            _show_results(rep, rest.merged_rows(store, earlier, sweep.result), sweep.result)
+            return 0
+        names = ", ".join(e.name for e in left.experiments)
+        rep.info(f"continuing sweep {earlier[0].run_id}, {len(left.experiments)} to run: {names}")
+        sweep = left
     prepared = runs.prepare(kaggle, root, None, [], args.gpus, settings, sweep=sweep)
+    if earlier:
+        path = Path(args.path).as_posix()
+        changed, new = rest.check_same_files(prepared, earlier[0], path, args.allow_changes)
+        if changed:
+            rep.warn(f"the results come from different versions of the project: {rest.names(changed)} changed")
+        if new:
+            rep.info(f"new files since the first sweep, not used by the script as far as kgpu sees: {rest.names(new)}")
+        prepared = replace(prepared, rest_of=earlier[0].run_id)
     kb = prepared.bundle.raw_bytes / 1024
     rep.info(f"project {root.name}: {len(prepared.bundle.files)} files, {kb:.0f} KB zipped")
     for level, note in runs.install_notes(root, settings):
@@ -455,7 +477,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     _warn_slow_code(rep, root, prepared, settings)
     runs.check_quota(kaggle, prepared, settings)  # one session: one quota charge
     prepared = runs.stage(kaggle, prepared, settings, rep.info)
-    store = runs.RunStore(root, settings)
+    if earlier:
+        rest.check_same_inputs(prepared, earlier[0])
     rep.info(f"pushing to {prepared.ref.url}")
     record = runs.submit(kaggle, store, prepared, settings)
     for warning in prepared.warnings:
@@ -469,21 +492,36 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     code, followed = _follow_links(kaggle, store, record, rep, root, settings, None)
     if code != EXIT_DETACHED:
         last = followed[-1]
-        _show_results(rep, store, [last], sweep.result, Path(last.outputs_dir) if last.outputs_dir else None)
+        rows = rest.merged_rows(store, [*earlier, last], sweep.result)
+        _show_results(rep, rows, sweep.result, Path(last.outputs_dir) if last.outputs_dir else None)
+        if missing := sum(not row.ok for row in rows):
+            rep.info(f"{missing} without a finished result: `kgpu sweep --rest` runs only those")
     return code
 
 
-def _show_results(rep: Reporter, store: Any, records: Sequence[Any], spec: Any, dest: Path | None = None) -> None:
+def _sweep_to_continue(kaggle: Kaggle, store: Any) -> list[Any]:
+    """The project's newest sweep and the --rest runs that belong to it, all of them over and their logs read."""
+    from kgpu import rest, runs
+
+    newest = [r for r in store.all() if r.launch == "sweep"][-1:]
+    if not newest:
+        raise UsageError("There is no sweep to continue in this project.", "Start one with: kgpu sweep")
+    records = rest.family(store, runs.latest_link(kaggle, store, newest[0]))
+    for record in records:
+        if record.experiments is None:
+            raise UsageError(f"Sweep {record.run_id} was made by a kgpu older than 0.6.0.", rest.NEW_SWEEP)
+        if not (record.finished and runs.log_complete(store, record)):
+            if not runs.refresh_state(kaggle, store, record).finished:
+                raise UsageError(f"Sweep {record.run_id} is still going on ({record.state}).",
+                                 "Wait for it (kgpu attach), or cancel it first (kgpu stop).")  # fmt: skip
+            runs.read_whole_log(kaggle, store, record)
+    return records
+
+
+def _show_results(rep: Reporter, rows: list[Any], spec: Any, dest: Path | None = None) -> None:
     """The table of a sweep's experiments (or of several runs), also as results.csv in a sweep's outputs."""
     from kgpu import results
 
-    rows = []
-    for record in records:
-        log = store.log_path(record.run_id)
-        if log.is_file():
-            rows += results.read_rows(
-                log.read_text(encoding="utf-8", errors="replace"), record.run_id, record.args, spec
-            )
     if not rows:
         return
     rows = results.ranked(rows, spec)
@@ -501,7 +539,7 @@ def _show_results(rep: Reporter, store: Any, records: Sequence[Any], spec: Any, 
 
 def cmd_compare(args: argparse.Namespace) -> int:
     """The results of the newest sweep, or of the given runs, from their saved logs. Changes nothing on Kaggle."""
-    from kgpu import runs
+    from kgpu import rest, results, runs
     from kgpu.sweep import read_sweep_file
 
     rep = _reporter(args)
@@ -513,6 +551,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
         records = [r for r in store.all() if r.launch == "sweep"][-1:]
         if not records:
             raise UsageError("No sweep in this project yet.", "Name the runs: kgpu compare <run> <run> (see kgpu runs)")
+        records = rest.family(store, records[0])
     path = root / args.file
     spec = read_sweep_file(path).result if path.is_file() else None
     kaggle = None
@@ -524,7 +563,17 @@ def cmd_compare(args: argparse.Namespace) -> int:
             runs.read_whole_log(kaggle, store, record)
         else:
             rep.warn(f"run {record.run_id} is still going on: the table has only what was read so far (kgpu attach)")
-    _show_results(rep, store, records, spec)
+    if not args.runs:  # a sweep and its --rest runs are one table
+        _show_results(rep, rest.merged_rows(store, records, spec), spec)
+        return 0
+    rows = []
+    for record in records:
+        log = store.log_path(record.run_id)
+        if log.is_file():
+            rows += results.read_rows(
+                log.read_text(encoding="utf-8", errors="replace"), record.run_id, record.args, spec
+            )
+    _show_results(rep, rows, spec)
     return 0
 
 
@@ -1037,6 +1086,16 @@ def build_parser() -> argparse.ArgumentParser:
         "run a list of experiments of one script in one Kaggle 2x T4 session, one on each T4 at a time",
     )
     sp.add_argument("path", nargs="?", default="sweep.toml", help="the sweep file (default: sweep.toml)")
+    sp.add_argument(
+        "--rest",
+        action="store_true",
+        help="continue the newest sweep: run only experiments that failed, were stopped, never ran or are new",
+    )
+    sp.add_argument(
+        "--allow-changes",
+        action="store_true",
+        help="with --rest: continue although project files changed since (e.g. a fixed bug)",
+    )
     sp.add_argument("--gpus", type=int, choices=(0, 2), help="0 = CPU session; 2 = one T4 per experiment (default)")
     sp.add_argument("--time", help="Kaggle-side time limit for the session, e.g. 2h (default and maximum 12 h)")
     sp.add_argument("--detach", action="store_true", help="start the session and return immediately")

@@ -195,3 +195,9 @@ def test_the_manifest_lists_every_experiment(tmp_path: Path) -> None:
 )  # fmt: skip
 def test_what_the_user_reads(data: dict[str, Any], level: str, text: str) -> None:
     assert chain_notices(Event("experiment_end", {"experiment": "a", **data})) == [(level, text)]
+
+
+def test_one_stopped_by_the_time_limit_did_not_finish() -> None:
+    stopped = {"experiment": "a", "exit": 0, "seconds": 720, "waiting": 3, "time_limit": True}
+    said = "experiment a was stopped by the time limit after 12 min; 3 waiting"
+    assert chain_notices(Event("experiment_end", stopped)) == [("warn", said)]

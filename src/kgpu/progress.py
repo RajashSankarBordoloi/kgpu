@@ -110,9 +110,13 @@ class Progress:
         if available <= 0 or left * (1 - MARGIN) <= available:
             return None
         self._warned = True
+        if self._experiment is None:
+            what, todo = "the run", "save checkpoints so that a next run can resume (kgpu.Checkpointer, --chain)"
+        else:
+            what, todo = "it", "`kgpu sweep --rest` can run it again, with a longer --time if it needs one"
         return (
-            f"at this pace the run needs about {duration(left)} more, but its time limit stops it in "
-            f"{duration(available)}: save checkpoints so that a next run can resume (kgpu.Checkpointer, --chain)"
+            f"at this pace {what} needs about {duration(left)} more, but the time limit stops it in "
+            f"{duration(available)}: {todo}"
         )
 
     def elapsed_s(self) -> float | None:

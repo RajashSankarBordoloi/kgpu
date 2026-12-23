@@ -50,7 +50,7 @@ class EventType:
     # missing; default_host: names read only after dropping Kaggle's host override; client_error if the client failed
     SECRETS = "secrets"
     # a sweep experiment is over: experiment, exit (null: never started, then not_run says why), seconds, waiting (how
-    # many have not started yet)
+    # many have not started yet); time_limit: true if the time limit stopped it, whatever its exit code
     EXPERIMENT_END = "experiment_end"
     DONE = "done"  # exit, deadline_signal_sent, time_limit_reached (ran into KGPU_DEADLINE), seconds
 

@@ -310,6 +310,12 @@ lr-1e-3     1.4549         1750     1.6948  13 min  done   ... --learning_rate=1
 lr-3e-3     1.4567         2500     1.6334  14 min  done   ... --learning_rate=3e-3
 ```
 
+`kgpu sweep --rest` continues the newest sweep in a new session. It runs only the experiments that failed, were stopped
+by the time limit, never ran, or were added to `sweep.toml` since, each from its beginning. The table then covers all
+sessions. If a file of the project, the arguments or the data changed, it refuses, because the results would not be
+comparable. New files that your script does not use, such as notes or logs, are fine. After fixing a bug, continue with
+`kgpu sweep --rest --allow-changes`.
+
 `kgpu compare` prints the table again at any time. It reads the saved log, so you can add or change `[result]` after the
 sweep. `kgpu compare <run> <run>` puts several sweeps or normal runs into one table. Small differences can be chance:
 repeat the best ones with other random seeds before you rely on them.

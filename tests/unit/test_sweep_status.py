@@ -91,6 +91,7 @@ def test_the_time_limit_warning_names_the_experiment_once() -> None:
     begin = [BEGIN[0], event("phase", 1, name="run", warn_at=T0 + 600, time_limit_s=700, experiments=["a", "b"])]
     status = _status(*begin, start(10, "a"), *(metric(10 + s, "a", s, 1000) for s in range(0, 401, 10)))
     (warning,) = status.limit_warnings()
+    assert "--rest" in warning and "--chain" not in warning  # a sweep has no chain
     assert warning.startswith("experiment a: at this pace") and status.limit_warnings() == []
 
 

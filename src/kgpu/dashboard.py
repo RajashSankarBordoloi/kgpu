@@ -130,6 +130,8 @@ def chain_notices(event: Event) -> list[tuple[str, str]]:
         if d.get("not_run"):
             return [("warn", f"experiment {d.get('experiment')} was not run: {d['not_run']}")]
         took = f"after {duration(float(d.get('seconds') or 0))}{waiting}"
+        if d.get("time_limit"):
+            return [("warn", f"experiment {d.get('experiment')} was stopped by the time limit {took}")]
         if d.get("exit") == 0:
             return [("info", f"experiment {d.get('experiment')} finished {took}")]
         return [("warn", f"experiment {d.get('experiment')} {_exit_words(d.get('exit'))} {took}")]
@@ -161,6 +163,10 @@ def track(diagnoser: Diagnoser, event: Event) -> None:
 def limit_warnings(progress: Progress, sweep: SweepStatus) -> list[str]:
     own = progress.limit_warning()
     return [*([own] if own else []), *sweep.limit_warnings()]
+
+
+def _whose(d: dict[str, Any]) -> str:
+    return f"experiment {d['experiment']}" if d.get("experiment") else "your program"
 
 
 def start_words(d: dict[str, Any]) -> str:
@@ -249,7 +255,7 @@ class PlainReporter:
             whose = f"[{d['experiment']}] " if d.get("experiment") else ""
             self.info(f"metric {whose}step={d.get('step')} {values}")
         elif event.type == EventType.DEADLINE:
-            self.warn(f"time limit near: sent {d.get('action')} to your program")
+            self.warn(f"time limit near: sent {d.get('action')} to {_whose(d)}")
         elif event.type == EventType.ERROR:
             self.warn(f"job setup failed: {d.get('message')}")
         elif event.type == EventType.DONE:
@@ -426,7 +432,7 @@ class RichReporter:
                 if key in self._history or len(self._history) < SPARK_METRICS:
                     self._history.setdefault(key, deque(maxlen=SPARK_POINTS)).append(float(value))
         elif event.type == EventType.DEADLINE:
-            self.warn(f"time limit near: sent {d.get('action')} to your program")
+            self.warn(f"time limit near: sent {d.get('action')} to {_whose(d)}")
         elif event.type == EventType.ERROR:
             self.warn(f"job setup failed: {d.get('message')}")
         elif event.type == EventType.DONE:

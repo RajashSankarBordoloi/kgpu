@@ -650,7 +650,8 @@ def run_queue(
         outcomes[item.name] = outcome
         if item.name is not None:
             emit(EventType.EXPERIMENT_END, experiment=item.name, exit=outcome.code, seconds=round(outcome.seconds, 1),
-                 waiting=len(waiting), **({"not_run": outcome.not_run} if outcome.not_run else {}))  # fmt: skip
+                 waiting=len(waiting), **({"not_run": outcome.not_run} if outcome.not_run else {}),
+                 **({"time_limit": True} if outcome.warned else {}))  # fmt: skip
 
     def leave(run: _Running) -> None:
         with contextlib.suppress(OSError):

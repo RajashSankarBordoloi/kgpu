@@ -134,7 +134,7 @@ def _limited(stop: float, **more: Any) -> Progress:
 def test_warns_once_when_the_time_limit_comes_first() -> None:
     p = _limited(stop=760)
     warning = p.limit_warning()
-    assert warning and "about 10 min more" in warning and "stops it in 5 min" in warning
+    assert warning and "about 10 min more" in warning and "stops it in 5 min" in warning and "--chain" in warning
     assert p.limit_warning() is None
 
 
@@ -164,7 +164,7 @@ def test_plain_output(uptime: None) -> None:
         rep.event(e)
     text = err.getvalue()
     assert text.count("40% of the steps done, about 10 min left") == 1 and "GPU0 50%" in text
-    assert text.count("its time limit stops it") == 1
+    assert text.count("the time limit stops it") == 1
 
 
 def test_json_output(uptime: None) -> None:

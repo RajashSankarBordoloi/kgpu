@@ -110,6 +110,8 @@ class RunRecord:
     quota_after_s: float | None = None  # the difference also contains any other run of that time
     quota_left_s: float | None = None  # the account's GPU quota left this week, at the push
     inputs: list[dict[str, Any]] | None = None  # what --data resolved to (None: recorded by an older kgpu)
+    experiments: list[dict[str, Any]] | None = None  # a sweep's: name and args (None: made by kgpu before 0.6.0)
+    rest_of: str | None = None  # `kgpu sweep --rest`: the run id of the sweep it continues
     outputs_dir: str | None = None
     chain_parent: str | None = None  # run id this run resumed from
     chain_index: int = 1  # position in its chain (1 = first)
@@ -254,6 +256,7 @@ class Prepared:
     warnings: list[str]
     config: dict[str, Any]  # what the job receives (also the basis for the next run of a chain)
     inputs: tuple[Input, ...] = ()  # --data, resolved into sources by stage()
+    rest_of: str | None = None  # a sweep's --rest: the first sweep's run id
     sources: dict[str, list[str]] = field(default_factory=dict)  # "dataset" | "competition" | "model" -> refs
 
     @property
@@ -585,6 +588,8 @@ def submit(
         quota_before_s=quota[0] if quota else None,
         quota_left_s=quota[1] if quota else None,
         inputs=prepared.config.get("inputs") or [],
+        experiments=(prepared.config.get("sweep") or {}).get("experiments"),
+        rest_of=prepared.rest_of,
         chain_parent=parent.run_id if parent else None,
         chain_index=int(chain.get("index", 1)),
         chain_total=int(chain.get("total", 1)),

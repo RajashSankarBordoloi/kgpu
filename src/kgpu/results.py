@@ -19,6 +19,7 @@ from kgpu.events import parse_event
 from kgpu.progress import duration
 from kgpu.protocol import EventType
 
+STILL_RUNNING = "still running"
 NEWEST_SHOWN = 4  # without [result]: how many of the logged values the table shows
 
 
@@ -36,13 +37,17 @@ class Row:
     name: str
     run: str = ""
     args: str = ""
-    ended: str = "still running"
+    ended: str = STILL_RUNNING
     ok: bool = False
     seconds: float | None = None
     newest: dict[str, float] = field(default_factory=dict)  # every value it logged: the last one
     series: list[tuple[Any, float]] = field(default_factory=list)  # (step, value) of the result, in order
     best: float | None = None
     best_step: Any = None
+
+    @property
+    def ran(self) -> bool:
+        return not self.ended.startswith("not run")
 
     @property
     def last(self) -> float | None:
@@ -92,20 +97,21 @@ def read_rows(log: str, run_id: str, args: list[str], spec: ResultSpec | None = 
                 rows.setdefault(waiting, Row(waiting, run_id, ended="not run"))
         elif event.type == EventType.START and name:
             started = rows.setdefault(name, Row(name, run_id))
-            started.ended, started.args = "still running", " ".join(str(c) for c in (d.get("cmd") or [])[2:])
+            started.ended, started.args = STILL_RUNNING, " ".join(str(c) for c in (d.get("cmd") or [])[2:])
         elif event.type == EventType.METRIC:
             _take(rows.get(str(name), row or single), d, spec)
         elif event.type == EventType.EXPERIMENT_END and name in rows:
             one = rows[name]
-            one.seconds, one.ok = d.get("seconds"), d.get("exit") == 0
-            one.ended = (
-                f"not run: {d['not_run']}" if d.get("not_run") else "done" if one.ok else f"exit {d.get('exit')}"
-            )
+            one.seconds, one.ok = d.get("seconds"), d.get("exit") == 0 and not d.get("time_limit")
+            if d.get("not_run"):
+                one.ended = f"not run: {d['not_run']}"
+            else:
+                one.ended = "time limit" if d.get("time_limit") else "done" if one.ok else f"exit {d.get('exit')}"
         elif event.type == EventType.DONE:
             single.ok, single.seconds = d.get("exit") == 0, d.get("seconds")
             single.ended = "done" if single.ok else f"exit {d.get('exit')}"
             for one in rows.values():  # kgpu before 0.6.0 did not say how each experiment ended
-                if one.ended == "still running":
+                if one.ended == STILL_RUNNING:
                     one.ended, one.ok = "done" if single.ok else "ended", single.ok
     found = list(rows.values()) or [single]
     for row in found:
