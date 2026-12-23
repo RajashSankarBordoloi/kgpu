@@ -12,6 +12,8 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
+from kgpu.files import read_file
+
 KGPU_FOLDER = "_kgpu"  # in each results folder: the log and kgpu's own files. It also marks the folder as a run's
 RUN_ID_DIGITS = 8  # a run id begins with its date (20261218-...), so fewer digits are always a number
 _FOLDER = re.compile(r"(\d+)-")
@@ -73,7 +75,7 @@ class Numbers:
 
     def _read(self, number: int) -> str:
         for _ in range(_READ_TRIES):
-            text = (self.folder / str(number)).read_text(encoding="utf-8").strip()
+            text = read_file(self.folder / str(number)).strip()
             if text:
                 return text
             time.sleep(0.01)

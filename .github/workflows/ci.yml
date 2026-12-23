@@ -22,13 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]  # macOS: see macos.yml
         python: ["3.11", "3.12", "3.13"]
-        # GitHub often has no free macOS machine and cancels the job unrun. The oldest and newest Python are enough
-        # there: Linux and Windows cover all three.
-        exclude:
-          - os: macos-latest
-            python: "3.12"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

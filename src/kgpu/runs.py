@@ -28,7 +28,7 @@ from kgpu import __version__
 from kgpu.config import Settings
 from kgpu.errors import KgpuError, QuotaError, UsageError
 from kgpu.events import Event, parse_event
-from kgpu.files import atomic_write_text, locked, replace_file
+from kgpu.files import atomic_write_text, locked, read_file, replace_file
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
 from kgpu.kaggle_types import TERMINAL_STATES, KernelRef, LogLine, OwnItem, PushSpec
 from kgpu.launch import LaunchPlan, plan_launch, plan_sweep
@@ -196,7 +196,7 @@ class RunStore:
         with locked(self.dir.parent / "lock"):
             mine = asdict(record)
             if path.is_file():
-                merged = _merged(json.loads(path.read_text(encoding="utf-8")), mine, getattr(record, AS_READ, None))
+                merged = _merged(json.loads(read_file(path)), mine, getattr(record, AS_READ, None))
                 for name, value in merged.items():
                     setattr(record, name, value)
             atomic_write_text(path, json.dumps(asdict(record), indent=1, sort_keys=True))
@@ -206,13 +206,13 @@ class RunStore:
         setattr(record, AS_READ, asdict(record))
 
     def read_log(self, run_id: str) -> str:
-        """The saved log; while a command is still following the run, what it has written so far."""
-        files = [p for p in (self.log_path(run_id), *self.dir.glob(f"{run_id}.log.*.part")) if p.is_file()]
-        if not files:
-            return ""
-        # as it is: a progress bar redraws itself with bare carriage returns, which are no line ends
-        text = max(files, key=lambda p: p.stat().st_size).read_bytes().decode("utf-8", errors="replace")
-        return text.replace("\r\n", "\n")
+        """The saved log; while a command is still following the run, what it has written so far. As the program wrote
+        it: a progress bar redraws itself with bare carriage returns, which are no line ends."""
+        longest = ""
+        for path in (*self.dir.glob(f"{run_id}.log.*.part"), self.log_path(run_id)):
+            with contextlib.suppress(FileNotFoundError):  # a command has just finished it
+                longest = max(longest, read_file(path), key=len)
+        return longest
 
     @contextlib.contextmanager
     def writing_log(self, run_id: str) -> Iterator[TextIO]:
@@ -300,7 +300,7 @@ class RunStore:
         return [self._read(p) for p in sorted(self.dir.glob("*.json"))]
 
     def _read(self, path: Path) -> RunRecord:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_file(path))
         if data.get("schema") != RECORD_SCHEMA:
             raise UsageError(f"{path} was written by an incompatible kgpu version.")
         record = RunRecord(**data)

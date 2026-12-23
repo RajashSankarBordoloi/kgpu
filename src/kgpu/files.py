@@ -7,23 +7,36 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import TypeVar
 
-REPLACE_TRIES = 40  # Windows refuses to replace a file for the moment another process has it open
+T = TypeVar("T")
+
+# Windows refuses to replace a file for the moment another process has it open, and to open one that is being replaced.
+BUSY_TRIES = 40
 LOCK_TRIES = 200
 WAIT_S = 0.05
 
 
 def replace_file(new: Path, path: Path) -> None:
-    for attempt in range(REPLACE_TRIES):
+    _patiently(lambda: os.replace(new, path))
+
+
+def read_file(path: Path) -> str:
+    """The text of a file that another kgpu command may replace right now."""
+    return _patiently(path.read_bytes).decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
+def _patiently(action: Callable[[], T]) -> T:
+    for attempt in range(BUSY_TRIES):
         try:
-            os.replace(new, path)
-            return
+            return action()
         except PermissionError:
-            if attempt == REPLACE_TRIES - 1:
+            if attempt == BUSY_TRIES - 1:
                 raise
             time.sleep(WAIT_S)
+    raise AssertionError("unreachable")
 
 
 def atomic_write_text(path: Path, text: str) -> None:

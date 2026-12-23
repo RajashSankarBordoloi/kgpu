@@ -58,14 +58,17 @@ def test_a_record_made_twice_keeps_the_first_ones_progress(store: runs.RunStore)
 
 
 def test_many_processes_lose_nothing(store: runs.RunStore) -> None:
+    """Three that save and three that only look: Windows refuses to open a file that is just being replaced."""
     code = (
         "import sys; from pathlib import Path; from kgpu import runs; from kgpu.config import Settings\n"
         "store = runs.RunStore(Path(sys.argv[1]), Settings()); record = store.find('1')\n"
-        "for i in range(15): record.note(sys.argv[2] + str(i)); store.save(record)\n"
+        "for i in range(40):\n"
+        "    if sys.argv[2] in 'abc': record.note(sys.argv[2] + str(i)); store.save(record)\n"
+        "    else: [store.find('1') for _ in range(20)]\n"
     )
-    jobs = [subprocess.Popen([sys.executable, "-c", code, str(store.root), name]) for name in "abc"]
-    assert [job.wait(120) for job in jobs] == [0, 0, 0]
-    assert sorted(h["what"] for h in store.find("1").history) == sorted(f"{n}{i}" for n in "abc" for i in range(15))
+    jobs = [subprocess.Popen([sys.executable, "-c", code, str(store.root), name]) for name in "abcxyz"]
+    assert [job.wait(120) for job in jobs] == [0] * 6
+    assert sorted(h["what"] for h in store.find("1").history) == sorted(f"{n}{i}" for n in "abc" for i in range(40))
 
 
 class _Kaggle:
