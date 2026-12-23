@@ -169,7 +169,7 @@ class PlainReporter:
         self.out = out or sys.stdout
         self.err = err or sys.stderr
         self.prefix = prefix
-        self._last_sample = 0.0
+        self._last_sample = -math.inf  # never: monotonic() starts near 0 when the computer does
         self._diagnoser = Diagnoser()
         self._progress = Progress()
 
@@ -244,7 +244,7 @@ class JsonReporter:
         self.tags = tags or {}
         self._diagnoser = Diagnoser()
         self._progress = Progress()
-        self._last_progress = 0.0
+        self._last_progress = -math.inf
 
     def _emit(self, record: dict[str, Any]) -> None:
         with _print_lock:

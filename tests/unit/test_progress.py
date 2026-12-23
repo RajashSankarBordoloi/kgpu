@@ -152,7 +152,12 @@ SHOWN = [event("session", 0, gpus=[]), event("phase", 1, name="run", warn_at=T0 
 SAMPLE = event("sample", 460, gpus=[{"index": 0, "util": 50.0}])
 
 
-def test_plain_output() -> None:
+@pytest.fixture(params=[3.0, 90_000.0], ids=["computer just started", "running for a day"])
+def uptime(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("kgpu.dashboard.time.monotonic", lambda: request.param)
+
+
+def test_plain_output(uptime: None) -> None:
     err = io.StringIO()
     rep = PlainReporter(out=io.StringIO(), err=err)
     for e in [*SHOWN, SAMPLE, SAMPLE]:
@@ -162,7 +167,7 @@ def test_plain_output() -> None:
     assert text.count("its time limit stops it") == 1
 
 
-def test_json_output() -> None:
+def test_json_output(uptime: None) -> None:
     out = io.StringIO()
     rep = JsonReporter(out)
     for e in [*SHOWN, SAMPLE, SAMPLE]:
