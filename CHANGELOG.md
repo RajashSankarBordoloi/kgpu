@@ -6,6 +6,11 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The example of `kgpu init` no longer prints the loading bars of the `datasets` library. They lasted a second and drew
+  attention away from the training.
+
 ## [0.7.0] - 2026-12-24
 
 kgpu does the same work as before, and is much easier to read and to type.

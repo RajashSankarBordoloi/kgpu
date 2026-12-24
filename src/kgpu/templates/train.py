@@ -23,7 +23,7 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
-from datasets import load_dataset
+from datasets import disable_progress_bars, load_dataset
 from torch import nn
 from torch.distributed.algorithms.ddp_comm_hooks import default_hooks
 from torch.nn.parallel import DistributedDataParallel
@@ -53,6 +53,7 @@ def setup() -> tuple[torch.device, int, int]:
 def load_cifar10(device: torch.device, rank: int, world: int) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
     """{"train"|"test": (uint8 images N x 32 x 32 x 3, labels)} on the device. Hugging Face's copy downloads in
     seconds on Kaggle (the original Toronto mirror took minutes)."""
+    disable_progress_bars()  # they last a second here; remove this line for data that takes long to load
     if rank == 0:
         load_dataset("uoft-cs/cifar10")  # one process downloads; the others then read the local cache
     if world > 1:
