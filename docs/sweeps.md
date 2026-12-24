@@ -35,7 +35,7 @@ args = ["--lr", "1e-4"]
 - **Not possible yet:** `--chain`, `kgpu try`, a notebook as the script, or an experiment on both GPUs.
   `--gpus 0` runs the sweep on a free CPU session.
 
-At the end kgpu prints a table with each experiment's values and time, and why one failed. To rank it, say in `sweep.toml`
+At the end kgpu prints a table with each experiment's settings, values and time, and below it why any failed. To rank it, say in `sweep.toml`
 which value counts and whether lower or higher is better:
 
 ```toml
@@ -54,10 +54,14 @@ pattern = 'step (?P<step>\d+): .*val loss (?P<value>[\d.]+)'
 ```
 
 ```text
-     experiment  best val loss  at step  time
-  1  lr-1e-3     1.4549         1750     13 min
-  2  lr-3e-3     1.4567         2500     14 min
+     experiment  learning_rate  best val loss  at step  time
+  1  lr-1e-3     1e-3           1.4549         1750     13 min
+  2  lr-3e-3     3e-3           1.4567         2500     14 min
 ```
+
+`args` can change anything your script accepts, not only one setting. Those that differ between the experiments get a
+column each, if all of them fit into your window. Otherwise the winner's settings stand below the table, and
+`results.csv` has a column for every one. A dash means the experiment does not set it, so your script's default applied.
 
 `kgpu sweep --rest` continues the newest sweep in a new session. It runs only the experiments that failed, were stopped
 by the time limit, never ran, or were added to `sweep.toml` since, each from its beginning. The table then covers all

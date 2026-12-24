@@ -43,7 +43,7 @@ def _own_rows(store: RunStore, record: RunRecord, spec: ResultSpec | None) -> li
     read = {row.name: row for row in read_rows(text, record.run_id, record.args, spec) if row.name != record.run_id}
     for e in record.experiments or []:
         row = read.setdefault(e["name"], Row(e["name"], record.run_id, ended="not run"))
-        row.args = " ".join(e["args"])  # one that did not start has none in the log
+        row.argv = list(e["args"])  # one that did not start has none in the log
     for row in read.values():
         if record.finished and row.ended == STILL_RUNNING:
             row.ended = "cut off when the session ended"

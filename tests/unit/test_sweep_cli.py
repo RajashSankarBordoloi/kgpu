@@ -133,9 +133,12 @@ def test_each_experiments_result_is_printed(
     _logged_follow(monkeypatch, 1, dest)
     assert cli.main(["sweep", "--plain"]) == 1
     lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
-    assert "! Run 1 finished: 1 of 2 experiments worked" in lines and "experiment loss time" in lines
-    assert "✓ lr-1e-3 0.25 1 min" in lines and "✗ lr-3e-4 - 2 s exit 3" in lines
-    assert (dest / "results.csv").read_text(encoding="utf-8").splitlines()[1] == "lr-1e-3,0.25,1 min,done,--lr 1e-3"
+    assert "! Run 1 finished: 1 of 2 experiments worked" in lines and "experiment lr loss time" in lines
+    assert "✓ lr-1e-3 1e-3 0.25 1 min" in lines and "✗ lr-3e-4 3e-4 - 2 s" in lines
+    assert "Failed lr-3e-4: exit 3" in lines
+    assert (dest / "results.csv").read_text(encoding="utf-8").splitlines()[
+        1
+    ] == "lr-1e-3,0.25,1 min,done,--lr 1e-3,1e-3"
 
 
 def test_a_sweep_queued_again_without_its_gpus_is_followed(

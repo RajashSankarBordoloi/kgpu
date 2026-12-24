@@ -6,8 +6,15 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The table of a sweep and `kgpu compare` show which settings differ between the experiments: a column for each if all of
+  them fit, otherwise the winner's settings below the table. `results.csv` has a column for every one, and `--json` has
+  `settings`.
+
 ### Changed
 
+- Why experiments failed now stands below the table, each reason once.
 - The example of `kgpu init` no longer prints the loading bars of the `datasets` library. They lasted a second and drew
   attention away from the training.
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from kgpu.overview import Outcome, cost, outcome, program_seconds, shown_path, v
 from kgpu.progress import duration
 from kgpu.protocol import EventType
 from kgpu.runs import RunRecord, RunStore, smoke_verdict
-from kgpu.style import BAD, DOT, NEUTRAL, OK, PARTLY, QUIET, STYLES, Line
+from kgpu.style import BAD, DOT, NEUTRAL, NO_BREAK, OK, PARTLY, QUIET, STYLES, Line
 
 FILES_SHOWN = 4
 LAST_LINES = 4  # of the program, when nothing says why it ended
@@ -86,7 +87,7 @@ def end(
     record: RunRecord,
     marks: Mapping[str, str],
     width: int | None,
-    table: Sequence[Line] = (),
+    table: Table | None = None,
     counts: Outcome | None = None,
     hint: str | None = None,
 ) -> list[Line]:
@@ -103,11 +104,13 @@ def end(
     if why:
         lines += [*why, []]
     if table:
-        lines += [*table, []]
+        lines += [*table.lines, []]
     logged = values(log) if result.mark in (OK, PARTLY) and record.launch != "sweep" else []
     items = [
         ("Last values", "   ".join(f"{k} {v:.4g}" for k, v in logged[:FILES_SHOWN])),
+        *(table.facts if table else []),
         ("Results", _results(store, record, short=result.mark == BAD)),
+        ("All settings", spreadsheet(store, record) if table and table.settings_left_out else ""),
         ("Next", _next(record, result, log) or (hint or "")),
         ("Full log", f"kgpu logs {number}" if result.mark == BAD else ""),
     ]
@@ -115,6 +118,15 @@ def end(
     for text in lasting_advice(log):
         lines += [[], *style.remark(text, width, marks[PARTLY])]
     return [*lines, []]
+
+
+def spreadsheet(store: RunStore, record: RunRecord) -> str:
+    folder = shown_path(store, record)
+    return (
+        f"{folder}{results.SPREADSHEET}"
+        if folder and (store.results_dir(record) / results.SPREADSHEET).is_file()
+        else ""
+    )
 
 
 def _cut(line: Line, width: int | None) -> Line:
@@ -287,39 +299,80 @@ def lasting_advice(log: str) -> list[str]:
     return [texts[key] for key in held if key in counted or held[key] >= LASTING * max(1, samples)]
 
 
+@dataclass
+class Table:
+    """A sweep's experiments, or several runs: the lines, what to say below them, and whether settings were left out."""
+
+    lines: list[Line]
+    facts: list[tuple[str, str]]
+    settings_left_out: bool = False
+
+
 def experiments(
-    store: RunStore, rows: Sequence[results.Row], spec: results.ResultSpec | None, marks: Mapping[str, str]
-) -> list[Line]:
-    """The table of a sweep's experiments, or of several runs: the best first if the user said what counts."""
+    store: RunStore,
+    rows: Sequence[results.Row],
+    spec: results.ResultSpec | None,
+    marks: Mapping[str, str],
+    width: int | None,
+) -> Table:
+    """The best first if the user said what counts. The settings that differ get a column each, but only if all of them
+    fit: with some of them hidden, two experiments could look the same. Otherwise the winner's are written out below."""
     numbers = store.numbers()
-    several = len({row.run for row in rows}) > 1 and any(row.name != row.run for row in rows)
+    runs = any(row.name == row.run for row in rows)  # normal runs, which have no names of their own
+    several = len({row.run for row in rows}) > 1 and not all(row.name == row.run for row in rows)
     head, body = results.short_table(rows, spec)
-    head = ["", *head, "time", *(["run"] if several else []), ""]
-    cells: list[tuple[list[str], str, str]] = []
+    names, values = results.differing(rows)
+
+    def lay(settings: bool) -> list[tuple[str, str]]:
+        cells = [["", head[0], *(names if settings else []), *head[1:], "time", *(["run"] if several else [])]]
+        for rank, (row, line, its) in enumerate(zip(rows, body, values, strict=True), start=1):
+            first = str(rank) if row.ok and spec is not None and row.best is not None else marks[_mark(row)]
+            name = f"run {numbers.get(row.run, row.run)}" if row.name == row.run else row.name
+            took = duration(row.seconds) if row.seconds else "-"
+            run = [str(numbers.get(row.run, row.run))] if several else []
+            cells.append([first, name, *(its if settings else []), *line[1:], took, *run])
+        widths = [max(map(len, column)) for column in zip(*cells, strict=True)]
+        padded = [[text.ljust(w) for text, w in zip(line, widths, strict=True)] for line in cells]
+        return [(f"  {first}", f"  {'  '.join(others)}") for first, *others in padded]
+
+    laid = lay(True)
+    fits = width is None or max(len(a + b.rstrip()) for a, b in laid) < width
+    if not fits:
+        laid = lay(False)
+    lines: list[Line] = [[("".join(laid[0]).rstrip(), QUIET)]]
+    whole = True
+    for rank, (row, (first, others)) in enumerate(zip(rows, laid[1:], strict=True), start=1):
+        if runs and not (fits and names):  # their arguments are all that tells them apart
+            others += f"  {row.args}"
+            if width is not None and len(first + others) >= width:
+                others, whole = others[: max(0, width - len(first) - 4)] + "...", False
+        lines.append([(first, STYLES[_mark(row)]), (others.rstrip(), "bold" if spec and rank == 1 else "")])
+    best = ""
+    if not fits and spec is not None and rows[0].best is not None and not (runs and whole):
+        pairs = [value if name == results.UNNAMED else f"{name} {value}"
+                 for name, value in zip(names, values[0], strict=True) if value != "-"]  # fmt: skip
+        best = ", ".join(pair.replace(" ", NO_BREAK) for pair in pairs)
+    return Table(lines, [("Best settings", best), *_without_result(store, rows)], settings_left_out=not fits)
+
+
+def _mark(row: results.Row) -> str:
+    if row.ok:
+        return OK
+    return NEUTRAL if not row.ran else PARTLY if row.ended == "time limit" else BAD
+
+
+def _without_result(store: RunStore, rows: Sequence[results.Row]) -> list[tuple[str, str]]:
+    """Why experiments failed or did not finish, each reason once."""
+    reasons: dict[str, dict[str, list[str]]] = {"Failed": {}, "Not finished": {}}
     logs: dict[str, str] = {}
-    for rank, (row, line) in enumerate(zip(rows, body, strict=True), start=1):
+    numbers = store.numbers()
+    for row in rows:
         if row.ok:
-            first, colour = (str(rank) if spec is not None and row.best is not None else marks[OK]), STYLES[OK]
-        elif row.ran and row.ended != "time limit":
-            first, colour = marks[BAD], STYLES[BAD]
-        else:
-            first, colour = marks[NEUTRAL if not row.ran else PARTLY], STYLES[PARTLY]
-        note = row.args if row.name == row.run else ""
-        if not row.ok:
-            log = logs.setdefault(row.run, store.read_log(row.run))
-            found = cause.find(log, None if row.name == row.run else row.name)
-            note = f"{found.kind}{f', {found.place}' if found.place else ''}" if found else row.ended
+            continue
+        log = logs.setdefault(row.run, store.read_log(row.run))
+        found = cause.find(log, None if row.name == row.run else row.name)
+        why = f"{found.kind}{f', {found.place}' if found.place else ''}" if found else row.ended
         name = f"run {numbers.get(row.run, row.run)}" if row.name == row.run else row.name
-        run = [str(numbers.get(row.run, row.run))] if several else []
-        took = duration(row.seconds) if row.seconds else "-"
-        cells.append(([first, name, *line[1:], took, *run, note], colour, "bold" if spec and rank == 1 else ""))
-    widths = [max(len(c[i]) for c in (head, *(c for c, _, _ in cells))) for i in range(len(head))]
-
-    def padded(line: Sequence[str]) -> list[str]:
-        return [text.ljust(w) for text, w in zip(line, widths, strict=True)]
-
-    lines: list[Line] = [[("  " + "  ".join(padded(head)).rstrip(), QUIET)]]
-    for line, colour, weight in cells:
-        first, *others = padded(line)
-        lines.append([(f"  {first}", colour), (f"  {'  '.join(others)}".rstrip(), weight)])
-    return lines
+        reasons["Failed" if _mark(row) == BAD else "Not finished"].setdefault(why, []).append(name)
+    return [(kind, "\n".join(f"{', '.join(who)}: {why}" for why, who in found.items()))
+            for kind, found in reasons.items()]  # fmt: skip

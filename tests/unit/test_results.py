@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from kgpu.errors import UsageError
-from kgpu.results import ResultSpec, Row, as_csv, hint, ranked, read_rows, short_table, table
+from kgpu.results import ResultSpec, Row, as_csv, differing, hint, ranked, read_rows, settings, short_table, table
 from kgpu.sweep import read_sweep_file
 
 LOW, HIGH = ResultSpec("loss", "min"), ResultSpec("acc", "max")
@@ -138,7 +138,43 @@ def test_the_table_and_the_csv_agree() -> None:
     found = rows(text, LOW)
     head, cells = short_table(found, LOW)
     assert (head, cells) == (["experiment", "best loss", "at step"], [["b", "0.1", "0"], ["a", "0.12346", "10"]])
-    assert as_csv(found, LOW).splitlines()[1] == "b,0.1,0,0.1,2 min,done,--id b"
+    assert as_csv(found, LOW).splitlines()[1] == "b,0.1,0,0.1,2 min,done,--id b,b"
+
+
+@pytest.mark.parametrize(
+    ("argv", "named", "unnamed"),
+    [
+        (
+            ["--lr", "1e-3", "--batch-size=64", "model.depth=4"],
+            {"lr": "1e-3", "batch-size": "64", "model.depth": "4"},
+            "",
+        ),
+        (["--amp", "--shift", "-0.5", "-e", "3"], {"amp": "yes", "shift": "-0.5", "e": "3"}, ""),
+        (["--betas", "0.9", "0.99", "--tag", "a", "--tag", "b"], {"betas": "0.9 0.99", "tag": "a b"}, ""),
+        (
+            ["config/small.py", "--prompt", "two words", "--note="],
+            {"prompt": "two words", "note": "yes"},
+            "config/small.py",
+        ),
+        (["--filter", "lr=3", "-"], {"filter": "lr=3 -"}, ""),
+        ([], {}, ""),
+    ],
+)
+def test_settings_are_read_from_the_arguments_as_typed(argv: list[str], named: dict[str, str], unnamed: str) -> None:
+    assert settings(argv) == (named, unnamed)
+
+
+def test_only_what_differs_counts() -> None:
+    a, b = Row("a", argv=["c.py", "--lr", "1", "--epochs", "3"]), Row("b", argv=["c.py", "--epochs", "3", "--amp"])
+    assert differing([a, b]) == (["lr", "amp"], [["1", "-"], ["-", "yes"]])
+    assert differing([a]) == ([], [[]])
+    b.argv[0] = "d.py"
+    assert differing([a, b]) == (["lr", "amp", "arguments"], [["1", "-", "c.py"], ["-", "yes", "d.py"]])
+
+
+def test_a_setting_named_like_a_column_stays_apart_in_the_csv() -> None:
+    found = [Row("a", argv=["--time", "1"]), Row("b", argv=["--time", "2"])]
+    assert as_csv(found, None).splitlines()[:2] == ["experiment,time,ended,args,--time", "a,-,still running,--time 1,1"]
 
 
 def test_says_when_the_result_was_not_found() -> None:

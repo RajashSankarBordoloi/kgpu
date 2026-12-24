@@ -21,6 +21,8 @@ from kgpu.protocol import EventType
 from kgpu.style import DOCS
 
 STILL_RUNNING = "still running"
+UNNAMED = "arguments"  # the column of values without a name
+SPREADSHEET = "results.csv"  # in a sweep's results folder
 NEWEST_SHOWN = 4  # without [result]: how many of the logged values the table shows
 
 
@@ -37,7 +39,7 @@ class ResultSpec:
 class Row:
     name: str
     run: str = ""
-    args: str = ""
+    argv: list[str] = field(default_factory=list)  # the script's arguments
     ended: str = STILL_RUNNING
     ok: bool = False
     seconds: float | None = None
@@ -45,6 +47,10 @@ class Row:
     series: list[tuple[Any, float]] = field(default_factory=list)  # (step, value) of the result, in order
     best: float | None = None
     best_step: Any = None
+
+    @property
+    def args(self) -> str:
+        return " ".join(self.argv)
 
     @property
     def ran(self) -> bool:
@@ -80,7 +86,7 @@ def _take(row: Row, event_data: dict[str, Any], spec: ResultSpec | None) -> None
 def read_rows(log: str, run_id: str, args: list[str], spec: ResultSpec | None = None) -> list[Row]:
     """One row per experiment of a sweep, or a single row for a normal run, from the run's saved log."""
     rows: dict[str, Row] = {}
-    single = Row(run_id, run_id, " ".join(args))
+    single = Row(run_id, run_id, list(args))
     for raw in log.splitlines():
         text = raw.split("] ", 1)[1] if raw.startswith(("[stdout] ", "[stderr] ")) else raw
         label = _LABEL.match(text)
@@ -98,7 +104,7 @@ def read_rows(log: str, run_id: str, args: list[str], spec: ResultSpec | None = 
                 rows.setdefault(waiting, Row(waiting, run_id, ended="not run"))
         elif event.type == EventType.START and name:
             started = rows.setdefault(name, Row(name, run_id))
-            started.ended, started.args = STILL_RUNNING, " ".join(str(c) for c in (d.get("cmd") or [])[2:])
+            started.ended, started.argv = STILL_RUNNING, [str(c) for c in (d.get("cmd") or [])[2:]]
         elif event.type == EventType.METRIC:
             _take(rows.get(str(name), row or single), d, spec)
         elif event.type == EventType.EXPERIMENT_END and name in rows:
@@ -139,8 +145,45 @@ def _number(value: float | None) -> str:
     return "-" if value is None else f"{value:.5g}"
 
 
+_NUMBER = re.compile(r"-\.?\d")
+_ASSIGNED = re.compile(r"[A-Za-z_][\w.]*=")
+
+
+def settings(argv: Sequence[str]) -> tuple[dict[str, str], str]:
+    """(value by name, what has no name) of a script's arguments: --lr 1e-3, --lr=1e-3 and lr=1e-3 all set lr. An
+    option without a value says yes. Only as typed: the script's own defaults are not known."""
+    named: dict[str, list[str]] = {}
+    unnamed: list[str] = []
+    name: str | None = None  # the option that the next values belong to
+    for arg in argv:
+        if arg.startswith("-") and arg.strip("-") and not _NUMBER.match(arg):
+            key, given, value = arg.lstrip("-").partition("=")
+            named.setdefault(key, []).extend([value] if given else [])
+            name = None if given else key
+        elif name is not None:
+            named[name].append(arg)
+        elif _ASSIGNED.match(arg):
+            key, _, value = arg.partition("=")
+            named.setdefault(key, []).append(value)
+        else:
+            unnamed.append(arg)
+    return {key: " ".join(values) or "yes" for key, values in named.items()}, " ".join(unnamed)
+
+
+def differing(rows: Sequence[Row]) -> tuple[list[str], list[list[str]]]:
+    """(the settings that are not the same in all rows, each row's values of them). A dash: this row does not set it.
+    Values without a name, such as a config file, come last and together."""
+    read = [settings(row.argv) for row in rows]
+    names = list(dict.fromkeys(name for named, _ in read for name in named))
+    names = [name for name in names if len({named.get(name) for named, _ in read}) > 1]
+    cells = [[named.get(name, "-") for name in names] for named, _ in read]
+    if len({unnamed for _, unnamed in read}) > 1:
+        return [*names, UNNAMED], [[*line, unnamed or "-"] for line, (_, unnamed) in zip(cells, read, strict=True)]
+    return names, cells
+
+
 def table(rows: list[Row], spec: ResultSpec | None) -> tuple[list[str], list[list[str]]]:
-    """(column names, cells) with everything, for results.csv and --json."""
+    """(column names, cells) with everything but the single settings, for results.csv and --json."""
     runs = len({row.run for row in rows}) > 1
     head = ["experiment"]
     if spec is not None:
@@ -184,6 +227,9 @@ def short_table(rows: Sequence[Row], spec: ResultSpec | None) -> tuple[list[str]
 def as_csv(rows: list[Row], spec: ResultSpec | None) -> str:
     out = io.StringIO()
     head, cells = table(rows, spec)
+    names, values = differing(rows)
+    head += [f"--{name}" if name in head else name for name in names]  # a script can have an option called --time
+    cells = [line + more for line, more in zip(cells, values, strict=True)]
     csv.writer(out, lineterminator="\n").writerows([head, *cells])
     return out.getvalue()
 

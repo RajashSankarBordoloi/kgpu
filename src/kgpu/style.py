@@ -16,6 +16,7 @@ EMPTY = "grey27"  # the part of a bar that is not filled
 STYLES = {OK: "green", BAD: "red", PARTLY: "yellow", LIVE: "green", NEUTRAL: QUIET}
 SYMBOLS = {OK: "✓", BAD: "✗", PARTLY: "!", LIVE: "●", NEUTRAL: "-", DOT: " · "}
 WORDS = {OK: "OK", BAD: "FAILED", PARTLY: "!", LIVE: "*", NEUTRAL: "-", DOT: ", "}  # terminals without these symbols
+NO_BREAK = "\u00a0"  # keeps two words on one line; shown as a space
 NARROWEST = 20  # columns a value gets at least
 
 
@@ -62,7 +63,12 @@ def facts(items: Iterable[tuple[str, str]], width: int | None, styles: Mapping[s
     for name, text in shown:
         parts = [part for line in text.split("\n") for part in (wrapped(line, width - column - 5) if width else [line])]
         for i, part in enumerate(parts):
-            lines.append([(f"  {'' if i else name:<{column}}  ", QUIET), (part, (styles or {}).get(name, ""))])
+            lines.append(
+                [
+                    (f"  {'' if i else name:<{column}}  ", QUIET),
+                    (part.replace(NO_BREAK, " "), (styles or {}).get(name, "")),
+                ]
+            )
     return lines
 
 

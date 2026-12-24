@@ -551,7 +551,7 @@ def _follow_sweep(
     last = followed[-1]
     rows = results.ranked(rest.merged_rows(store, rest.family(store, last), spec), spec)
     if rows and last.outputs_dir:
-        (Path(last.outputs_dir) / "results.csv").write_text(results.as_csv(rows, spec), encoding="utf-8")
+        (Path(last.outputs_dir) / results.SPREADSHEET).write_text(results.as_csv(rows, spec), encoding="utf-8")
     missing = sum(not row.ok for row in rows)
     if isinstance(rep, JsonReporter):
         _show_results(rep, store, rows, spec)
@@ -559,10 +559,10 @@ def _follow_sweep(
             rep.info(f"{missing} without a finished result: `kgpu sweep --rest` runs only those")
         return code
     counts = overview.sweep_outcome(len(rows) - missing, len(rows)) if rows and not last.no_gpu else None
-    table = screens.experiments(store, rows, spec, rep.marks)
+    table = screens.experiments(store, rows, spec, rep.marks, rep.width) if rows else None
     rep.close()
     rep.show(
-        screens.end(store, last, rep.marks, rep.width, table if rows else (), counts, results.hint(rows, spec)),
+        screens.end(store, last, rep.marks, rep.width, table, counts, results.hint(rows, spec)),
         result=True,
     )
     return code
@@ -589,25 +589,34 @@ def _sweep_to_continue(kaggle: Kaggle, store: Any) -> list[Any]:
     return records
 
 
-def _show_results(rep: Reporter, store: RunStore, rows: list[Any], spec: Any) -> None:
-    """The table of a sweep's experiments, or of several runs."""
-    from kgpu import results, screens
+def _with_gap(lines: list[Any]) -> list[Any]:
+    return [*lines, []] if lines else []
+
+
+def _show_results(rep: Reporter, store: RunStore, rows: list[Any], spec: Any, sheet: str = "") -> None:
+    """The table of a sweep's experiments, or of several runs. `sheet`: the spreadsheet with everything, if any."""
+    from kgpu import results, screens, style
 
     if not rows:
         return
     rows = results.ranked(rows, spec)
     if isinstance(rep, JsonReporter):
         head, cells = results.table(rows, spec)
-        rep.result({"results": [dict(zip(head, line, strict=True)) for line in cells]})
+        found = [dict(zip(head, line, strict=True)) for line in cells]
+        rep.result(
+            {"results": [{**one, "settings": results.settings(r.argv)[0]} for one, r in zip(found, rows, strict=True)]}
+        )
     rep.close()
-    rep.show([[], *screens.experiments(store, rows, spec, rep.marks), []], result=True)
+    table = screens.experiments(store, rows, spec, rep.marks, rep.width)
+    facts = [*table.facts, ("All settings", sheet if table.settings_left_out else "")]
+    rep.show([[], *table.lines, [], *_with_gap(style.facts(facts, rep.width))], result=True)
     if (note := results.hint(rows, spec)) is not None:
         rep.info(note)
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
     """The results of the newest sweep, or of the given runs, from their saved logs. Changes nothing on Kaggle."""
-    from kgpu import rest, results, runs
+    from kgpu import rest, results, runs, screens
     from kgpu.sweep import read_sweep_file
 
     rep = _reporter(args)
@@ -635,7 +644,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
                 "the table has only what was read so far (kgpu attach)"
             )
     if not args.runs:  # a sweep and its --rest runs are one table
-        _show_results(rep, store, rest.merged_rows(store, records, spec), spec)
+        sheet = screens.spreadsheet(store, records[-1])
+        _show_results(rep, store, rest.merged_rows(store, records, spec), spec, sheet)
         return 0
     rows = []
     for record in records:
@@ -779,7 +789,7 @@ def cmd_runs(args: argparse.Namespace) -> int:
 
 
 def _show_run(rep: Reporter, root: Path, store: RunStore, record: RunRecord) -> int:
-    from kgpu import overview, rest, results, screens
+    from kgpu import overview, rest, results, screens, style
     from kgpu.sweep import read_sweep_file
 
     _look_again(rep, store, [record])
@@ -795,7 +805,11 @@ def _show_run(rep: Reporter, root: Path, store: RunStore, record: RunRecord) -> 
         path = root / "sweep.toml"
         spec = read_sweep_file(path).result if path.is_file() else None
         rows = results.ranked(rest.merged_rows(store, [record], spec), spec)
-        rep.show([*screens.experiments(store, rows, spec, rep.marks), []] if rows else [], result=True)
+        if rows:  # why experiments failed stands above already
+            table = screens.experiments(store, rows, spec, rep.marks, rep.width)
+            facts = [fact for fact in table.facts if fact[0] != "Failed"]
+            facts.append(("All settings", screens.spreadsheet(store, record) if table.settings_left_out else ""))
+            rep.show([*table.lines, [], *_with_gap(style.facts(facts, rep.width))], result=True)
     return 0
 
 

@@ -13,6 +13,7 @@ from test_overview import CRASH, IDS, METRICS, _add, _event, _text
 from kgpu import runs, screens, style
 from kgpu.config import Settings
 from kgpu.launch import LaunchPlan
+from kgpu.results import ResultSpec, Row
 
 DDP = LaunchPlan(True, "torchrun", 2, "torchrun on both GPUs: the code calls init_process_group")
 
@@ -145,3 +146,53 @@ def test_every_screen_fits_a_normal_window(store: runs.RunStore) -> None:
     for log, code in ((crash, 1), (long * 5, -9)):
         text = _end(store, log, state="ERROR", exit_code=code)
         assert max(map(len, text.splitlines())) <= 80, text
+
+
+def _row(name: str, args: str, best: float | None = 0.5, **fields: Any) -> Row:
+    ended = {"ended": "done", "ok": True} if best is not None else {"ended": "exit 1"}
+    return Row(name, argv=args.split(), best=best, best_step=60, seconds=120, **{**ended, **fields})
+
+
+def _table(store: runs.RunStore, rows: list[Row], width: int | None = 80) -> tuple[list[str], dict[str, str], bool]:
+    table = screens.experiments(store, rows, ResultSpec("loss", "min"), style.SYMBOLS, width)
+    return _text(table.lines).splitlines(), dict(table.facts), table.settings_left_out
+
+
+MANY = "--batch-size {} --dropout 0.{} --model resnet{} --warmup-steps {}00 --optimizer adam{}"
+
+
+def test_settings_that_differ_get_columns(store: runs.RunStore) -> None:
+    rows = [_row("a", "--lr 1e-3 --epochs 5"), _row("b", "--lr 1e-4 --epochs 5"), _row("c", "--epochs 5", None)]
+    lines, facts, left_out = _table(store, rows)
+    assert [" ".join(line.split()) for line in lines] == [
+        "experiment lr best loss at step time", "1 a 1e-3 0.5 60 2 min", "2 b 1e-4 0.5 60 2 min", "✗ c - - - 2 min",
+    ]  # fmt: skip
+    assert facts["Failed"] == "c: exit 1" and not facts["Best settings"] and not left_out
+
+
+def test_all_settings_are_shown_or_none(store: runs.RunStore) -> None:
+    """With some of them hidden, two experiments could look the same."""
+    rows = [_row(f"trial-{i}", MANY.format(i, i, i, i, i)) for i in (1, 2)]
+    lines, facts, left_out = _table(store, rows)
+    assert lines[0].split() == ["experiment", "best", "loss", "at", "step", "time"] and left_out
+    best = facts["Best settings"].replace(style.NO_BREAK, " ")
+    assert best == "batch-size 1, dropout 0.1, model resnet1, warmup-steps 100, optimizer adam1"
+    shown = _text(style.facts(list(facts.items()), 60))
+    assert "warmup-steps 100" in shown and style.NO_BREAK not in shown  # a name and its value stay on one line
+    widest = max(map(len, _table(store, rows, None)[0]))
+    assert "optimizer" in _table(store, rows, widest + 1)[0][0] and "optimizer" not in _table(store, rows, widest)[0][0]
+
+
+def test_a_reason_is_said_once_for_all_it_stopped(store: runs.RunStore) -> None:
+    rows = [_row("a", ""), _row("b", "", None), _row("c", "", None), _row("d", "", None, ended="time limit")]
+    facts = _table(store, rows)[1]
+    assert facts["Failed"] == "b, c: exit 1" and facts["Not finished"] == "d: time limit"
+
+
+def test_compared_runs_keep_their_arguments_when_columns_do_not_fit(store: runs.RunStore) -> None:
+    for i in (0, 1):
+        _add(store, IDS[i], "")
+    rows = [_row(IDS[i], MANY.format(i, i, i, i, i), run=IDS[i]) for i in (0, 1)]
+    lines, facts, _ = _table(store, rows)
+    assert "--batch-size 0" in lines[1] and lines[1].endswith("...") and max(map(len, lines)) < 80
+    assert facts["Best settings"]
