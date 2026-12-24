@@ -172,6 +172,44 @@ def cmd_quota(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_files(args: argparse.Namespace) -> int:
+    """What a run would send. Nothing is sent, and no internet is needed."""
+    from kgpu import screens
+    from kgpu.inputs import parse_input
+    from kgpu.packing import collect_files
+    from kgpu.runs import local_folders
+
+    rep = _reporter(args)
+    root, settings = _project(args)
+    check_project_folder(root)
+    also = ("requirements.txt",) if settings.install_requirements else ()
+    files = collect_files(root, local_folders(parse_input(text, root) for text in settings.data), settings.send, also)
+    sizes = {name: (root / name).stat().st_size for name in files if (root / name).is_file()}
+    if isinstance(rep, JsonReporter):
+        rep.result({"files": files, "bytes": sum(sizes.values())})
+        return 0
+    if args.all:
+        rows = [(name, screens.size_words(sizes.get(name, 0))) for name in files]
+    else:
+        rows = [
+            (f"{name}/" if name else "outside of folders",
+             f"{len(inside)} file{'s' if len(inside) != 1 else ''}, "
+             f"{screens.size_words(sum(sizes.get(f, 0) for f in inside))}")
+            for name, inside in screens.by_folder(files)
+        ]  # fmt: skip
+    room = max((len(name) for name, _ in rows), default=0)
+    count = f"{len(files)} file{'s' if len(files) != 1 else ''}"
+    title: style.Line = [(f"{count}, {screens.size_words(sum(sizes.values()))}", "bold"), (f" from {root.name}/", "")]
+    facts = [
+        ("Goes to", "a private notebook, together with the script you start"),
+        ("Choose", 'send = ["src", "!notes"] in kgpu.toml' if not settings.send else "send in kgpu.toml"),
+        ("All files", "" if args.all else "kgpu files --all"),
+    ]
+    table: list[style.Line] = [[(f"  {name:<{room}}  ", ""), (size, style.QUIET)] for name, size in rows]
+    rep.show([[], title, [], *table, [], *style.facts(facts, rep.width), []], result=True)
+    return 0
+
+
 def _hours(time: timedelta) -> str:
     return f"{time.total_seconds() / 3600:.1f}".removesuffix(".0")
 
@@ -321,7 +359,8 @@ def _show_start(
     rep.close()
     what = "; ".join(text for level, text in installs if level == "info").removeprefix("installs in the job: ")
     folder = overview.shown_path(store, record, planned=True)
-    rep.show(screens.start(record, number, prepared.plan, before, what, folder, rep.width))
+    sends = screens.sending(prepared.bundle.files, prepared.bundle.size)
+    rep.show(screens.start(record, number, prepared.plan, before, sends, what, folder, rep.width))
     for text in [*(text for level, text in installs if level == "warn"), *warnings, *said]:
         rep.show([*style.remark(text, rep.width, rep.marks[style.PARTLY]), []])
 
@@ -351,14 +390,21 @@ def _not_sent(root: Path, prepared: Prepared, settings: Settings) -> list[str]:
     if not settings.lint:
         return []
     from kgpu.not_sent import find_not_sent
+    from kgpu.packing import collect_files
+    from kgpu.runs import local_folders
 
     experiments = prepared.config.get("sweep", {}).get("experiments", [])
     script_args = [
         *prepared.args,
         *(arg for experiment in experiments for arg in experiment["args"]),
     ]
-    folders = tuple(Path(i.ref) for i in prepared.inputs if i.kind == "local")
-    found = find_not_sent(root, prepared.bundle.files, prepared.entry, script_args, folders)
+    folders = local_folders(prepared.inputs)
+    left_out: list[str] | None = None
+    if settings.send:
+        left_out = []
+        with contextlib.suppress(UsageError):  # without the choice, the project can be too big to list
+            left_out = collect_files(root, folders)
+    found = find_not_sent(root, prepared.bundle.files, prepared.entry, script_args, folders, left_out)
     return [str(found)] if found else []
 
 
@@ -366,7 +412,7 @@ def _check_project(
     rep: Reporter, root: Path, prepared: Prepared, settings: Settings
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """What the job installs, and what kgpu noticed in the code. Programs (--json) get it at once."""
-    from kgpu import runs
+    from kgpu import runs, screens
 
     installs = runs.install_notes(root, settings)
     noticed = [*_not_sent(root, prepared, settings), *_slow_code(root, prepared, settings)]
@@ -374,6 +420,7 @@ def _check_project(
         noticed[-1] += "\n(lint = false in kgpu.toml turns these checks off)"
     if isinstance(rep, JsonReporter):
         rep.info(f"launch: {prepared.plan.reason}")
+        rep.info(f"sends: {screens.sending(prepared.bundle.files, prepared.bundle.size)}")
         for level, text in installs:
             (rep.warn if level == "warn" else rep.info)(text)
         for text in noticed:
@@ -1074,7 +1121,7 @@ def cmd_shell(args: argparse.Namespace) -> int:
     if before is not None and before.remaining.total_seconds() < settings.min_quota_s:
         raise QuotaError(f"Only {before.remaining.total_seconds() / 60:.0f} min of GPU quota left this week.",
                          "CPU sessions (--gpus 0) cost no GPU quota.")  # fmt: skip
-    bundle = build_bundle(root)
+    bundle = build_bundle(root, send=settings.send)
     base = settings.notebook or notebook_slug(root.name)
     ref = KernelRef(kaggle.username, base[: 50 - len(SHELL_SUFFIX)].rstrip("-") + SHELL_SUFFIX)
     kaggle.ensure_shell_notebook(ref)

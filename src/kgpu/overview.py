@@ -241,11 +241,14 @@ def failed_experiments(record: RunRecord, log: str) -> list[tuple[str, str]]:
 
 
 def gpu_use(log: str) -> list[tuple[str, str]]:
-    """Per GPU: how busy it was on average, the most memory it held, and its highest temperature."""
+    """Per GPU, while the program ran: how busy it was on average, the most memory it held, its highest temperature."""
     seen: dict[int, list[dict[str, Any]]] = {}
     totals: dict[int, float] = {}
+    started = False  # installing packages before that is not the program's doing
     for raw in log.splitlines():
         event = parse_event(raw.split("] ", 1)[-1])
+        if event is not None and event.type == EventType.START and not started:
+            seen, started = {}, True
         if event is None or event.type not in (EventType.SESSION, EventType.SAMPLE):
             continue
         for gpu in event.data.get("gpus") or []:

@@ -13,6 +13,12 @@ from kgpu.protocol import EVENT_PREFIX, EventType, JobPaths
 BEGIN = "Traceback (most recent call last):"
 # torchrun reports a failed process with a traceback of its own, after the program's: that is not the cause.
 LAUNCHERS = ("ChildFailedError", "ProcessRaisedException", "ProcessExitedException", "CalledProcessError")
+# The last of them is also what the user's own subprocess.run(..., check=True) raises. The command says why.
+COMMAND = "CalledProcessError"
+_SAID = re.compile(r"\s*(?:\S+: )?(?:ERROR|Error|error|fatal)(?: \S+)?: (.+)")
+_EMPTY = ("pip's dependency resolver", "subprocess-exited-with-error", "metadata-generation-failed")  # say nothing
+_RUN = re.compile(r"Command (.+) (?:returned non-zero exit status|died with) (.+?)\.?$")
+_NEAR = 40  # lines before the traceback in which the command's own error is looked for
 _STREAM = re.compile(r"\[(?:stdout|stderr)\] ")
 _LABEL = re.compile(r"\[([A-Za-z0-9][A-Za-z0-9_-]{0,31})\] ")
 _FRAME = re.compile(r'\s+File "([^"]+)", line (\d+)')
@@ -51,10 +57,12 @@ def find(log: str, experiment: str | None = None) -> Cause | None:
     """The cause in a run's whole log, or in the lines of one of a sweep's experiments."""
     lines = list(program_lines(log, experiment))
     best: Cause | None = None
+    command: Cause | None = None  # the user's code started another program, and that one failed
     reading: _Open | None = None
-    for line in lines:
+    began = 0
+    for number, line in enumerate(lines):
         if line.strip() == BEGIN:
-            reading = _Open()
+            reading, began = _Open(), number
         elif reading is None or not line.strip():
             continue
         elif frame := _FRAME.match(line):
@@ -71,11 +79,32 @@ def find(log: str, experiment: str | None = None) -> Cause | None:
             if (error := _ERROR.match(line)) and error[1] not in LAUNCHERS:
                 last = reading.frames[-1] if reading.frames else Cause("")
                 best = Cause(error[1], (error[2] or "").strip(), last.file, last.line, last.code)
+            elif error and error[1] == COMMAND and reading.frames:
+                last = reading.frames[-1]
+                why = _why_a_command_failed(lines[max(0, began - _NEAR) : began], error[2] or "")
+                command = Cause("Command error", why, last.file, last.line, last.code)
             reading = None
+    if best is None and command is not None:
+        return command
     if best is None:
         usage = [m for line in lines[-20:] if (m := _USAGE.match(line))]
         return Cause("Wrong arguments", usage[-1][1]) if usage else None
     return best
+
+
+def _why_a_command_failed(before: list[str], message: str) -> str:
+    """What the command itself reported last, or else which command it was."""
+    for line in reversed(before):
+        said = _SAID.match(line)
+        if said and not said[1].startswith(_EMPTY):
+            return said[1].strip()
+    run = _RUN.search(message)
+    if run is None:
+        return message.strip()
+    given = run[1].strip("'")  # "python x.py", or a list as Python writes it
+    words = re.findall(r"'([^']*)'", given) or given.split()
+    words[0] = words[0].rsplit("/", 1)[-1]
+    return f"{' '.join(words)[:120]} (exit status {run[2]})"
 
 
 def program_lines(log: str, experiment: str | None = None) -> Iterable[str]:

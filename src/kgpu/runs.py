@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import fnmatch
 import hashlib
 import io
 import json
@@ -40,6 +39,7 @@ from kgpu.packing import (
     build_bundle,
     import_paths,
     inline_script,
+    matches,
     module_entry,
     notebook_slug,
     pyproject_dependencies,
@@ -414,6 +414,11 @@ def push_spec(
     )
 
 
+def local_folders(inputs: Iterable[Input]) -> tuple[Path, ...]:
+    """The --data folders: they go up as datasets, not with the code."""
+    return tuple(Path(i.ref) for i in inputs if i.kind == "local")
+
+
 def prepare(
     kaggle: Kaggle,
     root: Path,
@@ -451,11 +456,15 @@ def prepare(
                 "cd into the folder of the project the script belongs to, and run kgpu there.",
             ) from None
     inputs = tuple(parse_input(text, root) for text in settings.data)
-    bundle = build_bundle(root, skip=tuple(Path(i.ref) for i in inputs if i.kind == "local"))
+    needed = [rel] if rel else [f"{base}{module.replace('.', '/')}{end}" for base in ("", "src/")
+                                for end in (".py", "/__main__.py") if module]  # fmt: skip
+    if settings.install_requirements:
+        needed.append("requirements.txt")
+    bundle = build_bundle(root, local_folders(inputs), settings.send, tuple(needed))
     if module:
         rel = module_entry(bundle.files, module, import_paths(bundle.files))
     elif rel not in bundle.files:
-        raise UsageError(f"{rel} is not part of the files kgpu sends (is it git-ignored?).")
+        raise UsageError(f"There is no {rel} in {root}.")
     plan = (
         plan_sweep(len(sweep.experiments), gpu=gpus != 0)
         if sweep is not None
@@ -955,8 +964,7 @@ def wanted(name: str, pull: tuple[str, ...], exclude: tuple[str, ...]) -> bool:
     anywhere ("*.pt"); one with "/" matches the whole path ("checkpoints/*"). kgpu's own files always pass."""
 
     def hit(patterns: tuple[str, ...]) -> bool:
-        base = name.rsplit("/", 1)[-1]
-        return any(fnmatch.fnmatchcase(name if "/" in p else base, p) for p in patterns)
+        return any(matches(name, p) for p in patterns)
 
     if name in JobPaths.KGPU_FILES:
         return True
@@ -976,6 +984,8 @@ def _project_name(record: RunRecord, name: str) -> str:
     return name
 
 
+# Left by Python and its tools next to the results, and of no use here.
+CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".ipynb_checkpoints"}
 # Saved with every session, but not by the user's program: kept apart from its results.
 NOT_THE_USERS = (JobPaths.MANIFEST, "__huggingface_repos__.json")  # the second one is Kaggle's
 
@@ -986,8 +996,8 @@ def _keep(record: RunRecord, dest: Path, name: str, source: IO[bytes]) -> bool |
     target = (dest / KGPU_FOLDER / name if name in NOT_THE_USERS else dest / name).resolve()
     if dest.resolve() not in target.parents:
         return None  # never write outside the destination
-    if "__pycache__" in PurePosixPath(name).parts:
-        return False  # Python's own cache, of no use here
+    if not CACHES.isdisjoint(PurePosixPath(name).parts):
+        return False
     sent = record.bundle_files.get(_project_name(record, name))
     if sent is not None:  # a project file: small, as all of them went up together
         data = source.read()

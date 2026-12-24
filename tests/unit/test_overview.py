@@ -201,3 +201,12 @@ def test_the_command_is_kept_as_typed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "cmd_run", lambda args: seen.append(args.typed) or 0)
     cli.main(["run", "train.py", "--time", "1h", "--", "--name", "two words"])
     assert seen == ['kgpu run train.py --time 1h -- --name "two words"']
+
+
+def test_the_gpus_are_judged_while_the_program_runs() -> None:
+    def sample(util: float) -> str:
+        return _event("sample", gpus=[{"index": 0, "util": util, "mem_used_mib": 1024.0, "temp_c": 50.0}])
+
+    installing = [sample(0.0)] * 5
+    log = "\n".join([*installing, _event("start", cmd=["python", "x.py"]), sample(90.0), sample(100.0)])
+    assert "95% busy" in dict(overview.gpu_use(log))["GPU 0"]

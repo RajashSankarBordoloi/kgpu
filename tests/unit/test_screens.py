@@ -36,17 +36,20 @@ def _end(store: runs.RunStore, log: str = "", files: dict[str, int] | None = Non
 
 def test_the_start_says_what_where_and_the_most_it_can_cost(store: runs.RunStore) -> None:
     record = _add(store, IDS[0], args=["--lr", "1e-3"], time_limit_s=43200, quota_left_s=91656.0)
-    text = _text(screens.start(record, 12, DDP, "", "requirements.txt", "outputs/12-train/", 80))
+    text = _text(
+        screens.start(record, 12, DDP, "", "9 files, 2 KB, privately", "requirements.txt", "outputs/12-train/", 80)
+    )
     assert text.splitlines()[1:] == [
         "Run 12   train.py --lr 1e-3",
         "  GPUs      both: the code calls init_process_group",
         "  Cost      at most 12 h of your 25.5 GPU hours left",
+        "  Sends     9 files, 2 KB, privately",
         "  Installs  requirements.txt",
         "  Results   outputs/12-train/ when it ends",
         "  Online    https://www.kaggle.com/code/alice/nb",
     ]
     free = _add(store, IDS[1], gpu=False, smoke=True, time_limit_s=300)
-    text = _text(screens.start(free, 13, LaunchPlan(False, "python", 1, ""), "", "", "outputs/13-train/", 80))
+    text = _text(screens.start(free, 13, LaunchPlan(False, "python", 1, ""), "", "", "", "outputs/13-train/", 80))
     assert "free test" in text and "free, at most 5 min" in text and "without a GPU" in text
     chain = _add(store, IDS[2], chain_total=3, time_limit_s=43200, quota_left_s=None)
     assert screens.limit(chain) == "at most 3 runs of 12 h"  # the hours left are not known: not claimed

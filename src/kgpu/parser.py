@@ -31,6 +31,7 @@ GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("quota", "GPU hours left this week"),
         ("doctor", "check the login and the terminal"),
         ("init", "start a project with a fast example script"),
+        ("files", "what kgpu would send to Kaggle"),
         ("guide", "teach your AI coding assistant to use kgpu"),
     )),
     ("More", (
@@ -129,6 +130,8 @@ def build() -> Parser:
     sp.add_argument("--replace", action="store_true", help="with --save: write over a different version")
     add("doctor")
     add("quota")
+    sp = add("files", about="What a run would send to Kaggle, without sending it. `send` in kgpu.toml changes it.")
+    sp.add_argument("--all", "-a", action="store_true", help="every file, not only the folders")
 
     sp = add("run", "SCRIPT", "Train on Kaggle's GPUs and bring the results back.", RUN_EXAMPLES)
     _script(sp)

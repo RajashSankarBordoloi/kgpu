@@ -29,12 +29,18 @@ _DATA_FOLDER = re.compile(r"data(set)?s?", re.IGNORECASE)
 class NotSent:
     files: tuple[str, ...]
     size: int
+    chosen: bool = False  # the project says in kgpu.toml what to send
 
     def __str__(self) -> str:
         first, *more = self.files
         others = f" and {len(more)} more file{'s' if len(more) > 1 else ''}" if more else ""
         size = f"{self.size / 1e6:.1f} MB" if self.size >= 1e5 else f"{self.size / 1e3:.1f} KB"
         them = "them" if more else "it"
+        if self.chosen:
+            return (
+                f"{first}{others} ({size}) {'are' if more else 'is'} not sent, but your script seems to use {them}: "
+                f"add {them} to `send` in kgpu.toml"
+            )
         return (
             f"{first}{others} ({size}) {'are' if more else 'is'} git-ignored, so kgpu does not send {them}, "
             f"but your script seems to use {them}: {self._fix()}"
@@ -97,12 +103,18 @@ def _argument_values(args: Iterable[str]) -> Iterator[tuple[str, bool]]:
 
 
 def find_not_sent(
-    root: Path, files: Iterable[str], entry: str, args: Iterable[str] = (), skip: tuple[Path, ...] = ()
+    root: Path,
+    files: Iterable[str],
+    entry: str,
+    args: Iterable[str] = (),
+    skip: tuple[Path, ...] = (),
+    left_out: Iterable[str] | None = None,
 ) -> NotSent | None:
-    """The git-ignored files that the script `entry` seems to need. `skip`: folders sent another way (--data)."""
+    """The files that the script `entry` seems to need, but that git ignores. `skip`: folders sent another way (--data).
+    `left_out`: files that the user's own choice leaves out (None: there is no such choice)."""
     root, sent = root.resolve(), set(files)
     skipped = tuple(f"{d.resolve().relative_to(root).as_posix()}/" for d in skip if d.resolve().is_relative_to(root))
-    ignored: list[str] = []
+    ignored: list[str] = [rel for rel in left_out or () if rel not in sent]
     for rel in _ignored_files(root):
         if rel not in sent and not rel.startswith(skipped):
             ignored.append(rel)
@@ -149,4 +161,4 @@ def find_not_sent(
     if not needed:
         return None
     size = sum((root / rel).stat().st_size for rel in needed if (root / rel).is_file())
-    return NotSent(tuple(sorted(needed)), size)
+    return NotSent(tuple(sorted(needed)), size, left_out is not None)

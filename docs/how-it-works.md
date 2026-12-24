@@ -16,13 +16,14 @@ Most projects need no changes:
 | dependencies in `pyproject.toml` (uv, Poetry 2, Hatch, PDM) | installs `[project].dependencies` with pip, after `requirements.txt` |
 | a src layout (`src/<package>/`) | makes `src/` importable |
 | a data folder | `--data ./data` uploads it once; your code reads it from `KGPU_DATA` (see [Data and secrets](data-and-secrets.md)) |
+| packages that need special pip options | call pip yourself at the start of your script: `subprocess.run([sys.executable, "-m", "pip", "install", "--no-deps", "..."], check=True)` |
 | tokens (Hugging Face, Weights & Biases) | Kaggle Secrets, passed by name with `--secret` (see [Data and secrets](data-and-secrets.md)) |
 
 Good to know:
 
 - Your program starts in the project folder, as if you had typed `python scripts/train.py` there. Open files
   relative to the project folder or to `__file__`.
-- Kaggle's machines already have PyTorch, transformers and most common packages. pip keeps them when they fit
+- Kaggle's machines run Python 3.13 (December 2026) and already have PyTorch, transformers and most common packages. pip keeps them when they fit
   your version ranges. Pinning other versions downloads them again on every run. Lock files (`uv.lock`,
   `poetry.lock`) are not used.
 - Files your program writes to `KGPU_OUTPUT_DIR` (in the project folder on Kaggle) come back to
@@ -32,6 +33,35 @@ Good to know:
   code needs to know where it is running.
 - kgpu refuses to pack your home folder or the top of a drive, and stops at 200 MB of code. For bigger data, use
   `--data`, or list the big files in `.gitignore`.
+
+## What kgpu sends
+
+By default, the project without what `.gitignore` lists. `kgpu files` shows it, without sending anything:
+
+```text
+63 files, 392 KB from my-project/
+
+  lit/                27 files, 29 KB
+  experiments/        18 files, 287 KB
+  src/                9 files, 62 KB
+  outside of folders  9 files, 14 KB
+```
+
+To choose yourself, set `send` in `kgpu.toml`:
+
+```toml
+send = ["src", "configs/*.yaml"]          # only these
+send = ["!notes", "!*.pdf"]               # everything except these
+send = [".", "vendor/tool"]               # everything, and a folder that git ignores
+```
+
+- A folder that git ignores goes along whole when you name it. In other folders, ignored files stay out unless you name
+  them: `"src/table.npz"`.
+- The script you start and `requirements.txt` always go along. If your script seems to use a file that your choice leaves
+  out, kgpu tells you before the run.
+- An entry that matches nothing stops the run, so a slip cannot send what was meant to stay.
+- Virtual environments and caches stay out. Files that hold credentials are never sent.
+- Everything goes to a private notebook or a private dataset in your Kaggle account.
 
 ## Your script's arguments
 
@@ -48,8 +78,9 @@ it, kgpu asks instead of passing it on.
 
 ## What happens in a run
 
-1. **Packs your project.** If it is a git repository, kgpu sends every file that `.gitignore` does not list, and warns
-   you when your script seems to need one that it does (it reads your code and arguments, not config files).
+1. **Packs your project** (see [what kgpu sends](#what-kgpu-sends)). If it is a git repository, kgpu sends every file that
+   `.gitignore` does not list, and warns you when your script seems to need one that it does (it reads your code and
+   arguments, not config files).
    Otherwise it sends the folder. It never sends virtual environments, caches, `outputs/` or credential files
    (`kaggle.json`, `.env`, `*.pem`, and similar).
 2. **Chooses how to start it** from what your code does:

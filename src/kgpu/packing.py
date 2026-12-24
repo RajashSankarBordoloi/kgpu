@@ -19,7 +19,7 @@ import re
 import subprocess
 import tomllib
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -54,6 +54,7 @@ class Bundle:
     zip_bytes: bytes
     sha256: str
     file_hashes: dict[str, str]  # path -> sha256 of the file content
+    size: int = 0  # bytes of the files themselves
 
     @property
     def raw_bytes(self) -> int:
@@ -125,29 +126,126 @@ def _git_files(root: Path) -> list[str] | None:
     return files
 
 
-def collect_files(root: Path, skip: tuple[Path, ...] = ()) -> list[str]:
-    """Project files to send as code. `skip`: folders sent another way (--data uploads), left out here."""
-    candidates = _git_files(root)
-    if candidates is None:
-        candidates = []
-        total = 0  # stop as soon as the folder is too big, rather than list (and later read) all of it
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
-            for name in filenames:
-                rel = Path(dirpath, name).relative_to(root).as_posix()
-                if excluded(rel):
-                    continue
-                with contextlib.suppress(OSError):  # e.g. a broken link: reading it later reports the problem
-                    total += os.path.getsize(os.path.join(dirpath, name))
-                candidates.append(rel)
-                if total > MAX_TOTAL_BYTES:
-                    raise _too_big(root, candidates)
+def _walk(root: Path, base: str = "", keep: Callable[[str], bool] = lambda rel: True) -> list[str]:
+    """Files below root/base, without caches, environments and credentials. A folder listed on purpose may itself have
+    such a name (outputs/3-train): only what is inside it is judged."""
+    found: list[str] = []
+    total = 0  # stop as soon as the files are too big, rather than list (and later read) all of them
+    top = root / base if base else root
+    for folder, folders, names in os.walk(top):
+        inside = Path(folder).relative_to(top)
+        folders[:] = sorted(
+            d for d in folders if d not in EXCLUDED_DIRS and keep(_join(base, (inside / d).as_posix()) + "/")
+        )
+        for name in names:
+            rel = _join(base, (inside / name).as_posix())
+            if excluded((inside / name).as_posix()) or not keep(rel):
+                continue
+            with contextlib.suppress(OSError):  # e.g. a broken link: reading it later reports the problem
+                total += os.path.getsize(os.path.join(folder, name))
+            found.append(rel)
+            if total > MAX_TOTAL_BYTES:
+                raise _too_big(root, found)
+    return found
+
+
+def _join(base: str, rel: str) -> str:
+    return f"{base}/{rel}" if base else rel
+
+
+def matches(name: str, pattern: str) -> bool:
+    """A pattern without "/" is about the file's name, in any folder ("*.pt"); one with "/" about the whole path."""
+    return fnmatch.fnmatchcase(name if "/" in pattern else name.rsplit("/", 1)[-1], pattern)
+
+
+_WILD = re.compile(r"[*?\[]")
+SEND_HINT = 'Paths start at the project folder, as in send = ["src", "configs/*.yaml", "!notes"]. See: kgpu files'
+
+
+def _listed_path(root: Path, text: str) -> str:
+    """An entry of `send` as a path from the project folder, spelled as on the disk (Kaggle's Linux minds the case)."""
+    path = re.sub(r"^(\./)+", "", text.strip().replace("\\", "/")).rstrip("/") or "."
+    if path.startswith(("/", "~")) or ":" in path or ".." in path.split("/"):
+        raise UsageError(f"send in kgpu.toml: {text!r} is not inside the project folder.", SEND_HINT)
+    if path == "." or _is_pattern(root, path):
+        return path
+    with contextlib.suppress(OSError, ValueError):
+        real = (root / path).resolve().relative_to(root.resolve()).as_posix()
+        if real.lower() == path.lower():
+            return real
+    return path
+
+
+def _is_pattern(root: Path, path: str) -> bool:
+    return bool(_WILD.search(path)) and not (root / path).exists()  # a folder can be called "[old]"
+
+
+def _below(name: str, path: str) -> bool:
+    return name == path or name.startswith(f"{path}/")
+
+
+def _in_folder(root: Path, folder: str, listed: list[str] | None) -> list[str]:
+    """A folder named in `send`: what git lists in it, or if git ignores the folder, all of it."""
+    known = [f for f in listed or [] if f.startswith(f"{folder}/")]
+    if not known:
+        known = [f"{folder}/{f}" for f in _git_files(root / folder) or []]  # a clone of its own
+    if known:
+        return [f for f in known if not excluded(f[len(folder) + 1 :])]
+    return _walk(root, folder)
+
+
+def _choose(root: Path, send: tuple[str, ...]) -> set[str]:
+    """What `send` in kgpu.toml asks for. Entries that start with "!" are left out; if there are only such entries,
+    everything else is sent."""
+    left_out = [(text, _listed_path(root, text[1:])) for text in send if text.startswith("!")]
+    asked = [(text, _listed_path(root, text)) for text in send if not text.startswith("!")] or [(".", ".")]
+    for text, path in left_out:  # a slip here would send what was meant to stay
+        if not _is_pattern(root, path) and not (root / path).exists():
+            raise UsageError(f"send in kgpu.toml: there is no {text[1:]!r} to leave out.", SEND_HINT)
+
+    def stays(name: str) -> bool:
+        plain = name.rstrip("/")
+        return not any(matches(plain, p) if _is_pattern(root, p) else _below(plain, p) for _, p in left_out)
+
+    listed = _git_files(root)
+    files: set[str] = set()
+    for text, path in asked:
+        if path == "." or _is_pattern(root, path):
+
+            def hit(name: str, pattern: str = path) -> bool:
+                return stays(name) and (name.endswith("/") or pattern == "." or matches(name, pattern))
+
+            found = _walk(root, keep=hit) if listed is None else [f for f in listed if not excluded(f) and hit(f)]
+        elif (root / path).is_file():
+            if any(fnmatch.fnmatch(path.rsplit("/", 1)[-1], secret) for secret in SECRET_PATTERNS):
+                raise UsageError(f"send in kgpu.toml: kgpu never sends {path}, because such files hold credentials.",
+                                 "Pass a token to the job with --secret NAME.")  # fmt: skip
+            found = [path]
+        else:
+            found = _in_folder(root, path, listed) if (root / path).is_dir() else []
+        if not found:
+            raise UsageError(f"send in kgpu.toml: {text!r} matches no file.", SEND_HINT)
+        files.update(f for f in found if stays(f))
+    return files
+
+
+def collect_files(
+    root: Path, skip: tuple[Path, ...] = (), send: tuple[str, ...] = (), also: tuple[str, ...] = ()
+) -> list[str]:
+    """Project files to send as code. `skip`: folders sent another way (--data uploads), left out here. `send`: the
+    user's choice (kgpu.toml). `also`: files the run cannot do without, such as the script itself."""
+    if send:
+        files = _choose(root, send)
+    else:
+        listed = _git_files(root)
+        files = set(_walk(root) if listed is None else [f for f in listed if not excluded(f)])
     skipped = tuple(
         f"{d.resolve().relative_to(root.resolve()).as_posix()}/"
         for d in skip
         if d.resolve().is_relative_to(root.resolve())
     )
-    return sorted(p for p in candidates if not excluded(p) and not p.startswith(skipped))
+    files = {f for f in files if not f.startswith(skipped)}
+    return sorted(files | {f for f in also if (root / f).is_file()})
 
 
 def _too_big(root: Path, files: Iterable[str]) -> UsageError:
@@ -158,13 +256,15 @@ def _too_big(root: Path, files: Iterable[str]) -> UsageError:
     largest = ", ".join(f"{rel} ({size / 2**20:.0f} MB)" for size, rel in sorted(sizes, reverse=True)[:3])
     return UsageError(
         f"The project is over {MAX_TOTAL_BYTES // 2**20} MB of files. Largest: {largest}.",
-        "Move data and checkpoints out (use --data), or add them to .gitignore.",
+        'Send data with --data, or say in kgpu.toml what to send, such as send = ["!checkpoints"].',
     )
 
 
-def build_bundle(root: Path, skip: tuple[Path, ...] = ()) -> Bundle:
+def build_bundle(
+    root: Path, skip: tuple[Path, ...] = (), send: tuple[str, ...] = (), also: tuple[str, ...] = ()
+) -> Bundle:
     check_project_folder(root)
-    files = collect_files(root, skip)
+    files = collect_files(root, skip, send, also)
     if not files:
         raise UsageError(f"No files to send in {root}.")
     total = 0
@@ -182,7 +282,7 @@ def build_bundle(root: Path, skip: tuple[Path, ...] = ()) -> Bundle:
             info.compress_type = zipfile.ZIP_DEFLATED
             zf.writestr(info, data, compresslevel=9)
     blob = buf.getvalue()
-    return Bundle(root, tuple(files), blob, hashlib.sha256(blob).hexdigest(), hashes)
+    return Bundle(root, tuple(files), blob, hashlib.sha256(blob).hexdigest(), hashes, total)
 
 
 def utf16_units(text: str) -> int:

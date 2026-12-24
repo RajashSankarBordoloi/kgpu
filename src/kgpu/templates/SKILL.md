@@ -82,7 +82,10 @@ kgpu sweep --rest --time 1h --detach --plain          # only those that failed, 
   with torchrun by itself. In a sweep each experiment has one GPU.
 - **Report progress** with `kgpu.log(step=step, total_steps=total, loss=loss)` after `import kgpu`. kgpu then shows the
   time left. The import works on the user's computer too.
-- **Data:** files in the project folder are sent, except those git ignores (at most 200 MB). For more, use
+- **What is sent:** the project folder except what git ignores (at most 200 MB), to a private notebook. Run `kgpu files`
+  before the first run: it lists this without sending anything. If private notes or large files are among them, ask the
+  user and set `send` in `kgpu.toml`, e.g. `send = ["src", "configs"]` or `send = ["!notes"]`.
+- **Data:** for large files, use
   `--data ./folder` or `--data owner/dataset`; the job finds it at the path in `$KGPU_DATA`.
 - **Packages:** `requirements.txt` is installed in the job. Kaggle already has PyTorch and the usual libraries: do not
   pin their versions without a reason.

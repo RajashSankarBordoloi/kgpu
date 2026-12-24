@@ -6,9 +6,26 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `send` in `kgpu.toml` says what goes to Kaggle: `send = ["src", "configs"]` for only these, `send = ["!notes"]` for
+  everything else. A folder that git ignores goes along when it is named.
+- `kgpu files` shows what a run would send, without sending anything.
+- The start of a run says how much is sent, from which folders, and that it is private.
+
 ### Changed
 
+- pip's output during a run is shown only if the installation fails. The log has all of it.
+- "GPU 85% busy" in `kgpu runs 12` counts from the start of your program, not of the installation before it.
+- The advice about an idle GPU also fits programs that do not train.
+- The script you start is sent even if git ignores it.
+- Caches of Python's tools, such as `.pytest_cache`, are no longer among the results.
 - `kgpu login` ends with your GPU hours and what to do next.
+
+### Fixed
+
+- When a command that your script started failed, such as pip, kgpu only said "exit code 1". It now shows that command's
+  own error and your line of code.
 
 ## [0.8.1] - 2026-12-24
 

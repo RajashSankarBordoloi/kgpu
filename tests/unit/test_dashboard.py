@@ -363,3 +363,26 @@ def test_a_value_without_a_step_does_not_name_one() -> None:
         live.event(parsed)
     assert "metric step=23 val_acc=0.9" in out.getvalue() and "metric test_acc=0.8" in out.getvalue()
     assert "step 23" in render(live) and "test_acc" in render(live)
+
+
+def _install(exit: int, *lines: str) -> str:
+    out = io.StringIO()
+    rep = PlainReporter(out, out)
+    for data in ({"type": "phase", "name": "install"}, *lines, {"type": "installed", "exit": exit, "seconds": 35.0}):
+        if isinstance(data, str):
+            rep.line(LogLine(0, "stdout", data, 1.0))
+        else:
+            event = parse_event("KGPU " + json.dumps({"v": 1, "t": 1.0, **data}))
+            assert event is not None
+            rep.event(event)
+    rep.line(LogLine(0, "stdout", "epoch 1", 1.0))
+    return out.getvalue()
+
+
+def test_pips_output_is_shown_only_when_it_failed() -> None:
+    good = _install(0, "Requirement already satisfied: numpy", "Downloading x")
+    assert "packages installed in 35 s" in good and "numpy" not in good and "epoch 1" in good
+    bad = _install(1, "Downloading x", "ERROR: No matching distribution found for nope")
+    assert "No matching distribution found for nope" in bad and "packages installed" not in bad
+    mixed = _install(0, "ERROR: pip's dependency resolver does not currently take into account", "a needs b")
+    assert "version conflicts" in mixed and "a needs b" not in mixed

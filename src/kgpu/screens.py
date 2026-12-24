@@ -4,7 +4,7 @@ questions: what is happening, what it costs, where the results are, what to do n
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +23,8 @@ from kgpu.runs import RunRecord, RunStore, smoke_verdict
 from kgpu.style import BAD, DOT, NEUTRAL, NO_BREAK, OK, PARTLY, QUIET, STYLES, Line
 
 FILES_SHOWN = 4
+FOLDERS_SHOWN = 3
+FEW_FILES = 5  # up to here, the folders say nothing new
 LAST_LINES = 4  # of the program, when nothing says why it ended
 LASTING = 0.25  # advice is repeated at the end if it held for this part of the time the program ran
 KILLED = (-9, 137)
@@ -30,19 +32,39 @@ BY_THE_USER = "Canceled by request."  # what Kaggle says after `kgpu stop` and i
 
 
 def start(
-    record: RunRecord, number: int, plan: LaunchPlan, before: str, installs: str, results: str, width: int | None
-) -> list[Line]:
-    """`results`: the folder they will come to."""
+    record: RunRecord, number: int, plan: LaunchPlan, before: str, sends: str, installs: str, results: str,
+    width: int | None
+) -> list[Line]:  # fmt: skip
+    """`sends`: see sending(). `results`: the folder they will come to."""
     title: Line = [(f"Run {number}", "bold"), (f"   {what(record)}{', free test' if record.smoke else ''}", "")]
     items = [
         (("GPUs", gpus(plan)) if record.gpu else ("Where", "Kaggle, without a GPU")),
         ("Cost", limit(record)),
         ("Before", before),
+        ("Sends", sends),
         ("Installs", installs),
         ("Results", f"{results} when it ends"),
         ("Online", record.ref.url),
     ]
     return [[], title, *style.facts(items, width), []]
+
+
+def by_folder(files: Iterable[str]) -> list[tuple[str, list[str]]]:
+    """The project's top folders with their files, the fullest first; files outside of folders come last, as ""."""
+    found: dict[str, list[str]] = {}
+    for name in files:
+        found.setdefault(name.split("/", 1)[0] if "/" in name else "", []).append(name)
+    return sorted(found.items(), key=lambda item: (item[0] == "", -len(item[1]), item[0]))
+
+
+def sending(files: Sequence[str], size: int) -> str:
+    """How much goes to Kaggle, from where, and that nobody else sees it: enough to notice what should not go."""
+    total = f"{len(files)} file{'s' if len(files) != 1 else ''}, {size_words(size)}, privately"
+    folders = [f"{name}/ {len(inside)}" for name, inside in by_folder(files) if name]
+    if not folders or len(files) <= FEW_FILES:
+        return total
+    more = ", ..." if len(folders) > FOLDERS_SHOWN else ""
+    return f"{total} ({', '.join(folders[:FOLDERS_SHOWN])}{more})"
 
 
 def gpus(plan: LaunchPlan) -> str:
@@ -51,7 +73,7 @@ def gpus(plan: LaunchPlan) -> str:
     if plan.launch == "torchrun":
         return f"both: {plan.reason.split(': ', 1)[-1]}"
     if plan.reason.startswith("single process"):
-        return "one (DistributedDataParallel would use both)"
+        return "one (DistributedDataParallel or kgpu sweep would use both)"
     return plan.reason
 
 

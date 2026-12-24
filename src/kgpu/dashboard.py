@@ -177,6 +177,39 @@ def as_shown(text: str) -> str | None:
     return "\n".join(shown) if shown else None
 
 
+class _Installation:
+    """pip's output is long and, when all goes well, of no use: it is held back and shown only if pip fails. All of
+    it is in the log."""
+
+    SHOWN = 30  # of pip's last lines, when it failed
+
+    def __init__(self) -> None:
+        self.running = False
+        self.failed: list[str] = []  # to be shown now
+        self._held: list[str] = []
+        self._conflicts = False
+
+    def holds(self, text: str) -> bool:
+        if self.running:
+            self._held.append(text)
+            self._conflicts = self._conflicts or "dependency resolver does not" in text
+        return self.running
+
+    def update(self, event: Event) -> str:
+        """-> what to say about it, if anything."""
+        if event.type == EventType.PHASE and event.data.get("name") == "install":
+            self.running, self._held, self._conflicts = True, [], False
+            return ""
+        if not self.running or event.type != EventType.INSTALLED:
+            return ""
+        self.running = False
+        if event.data.get("exit"):
+            self.failed = self._held[-self.SHOWN :]
+            return ""
+        also = "; pip reports version conflicts, see kgpu logs" if self._conflicts else ""
+        return f"packages installed in {duration(float(event.data.get('seconds') or 0))}{also}"
+
+
 class PlainReporter:
     width = None  # whole lines: other programs and log files cut them where they like
 
@@ -189,6 +222,7 @@ class PlainReporter:
         self._offline = False
         self._last_sample = -math.inf  # never: monotonic() starts near 0 when the computer does
         self._diagnoser = Diagnoser()
+        self._installation = _Installation()
         self._progress = Progress()
         self._sweep = SweepStatus()
 
@@ -221,7 +255,7 @@ class PlainReporter:
 
     def line(self, line: LogLine) -> None:
         text = as_shown(line.text)
-        if text is not None and not self._sweep.only_a_label(text):
+        if text is not None and not self._sweep.only_a_label(text) and not self._installation.holds(text):
             self._print(text, self.out if line.stream != "stderr" else self.err)
 
     def event(self, event: Event) -> None:
@@ -231,6 +265,11 @@ class PlainReporter:
         self._sweep.update(event)
         for level, message in chain_notices(event):
             (self.warn if level == "warn" else self.info)(message)
+        if done := self._installation.update(event):
+            self.info(done)
+        for text in self._installation.failed:
+            self._print(text, self.err)
+        self._installation.failed = []
         if event.type == EventType.SESSION:
             gpus = d.get("gpus") or []
             self._memory = {int(g["index"]): float(g["mem_total_mib"]) for g in gpus if g.get("mem_total_mib")}
@@ -402,6 +441,7 @@ class RichReporter:
         self._offline_from: float | None = None  # while there is no connection to Kaggle: since when
         self._queued_from: float | None = None  # while the run waits for a machine: when the wait began
         self._diagnoser = Diagnoser()
+        self._installation = _Installation()
         self._diagnoses: list[Any] = []
         self._render_error: str | None = None  # the first panel failure, reported once when the panel closes
         self._render_error_reported = False
@@ -446,7 +486,7 @@ class RichReporter:
 
         target = self._live.console if self._live else (self.err if line.stream == "stderr" else self.console)
         text = as_shown(line.text)
-        if text is None or self._sweep.only_a_label(text):
+        if text is None or self._sweep.only_a_label(text) or self._installation.holds(text):
             return
         # from_ansi applies the program's colours and drops cursor movements, which would break the live panel.
         # stderr looks like stdout: progress bars and harmless warnings go there, too.
@@ -459,6 +499,10 @@ class RichReporter:
         self._sweep.update(event)
         for level, message in chain_notices(event):
             (self.warn if level == "warn" else self.info)(message)
+        if done := self._installation.update(event):
+            self.info(done)
+        self.show([[(text, "")] for text in self._installation.failed])
+        self._installation.failed = []
         if event.type == EventType.SESSION:
             gpus = d.get("gpus") or []
             self._memory = {int(g["index"]): float(g["mem_total_mib"]) for g in gpus if g.get("mem_total_mib")}

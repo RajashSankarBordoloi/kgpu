@@ -135,7 +135,8 @@ class Diagnoser:
             self._busiest.append(max(utils))
         if not self.sweep and len(utils) == 2 and max(utils) >= BUSY_UTIL and min(utils) <= IDLE_UTIL:
             found["one_gpu_idle"] = (
-                "One GPU is idle: the program uses a single GPU (DistributedDataParallel would use both)"
+                "One GPU is idle: the program uses a single GPU. To use both, train with DistributedDataParallel, "
+                "or split the work into experiments for kgpu sweep"
             )
         if self.running and max(utils) <= IDLE_UTIL:
             found["no_gpu_use"] = (

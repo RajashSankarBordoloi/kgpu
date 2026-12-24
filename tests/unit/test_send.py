@@ -1,0 +1,136 @@
+"""`send` in kgpu.toml: the user decides what goes to Kaggle, and can check it before anything is sent."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from kgpu import cli, packing
+from kgpu.errors import UsageError
+from kgpu.not_sent import find_not_sent
+from kgpu.packing import collect_files
+from kgpu.screens import sending
+
+FILES = {
+    "train.py": "import lib.model\n", "lib/model.py": "X = 1\n", "lib/big.npz": "x", "notes/idea.md": "secret plan",
+    "notes/deep/more.md": "x", "README.md": "x", "configs/a.yaml": "a: 1", "vendor/tool/core.py": "Y = 1",
+    "vendor/tool/old.pyc": "x", "vendor/.env": "TOKEN=1", "requirements.txt": "einops",
+}  # fmt: skip
+
+
+@pytest.fixture(params=["git", "plain"])
+def project(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """The same project as a git repository that ignores vendor/ and *.npz, and as a plain folder."""
+    for name, text in FILES.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8", newline="\n")
+    if request.param == "git":
+        (tmp_path / ".gitignore").write_text("vendor/\n*.npz\n")
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    return tmp_path
+
+
+def _sent(project: Path, *send: str, also: tuple[str, ...] = ()) -> set[str]:
+    return set(collect_files(project, send=send, also=also)) - {".gitignore"}
+
+
+def test_only_what_is_listed(project: Path) -> None:
+    assert _sent(project, "train.py", "configs/") == {"train.py", "configs/a.yaml"}
+    assert _sent(project, "./configs\\a.yaml") == {"configs/a.yaml"}
+
+
+def test_a_folder_that_git_ignores_goes_along_when_it_is_named(project: Path) -> None:
+    assert _sent(project, "vendor") == {"vendor/tool/core.py"}  # without caches and credentials
+    assert _sent(project, "vendor/tool") == {"vendor/tool/core.py"}
+    everything = _sent(project, ".", "vendor")
+    assert {"train.py", "notes/idea.md", "vendor/tool/core.py"} <= everything
+
+
+def test_ignored_files_of_a_named_folder_stay_unless_named_too(project: Path) -> None:
+    git = (project / ".git").exists()
+    assert _sent(project, "lib") == {"lib/model.py"} | (set() if git else {"lib/big.npz"})
+    assert _sent(project, "lib", "lib/big.npz") == {"lib/model.py", "lib/big.npz"}
+
+
+def test_everything_except(project: Path) -> None:
+    sent = _sent(project, "!notes", "!*.md", "!vendor", "!*.npz")
+    assert sent == {"train.py", "lib/model.py", "configs/a.yaml", "requirements.txt"}
+    assert _sent(project, "notes", "!notes/deep") == {"notes/idea.md"}
+
+
+def test_patterns(project: Path) -> None:
+    assert {"train.py", "lib/model.py"} <= _sent(project, "*.py")
+    assert _sent(project, "configs/*.yaml") == {"configs/a.yaml"}
+
+
+@pytest.mark.parametrize(
+    ("entry", "said"),
+    [("lbi", "matches no file"), ("!note", "no 'note' to leave out"), ("../other", "not inside"),
+     ("C:/x", "not inside"),
+     ("/etc", "not inside"), ("vendor/.env", "never sends vendor/.env")],
+)  # fmt: skip
+def test_a_slip_stops_the_run(project: Path, entry: str, said: str) -> None:
+    with pytest.raises(UsageError, match=said):
+        collect_files(project, send=("train.py", entry))
+
+
+def test_what_the_run_needs_always_goes_along(project: Path) -> None:
+    also = ("train.py", "requirements.txt", "missing.py")
+    assert _sent(project, "lib/model.py", also=also) == {"lib/model.py", "train.py", "requirements.txt"}
+
+
+def test_results_of_an_earlier_run_can_be_sent(project: Path) -> None:
+    (project / "outputs/3-train").mkdir(parents=True)
+    (project / "outputs/3-train/model.pt").write_bytes(b"w")
+    assert "outputs/3-train/model.pt" not in _sent(project, ".")
+    assert _sent(project, "outputs/3-train") == {"outputs/3-train/model.pt"}
+
+
+def test_the_spelling_of_the_disk_counts(project: Path) -> None:
+    if not (project / "LIB").exists():
+        pytest.skip("this file system minds the case, as Kaggle's does")
+    assert "lib/model.py" in _sent(project, "LIB")
+
+
+def test_a_big_folder_left_out_is_not_read(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (project / "data").mkdir()
+    (project / "data/big.bin").write_bytes(b"x" * 5000)
+    if (project / ".git").exists():
+        return  # git lists without reading; the size is checked when the files are packed
+    monkeypatch.setattr(packing, "MAX_TOTAL_BYTES", 2000)
+    with pytest.raises(UsageError, match="is over"):
+        collect_files(project)
+    assert "train.py" in _sent(project, "!data")
+    assert _sent(project, "lib/model.py") == {"lib/model.py"}
+
+
+def test_a_module_that_the_choice_leaves_out_is_pointed_out(project: Path) -> None:
+    sent = collect_files(project, send=("train.py",))
+    found = find_not_sent(project, sent, "train.py", left_out=collect_files(project))
+    assert found is not None and found.files == ("lib/model.py",)
+    assert "add it to `send` in kgpu.toml" in str(found) and "git add" not in str(found)
+
+
+def test_the_files_command_sends_nothing(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(cli, "_connect", lambda rep: pytest.fail("it needs no connection"))
+    (project / "kgpu.toml").write_text('send = ["lib/model.py", "configs"]\n')
+    assert cli.main(["files", "--plain"]) == 0
+    out = capsys.readouterr().out
+    assert "3 files" in out and "configs/" in out and "outside of folders" in out and "private notebook" in out
+    assert cli.main(["files", "--all", "--plain"]) == 0
+    assert "lib/model.py" in capsys.readouterr().out
+    assert cli.main(["files", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert result["files"] == ["configs/a.yaml", "lib/model.py", "requirements.txt"] and result["bytes"] == 16
+
+
+def test_the_start_line() -> None:
+    assert sending(["train.py"], 900) == "1 file, 900 bytes, privately"
+    many = [*(f"lit/{i}.md" for i in range(9)), "src/a.py", "src/b.py", "docs/x", "tests/t.py", "train.py"]
+    assert sending(many, 392_000) == "14 files, 392 KB, privately (lit/ 9, src/ 2, docs/ 1, ...)"

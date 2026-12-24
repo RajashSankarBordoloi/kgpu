@@ -39,6 +39,9 @@ class Settings:
                               "phone-verified Kaggle account")  # fmt: skip
     install_requirements: bool = _setting(True, "install the project's requirements.txt and the dependencies "
                                           "pyproject.toml lists, in the job before the program starts")  # fmt: skip
+    send: tuple[str, ...] = _setting((), 'what goes to Kaggle, if not the whole project: folders, files and patterns; '
+                                     'a "!" leaves something out, e.g. ["!notes"]; `kgpu files` shows the '
+                                     "result")  # fmt: skip
     outputs_dir: str = _setting("outputs", "where results are downloaded: <project>/<outputs_dir>/<run id>/")
     state_dir: str = _setting(".kgpu", "this project's run records and upload cache")
     notebook: str | None = _setting(None, "Kaggle notebook name; unset: kgpu-<project folder name>", "kgpu-my-model")

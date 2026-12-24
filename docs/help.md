@@ -15,7 +15,7 @@ Start with `kgpu doctor`. It checks your login, your GPU hours and your terminal
 | Network error (exit code `6`) | Check your connection. If `kgpu runs` lists the run, it goes on without you: `kgpu attach` picks it up again. Run the same command again only if it is not listed; otherwise a second run would use GPU hours too. |
 | "No files to send in ..." or "... is the top of a drive" | You are in an empty folder, your home folder or the top of a drive. Run kgpu from your project folder. |
 | "Kaggle started this session without a GPU" | kgpu queued the run again by itself (up to `gpu_retries` times). If every attempt gets no GPU, it exits with code `5`: try again later, or use `--gpus 0` for a CPU run. |
-| A file is too large | Use `--data` for big files, or list them in `.gitignore`. |
+| A file is too large | Use `--data` for big files, or [leave them out](how-it-works.md#what-kgpu-sends). |
 | A secret is missing | Attach it in the notebook's Add-ons > Secrets (see [Data and secrets](data-and-secrets.md)). |
 | The run is still waiting | It is in Kaggle's queue. Use `kgpu attach` to watch it, or `kgpu stop` to cancel it. |
 
@@ -47,7 +47,8 @@ reports what each run used. `kgpu try` and `--gpus 0` use no GPU quota.
 
 ## Limits
 
-- One machine per run: 2x T4 (15 GB each), 4 CPU cores, 30 GB RAM and 20 GB of output space.
+- One machine per run: 2x T4 (15 GB each), 4 CPU cores, 30 GB RAM and 20 GB of output space, with Python 3.13 (December
+  2026). If a package refuses that version, `kgpu try` finds it for free.
 - Kaggle runs at most 2 GPU sessions at once per account. It refuses a third.
 - Two experiments of a sweep run at once and share the session's 4 CPU cores and 30 GB RAM, so data loading can slow
   both. All of them share the 20 GB of output space. Each has one T4 (15 GB): a model that needs both GPUs cannot run
