@@ -1,11 +1,11 @@
-# The README demo, recorded with VHS (https://github.com/charmbracelet/vhs). It shows a real run (2x T4, 2026-12-23,
-# 93.5% accuracy, 0.06 GPU hours) whose saved log was played back through kgpu at 8 times the speed, without the 17
-# minutes in Kaggle's queue. The label says so.
+# The README demo, recorded with VHS (https://github.com/charmbracelet/vhs). It shows a real run (2x T4, 2026-12-24,
+# 93.65% accuracy, 0.06 GPU hours) whose saved log was played back through kgpu at 8 times the speed, without the
+# wait in Kaggle's queue. The label says so.
 #
 #   Record a run anew:   kgpu init cifar10, cd cifar10, vhs demo.tape
-#   Label and convert:   ffmpeg -i demo.mp4 -vf "trim=2.2,setpts=PTS-STARTPTS,drawtext=x=w-tw-28:y=h-th-24:
+#   Label and convert:   ffmpeg -i demo.mp4 -vf "trim=1.2:49,setpts=PTS-STARTPTS,drawtext=x=w-tw-28:y=h-th-24:
 #                          fontsize=26:fontcolor=0xa6adc8:text='8x speed, without the wait for a machine':
-#                          enable='between(t,8,33.5)',fps=8,scale=1000:-1:flags=lanczos,split[s0][s1];[s0]
+#                          enable='between(t,7.6,33.4)',fps=8,scale=1000:-1:flags=lanczos,split[s0][s1];[s0]
 #                          palettegen=max_colors=160[p];[s1][p]paletteuse=dither=none:diff_mode=rectangle" demo.gif
 
 Output demo.mp4
@@ -25,7 +25,7 @@ Sleep 2s
 Show
 
 Sleep 1500ms
-Type "kgpu run train.py --time 10m"
+Type "kgpu run train.py --time 8m"
 Sleep 800ms
 Enter
 Wait+Screen@5400s /Run 1 (finished|failed|reached|was|got|ended)/

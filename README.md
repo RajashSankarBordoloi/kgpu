@@ -10,7 +10,7 @@ hours a week. kgpu sends your project there, shows the training live, and brings
 
 ![A terminal: kgpu run train.py shows what will run and the most it can cost, then how far the training is with both GPUs at 98%, and at the end the accuracy, the GPU hours used and where the model is](https://raw.githubusercontent.com/RajashSankarBordoloi/kgpu/main/docs/demo.gif)
 
-A real run of the example below, at 8 times the speed and without the wait for a machine: 93.5% accuracy on CIFAR-10 for
+A real run of the example below, at 8 times the speed and without the wait for a machine: 93.65% accuracy on CIFAR-10 for
 0.06 GPU hours.
 
 ## Start
