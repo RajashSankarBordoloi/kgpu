@@ -42,6 +42,7 @@ def test_template_is_fast_by_kgpus_own_rules(tmp_path: Path) -> None:
     source = (tmp_path / "train.py").read_text()
     compile(source, "train.py", "exec")
     assert lint(tmp_path, ["train.py"]) == []
+    assert source.count('data["test"]') == 1  # used once, at the end: not to choose anything by
     assert plan_launch(tmp_path, ("train.py",), None).launch == "torchrun"
 
 

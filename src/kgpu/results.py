@@ -197,7 +197,7 @@ def table(rows: list[Row], spec: ResultSpec | None) -> tuple[list[str], list[lis
     for row in rows:
         line = [row.name]
         if spec is not None:
-            line += [_number(row.best), *([str(row.best_step or 0) if row.best is not None else "-"] if steps else []),
+            line += [_number(row.best), *([str(row.best_step) if row.best_step is not None else "-"] if steps else []),
                      _number(row.last)]  # fmt: skip
         else:
             line += [_number(row.newest.get(key)) for key in logged]
@@ -217,7 +217,7 @@ def short_table(rows: Sequence[Row], spec: ResultSpec | None) -> tuple[list[str]
         steps = any(row.best_step is not None for row in rows)
         cells = []
         for row in rows:
-            at = str(row.best_step or 0) if row.best is not None else "-"
+            at = str(row.best_step) if row.best_step is not None else "-"
             cells.append([row.name, _number(row.best), *([at] if steps else [])])
         return ["experiment", f"best {spec.name}", *(["at step"] if steps else [])], cells
     logged = list(dict.fromkeys(key for row in rows for key in row.newest))[:NEWEST_SHOWN]

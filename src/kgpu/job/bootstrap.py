@@ -471,6 +471,11 @@ def install_dependencies(config: dict[str, Any]) -> None:
     emit(EventType.INSTALLED, exit=0, seconds=round(time.time() - t, 1))
 
 
+def stop_note(name: str | None) -> str:
+    """The file that says a program was told to stop for the time limit; `name`: a sweep's experiment."""
+    return posixpath.join(JobPaths.STOP_DIR, name or "_program")
+
+
 def child_env(
     config: dict[str, Any],
     deadline: float,
@@ -489,6 +494,9 @@ def child_env(
     )
     env[Env.DEADLINE] = str(int(program_deadline(deadline, warn_at)))
     env[Env.RUN_ID] = config["run_id"]
+    env[Env.STOP_NOTE] = stop_note(experiment["name"] if experiment is not None else None)
+    with contextlib.suppress(OSError):
+        os.makedirs(posixpath.dirname(env[Env.STOP_NOTE]), exist_ok=True)
     env[Env.OUTPUT_DIR] = WORK_DIR
     if config.get("launch") == "torchrun" and int(config.get("nproc") or 1) > 1:
         env.setdefault("OMP_NUM_THREADS", "1")  # what torchrun sets itself, but then with five lines of notice
@@ -577,6 +585,11 @@ class Outcome:
     seconds: float = 0.0
     slot: int | None = None
     not_run: str = ""
+    told: bool = False  # it stopped before that, because kgpu.Checkpointer told it to
+
+    @property
+    def time_limit(self) -> bool:
+        return self.warned or self.told
 
 
 @dataclass
@@ -661,7 +674,7 @@ def run_queue(
         if item.name is not None:
             emit(EventType.EXPERIMENT_END, experiment=item.name, exit=outcome.code, seconds=round(outcome.seconds, 1),
                  waiting=len(waiting), **({"not_run": outcome.not_run} if outcome.not_run else {}),
-                 **({"time_limit": True} if outcome.warned else {}))  # fmt: skip
+                 **({"time_limit": True} if outcome.time_limit else {}))  # fmt: skip
 
     def leave(run: _Running) -> None:
         with contextlib.suppress(OSError):
@@ -696,9 +709,10 @@ def run_queue(
             if code is not None:
                 running.remove(run)
                 seconds = now - run.began
-                if code == 0 and not run.warned:
+                outcome = Outcome(code, run.warned, seconds, run.slot, told=os.path.exists(stop_note(name)))
+                if code == 0 and not outcome.time_limit:
                     shortest = min(shortest or seconds, seconds)
-                ended(run.item, Outcome(code, run.warned, seconds, run.slot))
+                ended(run.item, outcome)
                 leaving.append((run, now + LEFTOVER_S))
             elif not run.warned and now >= warn_at:
                 run.warned = True
@@ -770,7 +784,7 @@ def experiment_summary(config: dict[str, Any], outcomes: dict[str | None, Outcom
         outcome = outcomes.get(experiment["name"]) or Outcome(None, not_run="the job ended before its turn")
         summary[experiment["name"]] = {
             "exit_code": outcome.code,
-            "time_limit_reached": outcome.warned,
+            "time_limit_reached": outcome.time_limit,
             "deadline_signal_sent": outcome.warned,
             "seconds": round(outcome.seconds, 1),
             "args": experiment["args"],
@@ -1225,9 +1239,10 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             results.update(run_queue(queue, SWEEP_SLOTS, deadline, warn_at, "sweep"))
             exit_code = aggregate_exit(results)
             warned = any(outcome.warned for outcome in results.values())
+            reached = any(outcome.time_limit for outcome in results.values())
         else:
             exit_code, warned = run_child(config, deadline, warn_at, secrets)
-        reached = warned or time.time() >= program_deadline(deadline, warn_at)  # stopped for the time limit
+            reached = warned or os.path.exists(stop_note(None))
         sampler.finish()
         handed = handoff(original, exit_code, reached, script_path)
         if handed is not None:

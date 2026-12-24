@@ -52,7 +52,7 @@ class EventType:
     # a sweep experiment is over: experiment, exit (null: never started, then not_run says why), seconds, waiting (how
     # many have not started yet); time_limit: true if the time limit stopped it, whatever its exit code
     EXPERIMENT_END = "experiment_end"
-    DONE = "done"  # exit, deadline_signal_sent, time_limit_reached (ran into KGPU_DEADLINE), seconds
+    DONE = "done"  # exit, deadline_signal_sent, time_limit_reached (was stopped for it), seconds
 
 
 class Env:
@@ -60,6 +60,7 @@ class Env:
 
     RUN_ID = "KGPU_RUN_ID"
     DEADLINE = "KGPU_DEADLINE"  # unix time by which the program should checkpoint and exit (SIGTERM follows)
+    STOP_NOTE = "KGPU_STOP_NOTE"  # kgpu.Checkpointer creates this file when it stops the program for the time limit
     OUTPUT_DIR = "KGPU_OUTPUT_DIR"  # where saved outputs go (also the working directory)
     DATA = "KGPU_DATA"  # mount path of the first --data input, if any
     INPUTS = "KGPU_INPUTS"  # JSON {name: mount path} of every --data input
@@ -73,6 +74,7 @@ class JobPaths:
     INPUT_DIR = "/kaggle/input"  # read-only mounts of datasets, notebooks, competitions, models
     RUNTIME_DIR = "/tmp/kgpu_runtime"  # the shipped `kgpu` helpers; not saved
     USAGE_DIR = "/tmp/kgpu_usage"  # job/usage.py as sitecustomize.py, and the counts it writes; not saved
+    STOP_DIR = "/tmp/kgpu_stopped"  # Env.STOP_NOTE of each program; not saved
     MANIFEST = "kgpu_manifest.json"  # provenance record written at the end of every run
     METRICS = "metrics.jsonl"  # one JSON object per kgpu.log() call
     KGPU_FILES = (MANIFEST, METRICS)  # always downloaded, whatever --pull / --exclude say

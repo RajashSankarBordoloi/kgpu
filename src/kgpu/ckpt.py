@@ -22,6 +22,7 @@ torch is imported only when a checkpoint is saved or loaded; standard library ot
 
 from __future__ import annotations
 
+import contextlib
 import os
 import random
 import re
@@ -135,7 +136,11 @@ class Checkpointer:
 
     def should_stop(self) -> bool:
         """The time limit is near (or kgpu sent SIGTERM): save and stop now."""
-        return self._agree(self._local_stop())
+        stop = self._agree(self._local_stop())
+        if stop and (note := os.environ.get(Env.STOP_NOTE)):  # so kgpu need not guess why the program ended
+            with contextlib.suppress(OSError):
+                Path(note).touch()
+        return stop
 
     def due(self, step: int | None = None) -> bool:
         """A save is due: the interval passed, or the time limit is near."""

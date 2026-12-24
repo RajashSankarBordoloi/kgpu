@@ -212,3 +212,13 @@ def test_one_stopped_by_the_time_limit_did_not_finish() -> None:
 )
 def test_two_times_can_be_compared(seconds: float, words: str) -> None:
     assert bootstrap._clock_words(seconds) == words
+
+
+def test_an_experiment_that_was_told_to_stop_is_not_finished(
+    tmp_path: Path, events: Events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bootstrap, "stop_note", lambda name: str(tmp_path / f"note-{name}"))
+    outcomes = Queue(tmp_path).add("a", f"open({str(tmp_path / 'note-a')!r}, 'w')").add("b").run()
+    assert outcomes["a"].time_limit and not outcomes["a"].warned and not outcomes["b"].time_limit
+    ends = {data["experiment"]: data for kind, data in events if kind == "experiment_end"}
+    assert ends["a"]["time_limit"] is True and "time_limit" not in ends["b"]

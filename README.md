@@ -10,8 +10,8 @@ hours a week. kgpu sends your project there, shows the training live, and brings
 
 ![A terminal: kgpu run train.py shows what will run and the most it can cost, then how far the training is with both GPUs at 98%, and at the end the accuracy, the GPU hours used and where the model is](https://raw.githubusercontent.com/RajashSankarBordoloi/kgpu/main/docs/demo.gif)
 
-A real run of the example below, at 8 times the speed and without the wait for a machine: 93.65% accuracy on CIFAR-10 for
-0.06 GPU hours.
+A real run of the example below, at 8 times the speed and without the wait for a machine: 93.3% test accuracy on CIFAR-10
+for 0.05 GPU hours.
 
 ## Start
 
@@ -29,7 +29,7 @@ Then try it with the example project:
 kgpu init my-project        # writes an example train.py and the settings file
 cd my-project
 kgpu try train.py           # a free test without a GPU
-kgpu run train.py           # the real training, about 4 minutes
+kgpu run train.py           # the real training, about 3 minutes
 ```
 
 A run can wait for a free Kaggle machine, sometimes for half an hour or more. Waiting costs nothing, and you can close

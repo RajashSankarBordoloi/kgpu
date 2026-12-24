@@ -252,3 +252,20 @@ def test_one_failed_gpu_probe_is_not_taken_for_a_session_without_gpus(
     assert bootstrap.main(config, "", {}, "script.py") == 0 and ran == ["child"]
     assert "no_gpu" not in [kind for kind, _ in events]
     assert len(dict(events)["session"]["gpus"]) == 2
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_ending_near_the_time_limit_is_not_being_stopped_by_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, told: bool
+) -> None:
+    """A training that was simply done in the last seconds was once reported as stopped, and a chain went on."""
+    events, config = _guard_job(monkeypatch, tmp_path, gpus=0, gpu=False)
+    config["time_limit_s"] = 10  # its last moment has passed already when the program ends
+    monkeypatch.setattr(bootstrap.JobPaths, "STOP_DIR", str(tmp_path / "stopped"))
+    _stub_run(monkeypatch, [])
+    if told:
+        note = Path(bootstrap.stop_note(None))
+        note.parent.mkdir()
+        note.touch()
+    assert bootstrap.main(config, "", {}, "script.py") == 0
+    assert dict(events)["done"]["time_limit_reached"] is told

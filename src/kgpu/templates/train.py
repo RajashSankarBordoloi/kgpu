@@ -3,7 +3,7 @@
     kgpu try train.py             test it for free first, without a GPU (a few batches)
     kgpu run train.py             both GPUs: kgpu starts it with torchrun because it calls init_process_group
 
-As written it reached 93.7% test accuracy in 24 epochs, 3.3 minutes of training, 0.06 h of GPU quota (2x T4).
+As written it reached 93.3% test accuracy in 24 epochs, 3 minutes, 0.05 h of GPU quota (2x T4).
 
 What makes it fast on T4s (measured with kgpu's own benchmarks):
 - both GPUs with DistributedDataParallel (DataParallel scales worse), gradients sent as fp16;
@@ -13,6 +13,8 @@ What makes it fast on T4s (measured with kgpu's own benchmarks):
   (Data too big for GPU memory: use a DataLoader with num_workers=2 per GPU and pin_memory=True instead.)
 What makes it safe: kgpu.Checkpointer saves every 20 minutes and when the time limit is near, and resumes from the
 newest checkpoint, also in the next run of `kgpu run --chain N`. kgpu.log() feeds the live loss/accuracy charts.
+What keeps the numbers honest: 5,000 training images are held back for validation. val_acc is there to compare settings;
+the test images are used once, at the end, so test_acc says how good the model is on images nothing was chosen by.
 Replace the model and the data loading with your own; keep the structure. Running it on your own machine needs
 `pip install torch datasets`.
 """
@@ -34,6 +36,7 @@ SMOKE = os.environ.get("KGPU_SMOKE") == "1"  # set by `kgpu try`
 EPOCHS = 1 if SMOKE else 24
 BATCH_PER_GPU = 64 if SMOKE else 256
 LR = 0.2  # peak of the one-cycle schedule, for the total batch of both GPUs
+SMOOTHING = 0.1  # label smoothing, in training and validation alike: with it, no loss gets below 0.50
 MEAN, STD = (0.4914, 0.4822, 0.4465), (0.2470, 0.2435, 0.2616)
 
 
@@ -51,7 +54,7 @@ def setup() -> tuple[torch.device, int, int]:
 
 
 def load_cifar10(device: torch.device, rank: int, world: int) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
-    """{"train"|"test": (uint8 images N x 32 x 32 x 3, labels)} on the device. Hugging Face's copy downloads in
+    """{"train"|"val"|"test": (uint8 images N x 32 x 32 x 3, labels)} on the device. Hugging Face's copy downloads in
     seconds on Kaggle (the original Toronto mirror took minutes)."""
     disable_progress_bars()  # they last a second here; remove this line for data that takes long to load
     if rank == 0:
@@ -64,6 +67,10 @@ def load_cifar10(device: torch.device, rank: int, world: int) -> dict[str, tuple
             ds = ds.select(range(512))
         images = np.stack([np.asarray(img) for img in ds["img"]])
         data[split] = (torch.from_numpy(images).to(device), torch.tensor(ds["label"], device=device))
+    images, labels = data["train"]  # CIFAR-10 has no validation images: hold some back, the same ones in every run
+    order = torch.randperm(len(labels), generator=torch.Generator().manual_seed(0)).to(device)
+    held_back, rest = order[: len(labels) // 10], order[len(labels) // 10 :]
+    data["train"], data["val"] = (images[rest], labels[rest]), (images[held_back], labels[held_back])
     return data
 
 
@@ -118,19 +125,23 @@ def resnet9(classes: int = 10) -> nn.Module:
     )  # fmt: skip
 
 
-def evaluate(model: nn.Module, images: torch.Tensor, labels: torch.Tensor, rank: int, world: int) -> float:
-    """Test accuracy; each process scores its share of the test set and the counts are summed."""
+def evaluate(
+    model: nn.Module, images: torch.Tensor, labels: torch.Tensor, rank: int, world: int
+) -> tuple[float, float]:
+    """(accuracy, loss); each process scores its share of the images and the sums are added up."""
     model.eval()
-    counts = torch.zeros(2, device=images.device)  # [right, seen]
+    sums = torch.zeros(3, device=images.device)  # [right, loss, images]
     mine = torch.arange(rank, len(labels), world, device=images.device)
     with torch.no_grad(), torch.autocast(images.device.type, dtype=torch.float16, enabled=images.is_cuda):
         for idx in mine.split(1024):
-            predicted = model(prepare(images[idx], train=False)).argmax(1)
-            counts += torch.stack([(predicted == labels[idx]).sum().float(), torch.tensor(len(idx), device=idx.device)])
+            scores = model(prepare(images[idx], train=False))
+            loss = F.cross_entropy(scores, labels[idx], label_smoothing=SMOOTHING, reduction="sum")
+            right = (scores.argmax(1) == labels[idx]).sum()
+            sums += torch.stack([right.float(), loss.float(), torch.tensor(float(len(idx)), device=idx.device)])
     if world > 1:
-        dist.all_reduce(counts)
+        dist.all_reduce(sums)
     model.train()
-    return (counts[0] / counts[1]).item()
+    return (sums[0] / sums[2]).item(), (sums[1] / sums[2]).item()
 
 
 def main() -> None:
@@ -161,21 +172,24 @@ def main() -> None:
         for idx in mine.split(BATCH_PER_GPU):
             with torch.autocast(device.type, dtype=torch.float16, enabled=cuda):
                 loss = F.cross_entropy(model(prepare(train_images[idx], train=True)), train_labels[idx],
-                                       label_smoothing=0.1)  # fmt: skip
+                                       label_smoothing=SMOOTHING)  # fmt: skip
             optimizer.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
             scheduler.step()
             total += torch.stack([loss.detach().float(), torch.ones((), device=device)])
-        accuracy = evaluate(model, *data["test"], rank, world)
-        kgpu.log(step=epoch, total_steps=EPOCHS, loss=(total[0] / total[1]).item(), test_acc=accuracy,
-                 lr=scheduler.get_last_lr()[0])  # fmt: skip
+        val_acc, val_loss = evaluate(model, *data["val"], rank, world)
+        # The live view shows the first three. If train_loss keeps falling while val_loss rises, the model memorizes.
+        kgpu.log(step=epoch, total_steps=EPOCHS, val_acc=val_acc, train_loss=(total[0] / total[1]).item(),
+                 val_loss=val_loss, lr=scheduler.get_last_lr()[0])  # fmt: skip
         # Every process calls due()/should_stop() at the same point: they agree through one tiny all-reduce.
         if ckpt.due(epoch):
             ckpt.save(epoch, model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler)
         if ckpt.should_stop():
             break
+    else:  # trained to the end, not stopped by the time limit
+        kgpu.log(test_acc=evaluate(model, *data["test"], rank, world)[0])
     if rank == 0:
         weights = model.module if isinstance(model, DistributedDataParallel) else model
         torch.save(weights.state_dict(), "model.pt")  # the current folder is the run's outputs on Kaggle

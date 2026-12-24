@@ -50,7 +50,7 @@ class SweepStatus:
             if self._phase is not None:
                 one.progress.update(self._phase)
         elif event.type == EventType.METRIC:
-            one.step = d.get("step")
+            one.step = one.step if d.get("step") is None else d["step"]
             one.metrics.update({k: float(v) for k, v in (d.get("values") or {}).items()})
             one.progress.update(event)
         elif event.type == EventType.EXPERIMENT_END:

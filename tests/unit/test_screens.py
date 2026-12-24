@@ -150,7 +150,9 @@ def test_every_screen_fits_a_normal_window(store: runs.RunStore) -> None:
 
 def _row(name: str, args: str, best: float | None = 0.5, **fields: Any) -> Row:
     ended = {"ended": "done", "ok": True} if best is not None else {"ended": "exit 1"}
-    return Row(name, argv=args.split(), best=best, best_step=60, seconds=120, **{**ended, **fields})
+    return Row(
+        name, argv=args.split(), best=best, best_step=None if best is None else 60, seconds=120, **{**ended, **fields}
+    )
 
 
 def _table(store: runs.RunStore, rows: list[Row], width: int | None = 80) -> tuple[list[str], dict[str, str], bool]:

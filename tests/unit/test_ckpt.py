@@ -88,6 +88,16 @@ def test_due_on_interval_and_on_deadline(tmp_path: Path, monkeypatch: pytest.Mon
     assert near.due() and near.should_stop()
 
 
+def test_it_notes_that_it_stopped_the_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    note = tmp_path / "note"
+    monkeypatch.setenv("KGPU_STOP_NOTE", str(note))
+    assert not Checkpointer(tmp_path).should_stop() and not note.exists()
+    monkeypatch.setenv("KGPU_DEADLINE", str(time.time() - 1))
+    near = Checkpointer(tmp_path)
+    assert near.due() and not note.exists()  # a save alone does not end the program
+    assert near.should_stop() and note.exists()
+
+
 def test_default_directory_is_job_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KGPU_OUTPUT_DIR", str(tmp_path))
     assert Checkpointer().directory == tmp_path / "checkpoints"

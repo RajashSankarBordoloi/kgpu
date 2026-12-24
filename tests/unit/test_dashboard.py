@@ -346,3 +346,20 @@ def test_an_error_closes_the_panel_first(monkeypatch: Any, capsys: Any) -> None:
     assert cli.main(["quota"]) == 2
     assert RichReporter.open is None and rep._live is None
     assert "no such file" in capsys.readouterr().err
+
+
+def test_a_value_without_a_step_does_not_name_one() -> None:
+    """Such as the test accuracy, once at the end."""
+    events = [
+        {"type": "metric", "step": 23, "values": {"val_acc": 0.9}},
+        {"type": "metric", "step": None, "values": {"test_acc": 0.8}},
+    ]
+    out = io.StringIO()
+    plain, live = PlainReporter(out, out), RichReporter()
+    for event in events:
+        parsed = parse_event("KGPU " + json.dumps({"v": 1, "t": 1.0, **event}))
+        assert parsed is not None
+        plain.event(parsed)
+        live.event(parsed)
+    assert "metric step=23 val_acc=0.9" in out.getvalue() and "metric test_acc=0.8" in out.getvalue()
+    assert "step 23" in render(live) and "test_acc" in render(live)

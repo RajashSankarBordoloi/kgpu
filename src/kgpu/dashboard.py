@@ -257,7 +257,8 @@ class PlainReporter:
         elif event.type == EventType.METRIC:
             values = " ".join(f"{k}={v:.4g}" for k, v in (d.get("values") or {}).items())
             whose = f"[{d['experiment']}] " if d.get("experiment") else ""
-            self.info(f"metric {whose}step={d.get('step')} {values}")
+            step = "" if d.get("step") is None else f"step={d['step']} "
+            self.info(f"metric {whose}{step}{values}")
         elif event.type == EventType.DEADLINE:
             self.warn(deadline_words(d))
         elif event.type == EventType.ERROR:
@@ -475,7 +476,8 @@ class RichReporter:
             for late in limit_warnings(self._progress, self._sweep):
                 self.warn(late)
         elif event.type == EventType.METRIC and not d.get("experiment"):  # an experiment's are in its own row
-            self._step = d.get("step")
+            if d.get("step") is not None:  # a value at the very end often comes without one
+                self._step = d["step"]
             for key, value in (d.get("values") or {}).items():
                 if key in self._history or len(self._history) < SPARK_METRICS:
                     self._history.setdefault(key, deque(maxlen=SPARK_POINTS)).append(float(value))

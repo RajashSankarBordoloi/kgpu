@@ -6,10 +6,22 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-24
+
+### Changed
+
+- The example of `kgpu init` holds back 5,000 training images for validation and shows `val_acc`, `train_loss` and
+  `val_loss` while it trains. It uses the test images once, at the end. Before, it showed the test accuracy after every
+  epoch, which invites choosing settings by it.
+
 ### Fixed
 
 - `kgpu guide` told assistants to repeat a command after a network error, which could start a second run. They now look
   at `kgpu runs` first.
+- A value logged without a step, such as a test accuracy at the end, was shown as `step=None`.
+- A program that finished by itself in the last seconds before its time limit was reported as stopped by it, and `--chain`
+  started one more run. The other way round, an experiment of a sweep that `kgpu.Checkpointer` stopped early counted as
+  finished, so `kgpu sweep --rest` left it out.
 
 ## [0.8.0] - 2026-12-24
 
@@ -322,7 +334,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.5.0...v0.6.0
