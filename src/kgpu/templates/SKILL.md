@@ -99,7 +99,7 @@ kgpu sweep --rest --time 1h --detach --plain          # only those that failed, 
 | 3 | not logged in | ask the user to run `kgpu login` |
 | 4 | not enough quota | tell the user when it resets (`kgpu quota`) |
 | 5 | Kaggle refused, or had no GPU | read the message; at most 2 GPU sessions run at once |
-| 6 | network problem | run the same command again |
+| 6 | network problem | look at `kgpu runs` first: if the run is there, use `kgpu attach`; only if not, run the same command again (a second run costs quota) |
 
 Take kgpu's warnings seriously: they come from what the run really does. If a run dies with an error you do not
 understand, show the user the message instead of trying again and again: each try costs quota.

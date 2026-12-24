@@ -44,7 +44,8 @@ kgpu run train.py --epochs 5 --time 2h
 ```
 
 - **Arguments:** kgpu takes its own options, such as `--time`, and your script gets the rest.
-- **Both GPUs:** kgpu reads your code. DistributedDataParallel, the Hugging Face Trainer and Accelerate run on both GPUs.
+- **Both GPUs:** kgpu reads your code. DistributedDataParallel, the Hugging Face Trainer, Accelerate and PyTorch Lightning
+  run on both GPUs. A script made for one GPU uses one.
 - **Packages:** it installs what `requirements.txt` or `pyproject.toml` lists. PyTorch is already there.
 - **Files:** it sends the project without what `.gitignore` lists. For a data folder, add `--data ./data`; your script finds
   it at `$KGPU_DATA`.
@@ -69,22 +70,40 @@ kgpu quota                  # GPU hours left this week
 ## Compare many settings
 
 `kgpu sweep` works through a list of experiments in one session, one on each GPU at a time. Two at once cost the same GPU
-hours as one. Put the list into `sweep.toml`:
+hours as one. An experiment can change anything your script takes as an argument. Put the list into `sweep.toml`:
 
 ```toml
 script = "train.py"
 
-[[experiment]]
-name = "lr-1e-3"
-args = ["--lr", "1e-3"]
+[result]
+name = "val_acc"     # a value your script gives to kgpu.log()
+best = "max"
 
 [[experiment]]
-name = "lr-3e-4"
-args = ["--lr", "3e-4"]
+name = "small-batch"
+args = ["--lr", "1e-3", "--batch-size", "64"]
+
+[[experiment]]
+name = "large-batch"
+args = ["--lr", "1e-3", "--batch-size", "512"]
+
+[[experiment]]
+name = "large-batch-fast"
+args = ["--lr", "4e-3", "--batch-size", "512"]
 ```
 
-`kgpu sweep` ends with a table of the results. If some experiments failed, `kgpu sweep --rest` runs only those.
-[More about sweeps](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/sweeps.md)
+At the end, a table ranks them and shows the settings that differ. This one is from a small digit classifier, run for free
+with `--gpus 0`:
+
+```text
+     experiment        lr    batch-size  best val_acc  at step  time
+  1  small-batch       1e-3  64          0.9759        3        28 s
+  2  large-batch-fast  4e-3  512         0.9714        3        12 s
+  3  large-batch       1e-3  512         0.95          3        23 s
+```
+
+If your script only prints its result, a search pattern finds it. If experiments fail, `kgpu sweep --rest` runs only
+those. [More about sweeps](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/sweeps.md)
 
 ## What it costs
 

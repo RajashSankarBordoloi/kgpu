@@ -10,9 +10,9 @@ Start with `kgpu doctor`. It checks your login, your GPU hours and your terminal
 |---|---|
 | `kgpu` is not found after installing | Reopen the terminal. With pipx or uv, run `pipx ensurepath` or check that the tool's folder is on your PATH. |
 | Login fails (exit code `3`) | Run `kgpu login` again. Check that your Kaggle account is phone-verified. |
-| "not enough quota" (exit code `4`) | Wait for the weekly reset, or use `--gpus 0` for a CPU run. Check with `kgpu quota`. |
+| "Only ... min of GPU quota left this week" (exit code `4`) | Wait for the weekly reset, or use `--gpus 0` for a CPU run. Check with `kgpu quota`. |
 | Kaggle refuses the request (exit code `5`) | Read the message. Usually it is a limit: 2 GPU sessions at once, a rate limit, a size limit or a permission. For the 2-session limit, wait for a running job to finish or stop it with `kgpu stop`. |
-| Network error (exit code `6`) | Check your connection, then run the same command again. |
+| Network error (exit code `6`) | Check your connection. If `kgpu runs` lists the run, it goes on without you: `kgpu attach` picks it up again. Run the same command again only if it is not listed; otherwise a second run would use GPU hours too. |
 | "No files to send in ..." or "... is the top of a drive" | You are in an empty folder, your home folder or the top of a drive. Run kgpu from your project folder. |
 | "Kaggle started this session without a GPU" | kgpu queued the run again by itself (up to `gpu_retries` times). If every attempt gets no GPU, it exits with code `5`: try again later, or use `--gpus 0` for a CPU run. |
 | A file is too large | Use `--data` for big files, or list them in `.gitignore`. |
@@ -29,7 +29,7 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | `0` | success |
-| `1` | your program failed on Kaggle |
+| `1` | your program failed on Kaggle, or an experiment of a sweep did |
 | `2` | usage error |
 | `3` | login problem |
 | `4` | not enough quota |

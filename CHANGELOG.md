@@ -6,6 +6,11 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `kgpu guide` told assistants to repeat a command after a network error, which could start a second run. They now look
+  at `kgpu runs` first.
+
 ## [0.8.0] - 2026-12-24
 
 ### Added

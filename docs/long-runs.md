@@ -26,8 +26,8 @@ With `--chain N`, a run that stops at its time limit starts the next one by itse
 and with your computer off. `load_latest` finds the previous run's checkpoint. Saves are atomic. Under
 DistributedDataParallel, only rank 0 writes.
 
-With `total_steps`, kgpu shows about how long the training still needs, once a fifth of it is done, and warns if the time
-limit will come first. It never guesses the total: without `total_steps` it shows no finish time. If exactly the same
+With `total_steps`, kgpu shows about how long the training still needs, once a fifth of it is done and at least a minute
+has passed since the first step. It warns if the time limit will come first. It never guesses the total: without `total_steps` it shows no finish time. If exactly the same
 run (same files, arguments and data) finished before, kgpu tells you how long it took. In a sweep, each experiment gets
 its own estimate.
 

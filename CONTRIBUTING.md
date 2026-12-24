@@ -15,7 +15,8 @@ Add `--group torch` to also run the `kgpu.Checkpointer` tests (they are skipped 
 
 ## Checks
 
-CI runs these on Linux, Windows and macOS with Python 3.11 to 3.13; run them before you push:
+CI runs these on Linux and Windows with Python 3.11 to 3.13, and the tests on macOS with 3.11 and 3.13. Run them before
+you push:
 
 ```console
 uv run --group dev ruff check .
