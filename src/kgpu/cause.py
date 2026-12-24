@@ -7,8 +7,8 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
-from kgpu.events import parse_event
-from kgpu.protocol import EVENT_PREFIX, EventType, JobPaths
+from kgpu.events import read_line
+from kgpu.protocol import EventType, JobPaths
 
 BEGIN = "Traceback (most recent call last):"
 # torchrun reports a failed process with a traceback of its own, after the program's: that is not the cause.
@@ -109,14 +109,14 @@ def _why_a_command_failed(before: list[str], message: str) -> str:
 
 def program_lines(log: str, experiment: str | None = None) -> Iterable[str]:
     for text in _without_stream(log):
-        if text.startswith(EVENT_PREFIX):
-            if (event := parse_event(text)) and event.type == EventType.DONE:
-                return  # what follows is Kaggle's own work on the ended session
-            continue
-        if experiment is None:
-            yield text
-        elif (label := _LABEL.match(text)) and label[1] == experiment:
-            yield text[label.end() :]
+        printed, event = read_line(text)
+        if printed or event is None:
+            if experiment is None:
+                yield printed
+            elif (label := _LABEL.match(printed)) and label[1] == experiment:
+                yield printed[label.end() :]
+        if event is not None and event.type == EventType.DONE:
+            return  # what follows is Kaggle's own work on the ended session
 
 
 def _without_stream(log: str) -> Iterator[str]:

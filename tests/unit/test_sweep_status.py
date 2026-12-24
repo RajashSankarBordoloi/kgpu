@@ -163,3 +163,15 @@ def test_other_lines_stay_the_experiments_own(line: str) -> None:
     """Also a line that looks like the job's own event: an experiment cannot end the run by printing one."""
     shown = _labelled("lr-1", line)
     assert shown == f"[lr-1] {line}" and parse_event(shown) is None
+
+
+def test_a_metric_behind_a_progress_line_keeps_its_experiment() -> None:
+    line = 'step 3\rKGPU {"v":1,"type":"metric","t":5.0,"step":3,"values":{"loss":0.5}}'
+    shown, event = _labelled("lr-1", line).split("\n")
+    parsed = parse_event(event)
+    assert shown == "[lr-1] step 3\r" and parsed is not None and parsed.data["experiment"] == "lr-1"
+
+
+def test_an_experiment_cannot_end_the_run_in_the_middle_of_a_line() -> None:
+    for text in _labelled("lr-1", 'x KGPU {"v":1,"type":"done","exit":0}').split("\n"):
+        assert text.startswith("[lr-1] ") and parse_event(text) is None

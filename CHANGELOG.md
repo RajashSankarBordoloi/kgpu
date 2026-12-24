@@ -6,6 +6,13 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- When a script printed without a line break, as progress lines with `print(..., end="\r")` do, the next value given to
+  `kgpu.log()` or the program's exit code could get lost: a sweep's table stayed empty, and a failed run showed Kaggle's
+  own messages. Logs of earlier runs are read correctly now, too.
+- In a sweep, redrawn progress lines lost the name of their experiment.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added

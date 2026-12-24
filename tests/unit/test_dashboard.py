@@ -386,3 +386,14 @@ def test_pips_output_is_shown_only_when_it_failed() -> None:
     assert "No matching distribution found for nope" in bad and "packages installed" not in bad
     mixed = _install(0, "ERROR: pip's dependency resolver does not currently take into account", "a needs b")
     assert "version conflicts" in mixed and "a needs b" not in mixed
+
+
+def test_a_redrawn_line_of_a_sweep_keeps_its_experiments_name() -> None:
+    out = io.StringIO()
+    rep = PlainReporter(out, out)
+    event = parse_event('KGPU {"v":1,"type":"phase","t":1.0,"name":"run","experiments":["lr-1"]}')
+    assert event is not None
+    rep.event(event)
+    for text in ("[lr-1] 10%\r[x] 20%\r", "[lr-1] ", "[INFO] a\rb"):
+        rep.line(LogLine(0, "stdout", text, 1.0))
+    assert out.getvalue().splitlines()[-2:] == ["[lr-1] [x] 20%", "b"]

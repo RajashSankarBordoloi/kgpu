@@ -254,7 +254,7 @@ class PlainReporter:
         self._offline = seconds is not None
 
     def line(self, line: LogLine) -> None:
-        text = as_shown(line.text)
+        text = self._sweep.as_shown(line.text, as_shown)
         if text is not None and not self._sweep.only_a_label(text) and not self._installation.holds(text):
             self._print(text, self.out if line.stream != "stderr" else self.err)
 
@@ -485,7 +485,7 @@ class RichReporter:
         from rich.text import Text
 
         target = self._live.console if self._live else (self.err if line.stream == "stderr" else self.console)
-        text = as_shown(line.text)
+        text = self._sweep.as_shown(line.text, as_shown)
         if text is None or self._sweep.only_a_label(text) or self._installation.holds(text):
             return
         # from_ansi applies the program's colours and drops cursor movements, which would break the live panel.

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from kgpu.errors import UsageError
-from kgpu.events import parse_event
+from kgpu.events import parse_event, read_line
 from kgpu.launch import plan_launch
 
 
@@ -70,3 +70,18 @@ def test_notebooks_run_with_ipython(tmp_path: Path) -> None:
     assert not plan_launch(tmp_path, ("nb.ipynb",), 0, "nb.ipynb").gpu
     with pytest.raises(UsageError, match="one process"):
         plan_launch(tmp_path, ("nb.ipynb",), 2, "nb.ipynb")
+
+
+DONE = 'KGPU {"v":1,"type":"done","t":1.0,"exit":3}'
+
+
+@pytest.mark.parametrize("printed", ["....", "result: all good", "step 1\rstep 2\r", "[INFO] saved"])
+def test_an_event_behind_unfinished_output_is_still_read(printed: str) -> None:
+    """print(..., end="") left the next event behind it: exit codes and logged values were lost."""
+    before, event = read_line(printed + DONE)
+    assert before == printed and event is not None and event.data["exit"] == 3
+
+
+@pytest.mark.parametrize("line", ["[stdout] " + DONE, "[lr-1] " + DONE, f"print('{DONE}')", "about KGPU {things"])
+def test_a_quoted_event_is_output(line: str) -> None:
+    assert read_line(line) == (line, None)

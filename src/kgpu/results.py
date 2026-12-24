@@ -15,7 +15,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from kgpu.events import parse_event
+from kgpu.events import read_line
 from kgpu.progress import duration
 from kgpu.protocol import EventType
 from kgpu.style import DOCS
@@ -87,16 +87,17 @@ def read_rows(log: str, run_id: str, args: list[str], spec: ResultSpec | None = 
     """One row per experiment of a sweep, or a single row for a normal run, from the run's saved log."""
     rows: dict[str, Row] = {}
     single = Row(run_id, run_id, list(args))
-    for raw in log.splitlines():
+    for raw in log.split("\n"):  # not at carriage returns: what follows one is still that experiment's
         text = raw.split("] ", 1)[1] if raw.startswith(("[stdout] ", "[stderr] ")) else raw
         label = _LABEL.match(text)
         row = rows.get(label.group(1)) if label else None
         if label and row is not None:
             text = label.group(2)
-        event = parse_event(text)
+        printed, event = read_line(text)
+        if printed and spec is not None and spec.pattern is not None:
+            for shown in printed.split("\r"):
+                (row or single).series.extend(_printed(spec.pattern, shown))
         if event is None:
-            if spec is not None and spec.pattern is not None:
-                (row or single).series.extend(_printed(spec.pattern, text))
             continue
         d, name = event.data, event.data.get("experiment")
         if event.type == EventType.PHASE:

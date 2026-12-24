@@ -28,7 +28,7 @@ from typing import IO, TYPE_CHECKING, Any, TextIO
 from kgpu import __version__
 from kgpu.config import Settings
 from kgpu.errors import KgpuError, NetworkError, QuotaError, UsageError
-from kgpu.events import Event, parse_event
+from kgpu.events import Event, read_line
 from kgpu.files import atomic_write_text, locked, read_file, replace_file
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
 from kgpu.kaggle_types import TERMINAL_STATES, KernelRef, LogLine, OwnItem, PushSpec
@@ -814,12 +814,11 @@ def follow(
             if chunk.time is not None:
                 record.session_s = max(record.session_s or 0.0, chunk.time)
             for text in chunk.text.split("\n"):
-                line = LogLine(chunk.index, chunk.stream, text, chunk.time)
-                log.write(f"[{line.stream}] {text}\n")
-                event = parse_event(text)
+                log.write(f"[{chunk.stream}] {text}\n")
+                printed, event = read_line(text)
+                if (event is None or printed) and not program_done:
+                    on_line(LogLine(chunk.index, chunk.stream, printed, chunk.time))
                 if event is None:
-                    if not program_done:
-                        on_line(line)
                     continue
                 program_done = program_done or event.type == EventType.DONE
                 if _apply_event(record, event):

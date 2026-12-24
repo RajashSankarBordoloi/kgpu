@@ -214,3 +214,13 @@ def test_result_table_is_read(tmp_path: Path) -> None:
 def test_a_wrong_result_table_is_explained(tmp_path: Path, result: str, said: str) -> None:
     with pytest.raises(UsageError, match=re.escape(said)):
         _read(tmp_path, result)
+
+
+def test_values_behind_a_progress_line_are_read() -> None:
+    """Also from the logs of older versions, whose sweeps left the event behind the experiment's output."""
+    old = '[stdout] [a] step 1\rKGPU {"v":1,"type":"metric","t":1.0,"step":1,"values":{"loss":0.5}}'
+    found = rows(log(old, names=("a", "b")), LOW)
+    assert [(r.name, r.best) for r in found] == [("a", 0.5), ("b", None)]
+    single = 'loss 0.4\rloss 0.3KGPU {"v":1,"type":"done","t":1.0,"exit":0,"seconds":9}'
+    row = read_rows("[stdout] " + single, "r1", [], ResultSpec("loss", "min", re.compile("^loss ([0-9.]+)")))[0]
+    assert row.best == 0.3 and row.ok

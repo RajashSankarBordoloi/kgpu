@@ -43,7 +43,7 @@ from typing import IO, Any
 
 try:  # names from kgpu/protocol.py, which the client prepends to this script
     EVENT_PREFIX, SCHEMA_VERSION, EventType, Env, JobPaths, KaggleJobApi  # noqa: B018
-    CHECKPOINT_DIRNAME, CONFIG_ASSIGNMENT, chain_continues, config_line, list_checkpoints, new_run_id  # noqa: B018
+    CHECKPOINT_DIRNAME, CONFIG_ASSIGNMENT, chain_continues, config_line, list_checkpoints, new_run_id, split_event  # noqa: B018
 except NameError:  # pragma: no cover - imported as a module (tests, type checking)
     from kgpu.protocol import (
         CHECKPOINT_DIRNAME,
@@ -58,6 +58,7 @@ except NameError:  # pragma: no cover - imported as a module (tests, type checki
         config_line,
         list_checkpoints,
         new_run_id,
+        split_event,
     )
 
 WORK_DIR = JobPaths.WORK_DIR
@@ -555,12 +556,16 @@ def _relay(name: str, stream: IO[bytes]) -> None:
 
 def _labelled(name: str, text: str) -> str:
     """An experiment's line with its name in front. What it reports with kgpu.log() stays an event, with the name in
-    it, so the client can show it."""
-    if text.startswith(EVENT_PREFIX):
+    it, so the client can show it; what it printed just before gets a line of its own."""
+    printed, found = split_event(text)
+    if found:
         with contextlib.suppress(ValueError):
-            record = json.loads(text[len(EVENT_PREFIX) :])
+            record = json.loads(found)
             if isinstance(record, dict) and record.get("type") == EventType.METRIC:
-                return EVENT_PREFIX + json.dumps({**record, "experiment": name}, separators=(",", ":"))
+                event = EVENT_PREFIX + json.dumps({**record, "experiment": name}, separators=(",", ":"))
+                return f"[{name}] {printed}\n{event}" if printed else event
+        if printed:  # not an experiment's to say: behind its label, nobody takes it for an event of the job
+            return f"[{name}] {printed}\n[{name}] {EVENT_PREFIX}{found}"
     return f"[{name}] {text}"
 
 

@@ -132,6 +132,18 @@ def config_line(config: dict[str, Any]) -> str:
     return f"{CONFIG_ASSIGNMENT}_kgpu_json.loads({json.dumps(config, sort_keys=True)!r})"
 
 
+def split_event(line: str) -> tuple[str, str]:
+    """(what the program printed, the event's JSON or ""). An event starts its line, unless the program printed
+    something without a line break just before, as print(..., end="\\r") does: then the event stands behind that.
+    Behind a label ("[lr-1] ", "[stdout] ") it is a quoted one, as from a program that prints a saved log."""
+    if line.startswith(EVENT_PREFIX):
+        return "", line[len(EVENT_PREFIX) :]
+    at = line.find(f'{EVENT_PREFIX}{{"v":')
+    if at < 0 or line[:at].endswith("] "):
+        return line, ""
+    return line[:at], line[at + len(EVENT_PREFIX) :]
+
+
 def chain_continues(exit_code: int | None, time_limit_reached: bool, index: int, total: int) -> bool:
     """A chain starts its next run only after a clean stop at the time limit, while runs remain."""
     return exit_code == 0 and time_limit_reached and index < total

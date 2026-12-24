@@ -3,6 +3,7 @@ events, and shown by every reporter. It only reports: it never compares or judge
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,6 +66,14 @@ class SweepStatus:
     def running_words(self, one: Experiment) -> str:
         """How far a running experiment is: an estimate if it gives its steps, else the time it has taken so far."""
         return one.progress.words() or f"{duration(max(0.0, self._now - one.began))} so far"
+
+    def as_shown(self, text: str, shown: Callable[[str], str | None]) -> str | None:
+        """What `shown` leaves of a line; if that is only its last redraw, it still says whose it is."""
+        label, end, rest = text.partition("] ")
+        if not end or not label.startswith("[") or label[1:] not in self.experiments:
+            return shown(text)
+        left = shown(rest)
+        return None if left is None else f"{label}] {left}"
 
     def only_a_label(self, text: str) -> bool:
         """An empty line of an experiment: the job put `[name] ` in front of it."""
