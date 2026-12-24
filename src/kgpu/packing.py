@@ -162,6 +162,23 @@ _WILD = re.compile(r"[*?\[]")
 SEND_HINT = 'Paths start at the project folder, as in send = ["src", "configs/*.yaml", "!notes"]. See: kgpu files'
 
 
+def _as_on_disk(root: Path, path: str) -> str:
+    """The path with the capital letters its folders and file really have. Windows and macOS accept any, and so the
+    folders are read: asking the system for the real path does not correct the letters on macOS."""
+    here, found = root, []
+    for part in path.split("/"):
+        try:
+            names = os.listdir(here)
+        except OSError:
+            return path
+        real = part if part in names else next((n for n in names if n.lower() == part.lower()), None)
+        if real is None:
+            return path
+        found.append(real)
+        here = here / real
+    return "/".join(found)
+
+
 def _listed_path(root: Path, text: str) -> str:
     """An entry of `send` as a path from the project folder, spelled as on the disk (Kaggle's Linux minds the case)."""
     path = re.sub(r"^(\./)+", "", text.strip().replace("\\", "/")).rstrip("/") or "."
@@ -169,11 +186,7 @@ def _listed_path(root: Path, text: str) -> str:
         raise UsageError(f"send in kgpu.toml: {text!r} is not inside the project folder.", SEND_HINT)
     if path == "." or _is_pattern(root, path):
         return path
-    with contextlib.suppress(OSError, ValueError):
-        real = (root / path).resolve().relative_to(root.resolve()).as_posix()
-        if real.lower() == path.lower():
-            return real
-    return path
+    return _as_on_disk(root, path)
 
 
 def _is_pattern(root: Path, path: str) -> bool:

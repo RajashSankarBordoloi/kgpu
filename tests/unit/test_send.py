@@ -90,9 +90,9 @@ def test_results_of_an_earlier_run_can_be_sent(project: Path) -> None:
 
 
 def test_the_spelling_of_the_disk_counts(project: Path) -> None:
-    if not (project / "LIB").exists():
-        pytest.skip("this file system minds the case, as Kaggle's does")
-    assert "lib/model.py" in _sent(project, "LIB")
+    """Windows and macOS accept LIB for lib, but on Kaggle `import lib` would not find it."""
+    assert "lib/model.py" in _sent(project, "LIB") and "lib/model.py" in _sent(project, "Lib/Model.PY")
+    assert not any(name.startswith("notes/") for name in _sent(project, "!Notes"))
 
 
 def test_a_big_folder_left_out_is_not_read(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
