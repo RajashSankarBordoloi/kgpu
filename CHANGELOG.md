@@ -6,6 +6,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-24
+
 ### Added
 
 - `send` in `kgpu.toml` says what goes to Kaggle: `send = ["src", "configs"]` for only these, `send = ["!notes"]` for
@@ -355,7 +357,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.6.0...v0.7.0
