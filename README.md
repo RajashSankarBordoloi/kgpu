@@ -113,6 +113,12 @@ kgpu is free, and so are Kaggle's GPUs, up to the weekly hours.
 - After a run, it shows what it really used.
 - If something wastes GPU time, such as an idle GPU or slow data loading, kgpu says what to change.
 
+## When you don't need kgpu
+
+Kaggle's own [command-line tool](https://github.com/Kaggle/kaggle-cli) is enough if your code is a single file or a notebook.
+kgpu saves you work with projects of several files, both GPUs and many experiments.
+[What each can do](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/kaggle-tools.md)
+
 ## More
 
 - [How kgpu works](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/how-it-works.md): what it sends, how it starts your code, settings
