@@ -120,16 +120,30 @@ def _say_goodbye(rep: Reporter, store: RunStore, record: RunRecord, result: bool
 def cmd_login(args: argparse.Namespace) -> int:
     from kgpu.auth import browser_login, load_credentials
     from kgpu.errors import AuthError
+    from kgpu.kaggle_client import Kaggle
 
     rep = _reporter(args)
     try:
-        creds = load_credentials()
-        rep.info(f"already logged in to Kaggle as {creds.username} ({creds.method.lower()})")
+        creds, said = load_credentials(), "Already signed in"
     except AuthError:
         rep.info("opening Kaggle's sign-in page (Kaggle's own login flow)")
-        creds = browser_login(no_browser=args.no_browser)
-        rep.info(f"logged in as {creds.username}")
-    rep.info("GPU sessions need a phone-verified Kaggle account (kaggle.com > Settings > Phone verification).")
+        creds, said = browser_login(no_browser=args.no_browser), "Signed in"
+    rep.busy("asking Kaggle for your GPU hours")
+    try:
+        q = Kaggle(creds).quota()
+        hours = f"{_hours(q.remaining)} of {_hours(q.allowed)} left this week" if q.allowed else ""
+    except KgpuError:
+        hours = ""  # the sign-in worked all the same
+    rep.close()
+    if isinstance(rep, JsonReporter):
+        rep.info(f"{said.lower()} as {creds.username}")
+    facts = [
+        ("GPU hours", hours),
+        ("Next", "kgpu init my-project   an example to try\nkgpu try train.py      or test your own script for free"),
+        ("Note", "GPUs need a verified phone number: kaggle.com > Settings"),
+    ]
+    title: style.Line = [(f"{rep.marks[style.OK]} ", style.STYLES[style.OK]), (f"{said} as {creds.username}", "bold")]
+    rep.show([[], title, [], *style.facts(facts, rep.width), []], result=True)
     return 0
 
 

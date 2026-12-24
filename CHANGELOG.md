@@ -6,6 +6,10 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `kgpu login` ends with your GPU hours and what to do next.
+
 ## [0.8.1] - 2026-12-24
 
 ### Changed
