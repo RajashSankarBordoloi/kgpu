@@ -6,6 +6,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-27
+
 ### Added
 
 - `kgpu runs` says how long a run has been waiting for a machine, and `kgpu runs 12` also what your last runs waited.
@@ -387,7 +389,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.8.0...v0.8.1

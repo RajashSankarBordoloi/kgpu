@@ -7,5 +7,5 @@ keep its imports to the standard library and those modules.
 from kgpu.ckpt import Checkpointer
 from kgpu.metrics import log
 
-__version__ = "0.9.1"
+__version__ = "0.10.0"
 __all__ = ["Checkpointer", "__version__", "log"]
