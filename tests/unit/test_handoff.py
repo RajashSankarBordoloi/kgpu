@@ -614,9 +614,10 @@ def test_a_project_just_over_the_limit_with_the_push_spec_goes_up_as_a_dataset(
     assert inline.config["code"]["kind"] == "inline" and "push" in inline.config
     # a limit that the script fits under without the push spec, but not with it (the push spec counts too)
     monkeypatch.setattr(packing, "KAGGLE_SCRIPT_LIMIT", utf16_units(inline.script) + runs.CHAIN_CONFIG_HEADROOM - 1)
-    monkeypatch.setattr(runs, "upload_code", lambda *a: ("alice/kgpu-demo-code", "code.zip"))
+    monkeypatch.setattr(runs, "upload_code", lambda *a: ("alice/kgpu-demo-code", "code.zip", 3))
     staged = _staged(tmp_path, 1, settings)
     assert staged.config["code"]["kind"] == "dataset"
+    assert (staged.config["code"]["ref"], staged.config["code"]["version"]) == ("alice/kgpu-demo-code", 3)
     assert "alice/kgpu-demo-code" in staged.config["push"]["datasetDataSources"]
 
 

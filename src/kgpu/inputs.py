@@ -211,15 +211,16 @@ CODE_FILE = "kgpu_code_{sha}.bin"  # not .zip: Kaggle unpacks uploaded zips, and
 
 
 def upload_code(kaggle: Kaggle, archive: bytes, sha256: str, project: str, cache: HashCache,
-                info: Callable[[str], None]) -> tuple[str, str]:  # fmt: skip
+                info: Callable[[str], None]) -> tuple[str, str, int | None]:  # fmt: skip
     """A code bundle too large to inline goes up as one file of the private dataset kgpu-<project>-code (skipped
     when that exact archive is already its newest version). Kaggle mounts a dataset's newest version only (version
-    pins are ignored), so the job checks the archive's SHA-256. -> (dataset ref, file name)."""
+    pins are ignored), so the job checks the archive's SHA-256, and fetches this version itself if a newer one was
+    mounted. -> (dataset ref, file name, version; None if Kaggle does not say it)."""
     ref = f"{kaggle.username}/{dataset_slug(project, 'code')}"
     name = CODE_FILE.format(sha=sha256[:16])
     if cache.datasets.get(ref, {}).get("digest") == sha256 and kaggle.dataset_status(ref) == "READY":
         info(f"your code has not changed: using {ref}")
-        return ref, name
+        return ref, name, cache.datasets[ref].get("version") or kaggle.dataset_version(ref)
     info(f"sending your code as a private dataset, because it is large ({len(archive) / 1e6:.1f} MB): {ref}")
     with tempfile.TemporaryDirectory(prefix="kgpu-code-") as tmp:
         path = Path(tmp) / name
@@ -227,7 +228,7 @@ def upload_code(kaggle: Kaggle, archive: bytes, sha256: str, project: str, cache
         version = upload_files(kaggle, [path], ref, f"kgpu code {sha256[:12]}", None)
     cache.datasets[ref] = {"digest": sha256, "version": version}
     cache.save()
-    return ref, name
+    return ref, name, version
 
 
 # -- resolve all inputs of a run ----------------------------------------------------------------------------------

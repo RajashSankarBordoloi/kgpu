@@ -20,6 +20,8 @@ All notable changes to kgpu are recorded here. The format follows
 - `--pull` and `--exclude` given to a run with `--detach` were forgotten: `kgpu attach` downloaded everything. It now
   follows them and says so. What you give to `kgpu attach` itself comes first.
 - `kgpu logs` for a run that was still waiting for a machine said nothing for two minutes. It now says so at once.
+- Projects too large to go inside the script: the next run of a `--chain`, and a retry after Kaggle gave no GPU, stopped
+  at once if you had started a run with changed code in the meantime. They now fetch the code they were sent with.
 - "One GPU is idle" also appeared when two programs, one on each GPU, ended at different times. The advice is now only
   given when the second GPU was never used.
 - A pattern in `send` that finds only files that git ignores was answered with "matches no file". The message now names

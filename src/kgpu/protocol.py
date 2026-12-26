@@ -93,6 +93,7 @@ class KaggleJobApi:
     SAVE_KERNEL = "kernels.KernelsApiService/SaveKernel"  # ApiSaveKernelRequest fields
     GET_KERNEL = "kernels.KernelsApiService/GetKernel"  # {"userName", "kernelSlug", "versionLabel"?}
     SESSION_STATUS = "kernels.KernelsApiService/GetKernelSessionStatus"  # same body as GetKernel
+    DOWNLOAD_DATASET = "datasets.DatasetApiService/DownloadDataset"  # one file of one version; redirects to it
     QUOTA = "kernels.KernelsApiService/GetAcceleratorQuotaStatistics"  # {}
     # Kaggle's secrets client (kaggle_web_client) takes its host from this variable, else its own default. Kaggle sets
     # it to https://api.kaggle.com in sessions, a host that answers HTTP 400 to every secrets request, while the

@@ -559,11 +559,13 @@ def stage(
 
     add_push()
     if inline_script(config, prepared.bundle, config_headroom(config)) is None:
-        ref, name = upload_code(kaggle, prepared.bundle.zip_bytes, prepared.bundle.sha256, prepared.root.name,
-                                cache, info)  # fmt: skip
+        ref, name, version = upload_code(kaggle, prepared.bundle.zip_bytes, prepared.bundle.sha256,
+                                         prepared.root.name, cache, info)  # fmt: skip
         config["code"] = {
             "kind": "dataset",
+            "ref": ref,
             "slug": ref.split("/", 1)[1],
+            "version": version,
             "file": name,
             "sha256": prepared.bundle.sha256,
         }

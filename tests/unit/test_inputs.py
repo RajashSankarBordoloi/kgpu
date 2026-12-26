@@ -145,6 +145,21 @@ def test_resolve_uploads_once_then_skips_unchanged(tmp_path: Path) -> None:
     assert len(kaggle.created) == 2
 
 
+def test_code_upload_says_which_version_holds_it(tmp_path: Path) -> None:
+    kaggle, said = FakeKaggle(), []  # type: tuple[FakeKaggle, list[str]]
+    cache = inputs.HashCache(tmp_path / "inputs.json")
+
+    def upload(archive: bytes, sha: str) -> tuple[str, str, int | None]:
+        return inputs.upload_code(kaggle, archive, sha, "proj", cache, said.append)  # type: ignore[arg-type]
+
+    ref = "alice/kgpu-proj-code"
+    assert upload(b"one", "a" * 64) == (ref, f"kgpu_code_{'a' * 16}.bin", 1)
+    assert upload(b"two", "b" * 64) == (ref, f"kgpu_code_{'b' * 16}.bin", 2)
+    assert upload(b"two", "b" * 64)[2] == 2 and len(kaggle.created) == 2  # not changed: not sent again
+    cache.datasets[ref]["version"] = None  # Kaggle had not said the number yet at the upload
+    assert upload(b"two", "b" * 64)[2] == 2
+
+
 def test_local_data_is_not_also_packed_as_code(tmp_path: Path) -> None:
     _tree(tmp_path)
     (tmp_path / "train.py").write_text("print(1)")

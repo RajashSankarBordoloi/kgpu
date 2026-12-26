@@ -186,12 +186,9 @@ def unpack(config: dict[str, Any], payload: str) -> list[str]:
     source = config["code"]
     if source["kind"] == "inline":
         blob = base64.b64decode(payload)
-    else:  # a private dataset holding kgpu_code_<sha>.zip
-        mount = find_mount([source["slug"]])
-        path = posixpath.join(mount or "", source["file"])
-        if not os.path.isfile(path):
-            raise RuntimeError(f"code archive {source['file']} not found under {INPUT_DIR}")
-        with open(path, "rb") as fh:
+    else:  # a private dataset holding kgpu_code_<sha>.bin
+        path = posixpath.join(find_mount([source["slug"]], INPUT_DIR) or "", source["file"])
+        with open(path if os.path.isfile(path) else fetch_code(source), "rb") as fh:
             blob = fh.read()
     digest = hashlib.sha256(blob).hexdigest()
     if digest != source["sha256"]:
@@ -199,6 +196,27 @@ def unpack(config: dict[str, Any], payload: str) -> list[str]:
     with zipfile.ZipFile(io.BytesIO(blob)) as zf:
         zf.extractall(WORK_DIR)
         return zf.namelist()
+
+
+_CODE_ARCHIVE = "/tmp/kgpu_code.bin"
+
+
+def fetch_code(source: dict[str, Any]) -> str:
+    """Download the code archive from the dataset version this run was sent with. -> its path. Kaggle mounts the
+    version that is newest when a run is pushed (measured 2026-12-26). A chain's next run and a retry after a session
+    without GPUs are pushed by the job itself, maybe hours later: a newer `kgpu run` may have replaced the code."""
+    gone = f"this run's code ({source['file']}) was replaced by newer code on Kaggle"
+    token, version = job_token(), source.get("version")
+    if not token or not version:
+        raise RuntimeError(f"{gone}, and it cannot be fetched without {'its version' if token else 'internet'}")
+    owner, slug = source["ref"].split("/", 1)
+    body = {"ownerSlug": owner, "datasetSlug": slug, "fileName": source["file"], "datasetVersionNumber": int(version)}
+    try:
+        _download(f"{KaggleJobApi.BASE_URL}/{KaggleJobApi.DOWNLOAD_DATASET}", _CODE_ARCHIVE, token,
+                  json.dumps(body).encode())  # fmt: skip
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"{gone}, and version {version} of {source['ref']} answered HTTP {exc.code}") from None
+    return _CODE_ARCHIVE
 
 
 def install_runtime(runtime_files: dict[str, str]) -> None:

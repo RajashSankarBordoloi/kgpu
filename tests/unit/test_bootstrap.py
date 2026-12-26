@@ -1,4 +1,8 @@
+import hashlib
+import io
+import json
 import sys
+import zipfile
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -30,6 +34,80 @@ def test_find_mount_models_resolve_to_the_newest_version(tmp_path: Path) -> None
     found = bootstrap.find_mount(parts, root=str(tmp_path))
     assert found is not None and Path(found) == variation / "10"
     assert Path(bootstrap.find_mount([*parts, "2"], root=str(tmp_path)) or "") == variation / "2"
+
+
+def _code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int | None = 3) -> tuple[bytes, dict[str, Any]]:
+    """A code archive, and the config of a run that was sent with it as version 3 of the code dataset."""
+    monkeypatch.setattr(bootstrap, "INPUT_DIR", str(tmp_path / "input"))
+    monkeypatch.setattr(bootstrap, "WORK_DIR", str(tmp_path / "working"))
+    monkeypatch.setattr(bootstrap, "_CODE_ARCHIVE", str(tmp_path / "fetched.bin"))
+    monkeypatch.setattr(bootstrap, "job_token", lambda: "secret")
+    (tmp_path / "input" / "kgpu-demo-code").mkdir(parents=True)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("train.py", "print('sent')")
+    blob = buffer.getvalue()
+    code = {"kind": "dataset", "slug": "kgpu-demo-code", "file": "kgpu_code_a.bin", "ref": "alice/kgpu-demo-code"}
+    return blob, {"code": {**code, "version": version, "sha256": hashlib.sha256(blob).hexdigest()}}
+
+
+def _answers(monkeypatch: pytest.MonkeyPatch, content: bytes) -> list[tuple[str, str | None, dict[str, Any]]]:
+    asked: list[tuple[str, str | None, dict[str, Any]]] = []
+
+    def download(url: str, dest: str, token: str | None, body: bytes | None) -> None:
+        asked.append((url, token, json.loads(body or b"{}")))
+        Path(dest).write_bytes(content)
+
+    monkeypatch.setattr(bootstrap, "_download", download)
+    return asked
+
+
+def test_code_that_was_mounted_is_not_downloaded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    blob, config = _code(tmp_path, monkeypatch)
+    (tmp_path / "input" / "kgpu-demo-code" / "kgpu_code_a.bin").write_bytes(blob)
+    asked = _answers(monkeypatch, blob)
+    assert bootstrap.unpack(config, "") == ["train.py"]
+    assert asked == []
+
+
+def test_a_run_whose_code_was_replaced_fetches_the_version_it_was_sent_with(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A chain's next run is pushed hours later; Kaggle then mounts what a newer `kgpu run` has uploaded meanwhile.
+    blob, config = _code(tmp_path, monkeypatch)
+    (tmp_path / "input" / "kgpu-demo-code" / "kgpu_code_b.bin").write_bytes(b"newer code")
+    asked = _answers(monkeypatch, blob)
+    assert bootstrap.unpack(config, "") == ["train.py"]
+    assert (tmp_path / "working" / "train.py").read_text(encoding="utf-8") == "print('sent')"
+    [(url, token, body)] = asked
+    assert url == "https://api.kaggle.com/v1/datasets.DatasetApiService/DownloadDataset" and token == "secret"
+    assert body == {
+        "ownerSlug": "alice",
+        "datasetSlug": "kgpu-demo-code",
+        "fileName": "kgpu_code_a.bin",
+        "datasetVersionNumber": 3,
+    }
+
+
+def test_downloaded_code_is_checked_too(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _, config = _code(tmp_path, monkeypatch)
+    _answers(monkeypatch, b"something else")
+    with pytest.raises(RuntimeError, match="hash mismatch"):
+        bootstrap.unpack(config, "")
+    assert not (tmp_path / "working" / "train.py").exists()
+
+
+@pytest.mark.parametrize("lacks", ["token", "version"])
+def test_replaced_code_that_cannot_be_fetched_says_what_happened(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lacks: str
+) -> None:
+    _, config = _code(tmp_path, monkeypatch, version=None if lacks == "version" else 3)
+    if lacks == "token":
+        monkeypatch.setattr(bootstrap, "job_token", lambda: None)
+    asked = _answers(monkeypatch, b"")
+    with pytest.raises(RuntimeError, match="replaced by newer code"):
+        bootstrap.unpack(config, "")
+    assert asked == []
 
 
 def test_child_command_modes() -> None:
