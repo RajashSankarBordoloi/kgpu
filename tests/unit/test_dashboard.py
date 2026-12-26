@@ -178,6 +178,14 @@ def test_diagnoses() -> None:
     assert _diagnose(sample(0, 0, t=0), sample(50, 0, t=100), sample(0, 0, t=101), sample(0, 0, t=250)) == set()
 
 
+def test_two_programs_of_different_length_are_no_unused_gpu() -> None:
+    """One program on each GPU, and one ends first: both are used, so DistributedDataParallel is no advice."""
+    both, alone = [sample(90, 95, t=t) for t in (0, 5)], [sample(0, 98, t=t) for t in range(10, 100, 5)]
+    assert _diagnose(*both, *alone) == set()
+    assert _diagnose(sample(90, 0, t=0), sample(0, 95, t=5), *alone) == set()  # never busy at the same moment
+    assert _diagnose(*alone) == {"one_gpu_idle"}
+
+
 def test_plain_reports_each_diagnosis_once() -> None:
     err = io.StringIO()
     rep = PlainReporter(out=io.StringIO(), err=err)

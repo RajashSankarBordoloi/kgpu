@@ -11,12 +11,11 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-import subprocess
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from kgpu.packing import excluded
+from kgpu.packing import ignored_files
 from kgpu.reach import OUTPUT_NAME, reach
 
 MAX_LISTED = 50_000  # ignored files looked at; a folder of a million images is not read to the end
@@ -55,32 +54,6 @@ class NotSent:
         return f"`git add -f {names}` lets kgpu send {'them' if len(self.files) > 1 else 'it'} (no commit needed)"
 
 
-def _ignored_files(root: Path) -> Iterator[str]:
-    """Files git ignores, without those kgpu never sends anyway (environments, caches, credentials)."""
-    if not (root / ".git").exists():
-        return
-    try:
-        out = subprocess.run(
-            ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
-            cwd=root,
-            capture_output=True,
-            check=True,
-            timeout=30,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return
-    for item in out.decode("utf-8", "replace").split("\0"):
-        if not item or excluded(f"{item}x" if item.endswith("/") else item):
-            continue
-        if not item.endswith("/"):
-            yield item
-            continue
-        for folder, folders, names in os.walk(root / item):  # git names a fully ignored folder, not its files
-            base = Path(folder).relative_to(root).as_posix()
-            folders[:] = sorted(d for d in folders if not excluded(f"{base}/{d}/x"))
-            yield from (f"{base}/{name}" for name in sorted(names) if not excluded(f"{base}/{name}"))
-
-
 def _normal(text: str, root: Path) -> str:
     """A path as written in code, relative to the project; "" when it is somewhere else."""
     path = text.strip().replace("\\", "/")
@@ -115,7 +88,7 @@ def find_not_sent(
     root, sent = root.resolve(), set(files)
     skipped = tuple(f"{d.resolve().relative_to(root).as_posix()}/" for d in skip if d.resolve().is_relative_to(root))
     ignored: list[str] = [rel for rel in left_out or () if rel not in sent]
-    for rel in _ignored_files(root):
+    for rel in ignored_files(root):
         if rel not in sent and not rel.startswith(skipped):
             ignored.append(rel)
         if len(ignored) >= MAX_LISTED:

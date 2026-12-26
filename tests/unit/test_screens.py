@@ -122,7 +122,8 @@ def test_advice_is_repeated_at_the_end_only_if_it_lasted() -> None:
             lines.append(_event("sample", gpus=gpus).replace('"t": 1.0', f'"t": {i * 10}.0'))
         return "".join(lines)
 
-    assert [text[:15] for text in screens.lasting_advice(log(20, 10))] == ["One GPU is idle"]
+    assert [text[:15] for text in screens.lasting_advice(log(20, 0))] == ["One GPU is idle"]
+    assert screens.lasting_advice(log(20, 10)) == []  # the program did use both in the end
     assert screens.lasting_advice(log(5, 40)) == []
 
 

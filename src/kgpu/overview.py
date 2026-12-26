@@ -15,7 +15,7 @@ from kgpu import cause, results, style
 from kgpu.events import parse_event
 from kgpu.progress import duration
 from kgpu.protocol import EventType
-from kgpu.runs import RunRecord, RunStore, smoke_verdict
+from kgpu.runs import RunRecord, RunStore, smoke_verdict, waited_s
 from kgpu.style import BAD, LIVE, NEUTRAL, OK, PARTLY, QUIET, STYLES, Line
 
 SHOWN = 20  # runs in the table without --all
@@ -24,6 +24,8 @@ NAMES_SHOWN = 3
 VALUES_SHOWN = 4
 WHAT_MIN = 16
 GB = 1024.0  # MiB
+WAITS_COMPARED = 5  # earlier runs that say how long a machine usually takes
+NOTABLE_WAIT_S = 60.0  # a shorter wait is not worth a line afterwards
 SIGNALS = {-9: "killed (often: out of memory)", 137: "killed (often: out of memory)", -11: "crashed (memory error)"}
 
 
@@ -102,6 +104,24 @@ def started(record: RunRecord) -> datetime | None:
     return datetime.fromisoformat(record.history[0]["at"]).astimezone() if record.history else None
 
 
+def _waiting(store: RunStore, record: RunRecord, now: datetime) -> list[tuple[str, str]]:
+    """The time in Kaggle's queue: so far, with what earlier runs on the same kind of machine waited, or in the end."""
+    waited = waited_s(record, now)
+    if waited is None:
+        return []
+    if record.state not in ("PUSHED", "QUEUED"):
+        return [("Waited", f"{duration(waited)} for a machine")] if waited >= NOTABLE_WAIT_S else []
+    others = [r for r in store.all() if r.gpu == record.gpu and r.session_id and r.run_id != record.run_id]
+    before = sorted(w for r in others[-WAITS_COMPARED:] if (w := waited_s(r)) is not None)
+    usual = ""
+    if before:
+        kind = "GPU run" if record.gpu else "run without a GPU"
+        which = f"the last {len(before)} {kind.replace('run', 'runs', 1)}" if len(before) > 1 else f"the last {kind}"
+        shortest, longest = duration(before[0]), duration(before[-1])
+        usual = f"; {which} waited {shortest}" + (f" to {longest}" if longest != shortest else "")
+    return [("Waiting", f"{duration(waited)} so far, free{usual}")]
+
+
 def day_or_time(at: datetime | None, now: datetime) -> str:
     if at is None:
         return ""
@@ -126,13 +146,13 @@ def table(
     rows: list[tuple[list[str], str]] = []
     for record in reversed(records):
         result = outcome(record, store.read_log(record.run_id))
-        seconds = program_seconds(record) if record.finished else None
+        seconds = program_seconds(record) if record.finished else None if record.session_id else waited_s(record, now)
         cells = [
             str(numbers[record.run_id]),
             day_or_time(started(record), now),
             what(record),
             f"{marks[result.mark]} {result.text}",
-            duration(seconds) if seconds else "",
+            duration(seconds) if seconds else "",  # of a run that waits: for how long
             cost(record),
         ]
         rows.append((cells, result.mark))
@@ -186,6 +206,7 @@ def details(
         ("Command", record.command or ""),
         ("Program", "" if record.command else what(record)),  # recorded by a kgpu before 0.7.0
         ("Took", ", ".join(t for t in (took, used) if t)),
+        *_waiting(store, record, now),
         *gpu_use(log),
         ("Error", "" if result.cause is None else result.cause.text),
         ("Where", "" if result.cause is None else result.cause.place),

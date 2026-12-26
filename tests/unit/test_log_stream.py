@@ -2,15 +2,21 @@
 
 import io
 import json
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import requests
 
+from kgpu import cli, runs
 from kgpu.auth import Credentials
+from kgpu.config import Settings
 from kgpu.errors import NetworkError
 from kgpu.kaggle_client import Kaggle, KernelRef
+from kgpu.kaggle_types import LogLine
 
 
 def _response(content_type: str, body: bytes) -> requests.Response:
@@ -89,3 +95,76 @@ def test_empty_replies_from_a_live_run_end_in_a_clear_error(monkeypatch: pytest.
 
 def test_a_garbled_reply_is_asked_for_again(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _lines(_kaggle(monkeypatch, [b"<html>busy</html>", LOG], [RUNNING])) == ["epoch 1"]
+
+
+class _Logs:
+    username = "a"
+
+    def __init__(self, state: str, *lines: str) -> None:
+        self.state, self.lines = state, lines
+
+    def status(self, *_: object) -> tuple[str, str]:
+        return self.state, ""
+
+    def stream_logs(self, *_: object) -> Iterator[LogLine]:
+        if self.state == "QUEUED":
+            pytest.fail("Kaggle holds this request for two minutes and then refuses it")
+        return iter([LogLine(i, "stdout", text, float(i)) for i, text in enumerate(self.lines)])
+
+
+def _logs(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kaggle: _Logs,
+    *words: str,
+    pushed: str = "2026-12-26T00:00:00+00:00",
+) -> int:
+    (project / "kgpu.toml").write_text("")
+    record = runs.RunRecord(
+        run_id="20261226-000000-aaaa", notebook="a/kgpu-b", version=3, entry="train.py", args=[], gpu=True,
+        launch="python", nproc=1, launch_reason="", time_limit_s=1, bundle_sha256="", bundle_files={},
+        history=[{"at": pushed, "what": "pushed"}],
+    )  # fmt: skip
+    runs.RunStore(project, Settings()).save(record)
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(cli, "_connect", lambda rep: kaggle)
+    return cli.main(["logs", "1", *words])
+
+
+SAMPLE = 'KGPU {"v":1,"type":"sample","t":1.0,"gpus":[]}'
+METRIC = 'KGPU {"v":1,"type":"metric","t":2.0,"step":7,"values":{"loss":0.5}}'
+
+
+@pytest.mark.parametrize("words", [(), ("--plain",)])
+def test_logs_show_the_program_and_not_kgpus_own_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], words: tuple[str, ...]
+) -> None:
+    kaggle = _Logs("RUNNING", SAMPLE, "Requirement already satisfied: x", f"50%{SAMPLE}\n{SAMPLE}\nepoch 1", METRIC)
+    assert _logs(tmp_path, monkeypatch, kaggle, *words) == 0
+    out = capsys.readouterr()
+    assert out.out == "Requirement already satisfied: x\n50%\nepoch 1\n"
+    assert "metric step=7 loss=0.5" in out.err and "KGPU" not in out.err
+
+
+def test_logs_for_programs_leave_nothing_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _logs(tmp_path, monkeypatch, _Logs("RUNNING", SAMPLE, "epoch 1"), "--json") == 0
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [line["text"] for line in lines if line["kind"] == "log"] == [SAMPLE, "epoch 1"]
+
+
+def test_logs_of_a_run_that_waits_answer_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pushed = (datetime.now(UTC) - timedelta(minutes=34)).isoformat(timespec="seconds")
+    assert _logs(tmp_path, monkeypatch, _Logs("QUEUED"), pushed=pushed) == 0
+    said = capsys.readouterr().err
+    assert "run 1 has not started: it has been waiting for a machine for 34 min" in said and "kgpu attach 1" in said
+
+
+def test_logs_of_a_program_that_has_printed_nothing_yet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _logs(tmp_path, monkeypatch, _Logs("RUNNING", SAMPLE)) == 0
+    assert "run 1 has printed nothing so far" in capsys.readouterr().err

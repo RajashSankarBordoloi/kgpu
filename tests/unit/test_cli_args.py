@@ -253,3 +253,23 @@ def test_help_and_versions_without_the_network_libraries() -> None:
     names = "{'requests', 'urllib3', 'kagglesdk'}"
     code = f"import sys; from kgpu import cli, overview, runs; print(sorted({names} & set(sys.modules)))"
     assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.strip() == "[]"
+
+
+def test_run_remembers_which_results_to_fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kgpu import runs
+
+    kept: list[object] = []
+
+    def submit(_kaggle: object, store: runs.RunStore, *_: object) -> object:
+        kept.append(store.fetch)
+        raise RuntimeError
+
+    (tmp_path / "train.py").write_text("print(1)")
+    (tmp_path / "kgpu.toml").write_text('exclude = ["*.log"]')  # read again by attach: not part of the command
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_connect", lambda rep: type("Login", (), {"username": "alice"})())
+    monkeypatch.setattr(runs, "stage", lambda _kaggle, prepared, *_: prepared)
+    monkeypatch.setattr(runs, "submit", submit)
+    for words in (["--exclude", "*.pt,*.bin", "--detach"], ["--detach"]):
+        cli.main(["run", "train.py", "--gpus", "0", "--plain", *words])
+    assert kept == [{"exclude": ["*.pt", "*.bin"]}, {}]

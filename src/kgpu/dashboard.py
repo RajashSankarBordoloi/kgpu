@@ -142,6 +142,14 @@ def track(diagnoser: Diagnoser, event: Event) -> None:
         diagnoser.running = False
 
 
+def metric_words(d: dict[str, Any]) -> str:
+    """What the program gave to kgpu.log()."""
+    values = " ".join(f"{k}={v:.4g}" for k, v in (d.get("values") or {}).items())
+    whose = f"[{d['experiment']}] " if d.get("experiment") else ""
+    step = "" if d.get("step") is None else f"step={d['step']} "
+    return f"metric {whose}{step}{values}"
+
+
 def limit_warnings(progress: Progress, sweep: SweepStatus) -> list[str]:
     own = progress.limit_warning()
     return [*([own] if own else []), *sweep.limit_warnings()]
@@ -294,10 +302,7 @@ class PlainReporter:
             for found in self._diagnoser.new(d):
                 (self.warn if found.level == "warn" else self.info)(found.message)
         elif event.type == EventType.METRIC:
-            values = " ".join(f"{k}={v:.4g}" for k, v in (d.get("values") or {}).items())
-            whose = f"[{d['experiment']}] " if d.get("experiment") else ""
-            step = "" if d.get("step") is None else f"step={d['step']} "
-            self.info(f"metric {whose}{step}{values}")
+            self.info(metric_words(d))
         elif event.type == EventType.DEADLINE:
             self.warn(deadline_words(d))
         elif event.type == EventType.ERROR:

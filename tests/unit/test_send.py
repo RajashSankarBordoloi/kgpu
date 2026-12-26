@@ -134,3 +134,25 @@ def test_the_start_line() -> None:
     assert sending(["train.py"], 900) == "1 file, 900 bytes, privately"
     many = [*(f"lit/{i}.md" for i in range(9)), "src/a.py", "src/b.py", "docs/x", "tests/t.py", "train.py"]
     assert sending(many, 392_000) == "14 files, 392 KB, privately (lit/ 9, src/ 2, docs/ 1, ...)"
+
+
+def test_files_that_git_ignores_are_named_when_a_pattern_finds_nothing_else(project: Path) -> None:
+    if not (project / ".git").exists():
+        assert _sent(project, "lib/*.npz") == {"lib/big.npz"}  # nothing is ignored
+        return
+    for entry, name in (("lib/*.npz", "lib/big.npz"), ("vendor/tool/*.py", "vendor/tool/core.py")):
+        with pytest.raises(UsageError, match="git ignores") as caught:
+            collect_files(project, send=("train.py", entry))
+        assert name in caught.value.message and "one by one" in caught.value.hint
+        assert _sent(project, name) == {name}  # what the hint says works
+    (project / "tables").mkdir()
+    for name in ("a", "b"):
+        (project / f"tables/{name}.npz").write_text("x")
+    with pytest.raises(UsageError, match=r"ignores: tables/a\.npz, tables/b\.npz\.$"):  # each one once
+        collect_files(project, send=("tables/*.npz",))
+    for i in range(5):
+        (project / f"lib/more{i}.npz").write_text("x")
+    with pytest.raises(UsageError, match=r"lib/big\.npz, lib/more0\.npz, lib/more1\.npz and 3 more"):
+        collect_files(project, send=("lib/*.npz",))
+    with pytest.raises(UsageError, match="matches no file"):  # credentials are not offered
+        collect_files(project, send=("vendor/.e*",))

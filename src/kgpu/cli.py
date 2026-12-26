@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from kgpu import __version__, parser, style
 from kgpu.config import Settings, default_warn_margin, load_settings, parse_duration
-from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter
+from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter, metric_words
 from kgpu.errors import EXIT_DETACHED, EXIT_NO_GPU, KgpuError, QuotaError, UsageError
 from kgpu.kaggle_types import TERMINAL_STATES
 from kgpu.known_errors import advice
@@ -60,12 +60,14 @@ def _connect(rep: Reporter) -> Kaggle:
 
 def _project(args: argparse.Namespace, overrides: dict[str, Any] | None = None) -> tuple[Path, Settings]:
     root = find_project_root(Path.cwd())
-    overrides = dict(overrides or {})
-    for key in ("pull", "exclude"):  # --pull / --exclude: comma-separated glob patterns, repeatable
-        given = getattr(args, key, None)
-        if given:
-            overrides[key] = [p.strip() for chunk in given for p in chunk.split(",") if p.strip()]
-    return root, load_settings(root, overrides)
+    return root, load_settings(root, {**(overrides or {}), **_fetch(args)})
+
+
+def _fetch(args: argparse.Namespace) -> dict[str, list[str]]:
+    """What the command says about the results to download: --pull and --exclude, comma-separated and repeatable."""
+    given = {key: getattr(args, key, None) or [] for key in ("pull", "exclude")}
+    return {key: [p.strip() for chunk in chunks for p in chunk.split(",") if p.strip()]
+            for key, chunks in given.items() if chunks}  # fmt: skip
 
 
 def _add_output_options(sp: argparse.ArgumentParser) -> None:
@@ -511,7 +513,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         runs.check_quota(kaggle, prepared, settings)  # before any upload: a refused run should not upload
     prepared = runs.stage(kaggle, prepared, settings, rep.info)
     store = runs.RunStore(root, settings)
-    store.command = args.typed
+    store.command, store.fetch = args.typed, _fetch(args)
     first = prepared.plan.gpu and not store.all()
     record = runs.submit(kaggle, store, prepared, settings)
     _show_start(rep, store, prepared, record, settings, installs, noticed)
@@ -562,7 +564,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     rep.busy(f"packing {root}")
     kaggle = _connect(rep)
     store = runs.RunStore(root, settings)
-    store.command = args.typed
+    store.command, store.fetch = args.typed, _fetch(args)
     earlier: list[Any] = []
     if args.rest:
         earlier = _sweep_to_continue(kaggle, store)
@@ -797,9 +799,15 @@ def cmd_attach(args: argparse.Namespace) -> int:
     record = store.find(args.run)
     kaggle = _connect(rep)
     record = runs.latest_link(kaggle, store, record)
-    rep.info(
-        f"attaching to run {store.number(record.run_id)} ({record.notebook} v{record.version}){_chain_words(record)}"
-    )
+    number = store.number(record.run_id)
+    rep.info(f"attaching to run {number} ({record.notebook} v{record.version}){_chain_words(record)}")
+    if record.fetch and not _fetch(args):  # attach has the last word, if it says anything about the results
+        pull, exclude = (tuple(record.fetch.get(key, getattr(settings, key))) for key in ("pull", "exclude"))
+        settings = replace(settings, pull=pull, exclude=exclude)
+        verbs = {"pull": "downloads only", "exclude": "leaves out"}
+        said = " and ".join(f"{verbs[key]} {', '.join(patterns)}" for key, patterns in record.fetch.items())
+        rep.info(f"{said}, as given to kgpu {'sweep' if record.launch == 'sweep' else 'run'}; "
+                 f"kgpu pull {number} fetches everything")  # fmt: skip
     if record.launch == "sweep":
         path = root / "sweep.toml"
         spec = read_sweep_file(path).result if path.is_file() else None
@@ -919,6 +927,8 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def _status(store: RunStore, record: RunRecord) -> dict[str, Any]:
+    from kgpu.runs import waited_s
+
     handoff = record.handoff or {}
     retried = record.gpu_attempt > 1 or record.no_gpu
     return {
@@ -935,26 +945,47 @@ def _status(store: RunStore, record: RunRecord) -> dict[str, Any]:
         "exit_code": record.exit_code,
         "notebook": f"{record.ref.url} (version {record.version})",
         "session": record.session_id,
+        "waited_s": None if (waited := waited_s(record)) is None else round(waited),
         "launch": record.launch_reason,
         "outputs": record.outputs_dir,
     }
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
+    """What the program printed. kgpu's own data (GPU readings every 2 s) is for programs: with --json."""
     from kgpu import runs
+    from kgpu.events import read_line
 
     rep = _reporter(args)
     root, settings = _project(args)
     store = runs.RunStore(root, settings)
     record = store.find(args.run)
-    kaggle = _connect(rep)
-    empty = True
+    kaggle, number = _connect(rep), store.number(record.run_id)
+    if not record.finished and runs.refresh_state(kaggle, store, record).state == "QUEUED":
+        # there is no log yet, and Kaggle answers a request for one only after two minutes
+        waited = f" for {duration(seconds)}" if (seconds := runs.waited_s(record)) else ""
+        rep.info(f"run {number} has not started: it has been waiting for a machine{waited} (waiting is free); "
+                 f"kgpu attach {number} follows it")  # fmt: skip
+        return 0
+    empty, silent = True, True
     for line in kaggle.stream_logs(record.ref, record.version):
-        rep.line(line)
         empty = False
+        if isinstance(rep, JsonReporter):
+            rep.line(line)
+            silent = False
+            continue
+        for text in line.text.split("\n"):
+            printed, event = read_line(text)
+            if event is None or printed:
+                rep.line(replace(line, text=printed))
+            if event is not None and event.type == EventType.METRIC:
+                rep.info(metric_words(event.data))
+            silent = silent and event is not None and not printed and event.type != EventType.METRIC
     if empty:
         state = runs.refresh_state(kaggle, store, record).state
-        rep.info(f"run {store.number(record.run_id)} has no log ({state})")
+        rep.info(f"run {number} has no log ({state})")
+    elif silent:
+        rep.info(f"run {number} has printed nothing so far")
     return 0
 
 

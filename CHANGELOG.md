@@ -6,6 +6,25 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `kgpu runs` says how long a run has been waiting for a machine, and `kgpu runs 12` also what your last runs waited.
+
+### Changed
+
+- `kgpu logs` shows what your program printed and the values it gave to `kgpu.log()`, without the GPU readings that kgpu
+  adds every two seconds. With `--json` everything is there, as before.
+
+### Fixed
+
+- `--pull` and `--exclude` given to a run with `--detach` were forgotten: `kgpu attach` downloaded everything. It now
+  follows them and says so. What you give to `kgpu attach` itself comes first.
+- `kgpu logs` for a run that was still waiting for a machine said nothing for two minutes. It now says so at once.
+- "One GPU is idle" also appeared when two programs, one on each GPU, ended at different times. The advice is now only
+  given when the second GPU was never used.
+- A pattern in `send` that finds only files that git ignores was answered with "matches no file". The message now names
+  the files and says how to send them.
+
 ## [0.9.1] - 2026-12-24
 
 ### Fixed

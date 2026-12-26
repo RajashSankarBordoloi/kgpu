@@ -19,10 +19,10 @@ import re
 import subprocess
 import tomllib
 import zipfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from kgpu.errors import UsageError
@@ -126,6 +126,36 @@ def _git_files(root: Path) -> list[str] | None:
     return files
 
 
+def ignored_files(root: Path) -> Iterator[str]:
+    """Files git ignores, without those kgpu never sends anyway (environments, caches, credentials)."""
+    if not (root / ".git").exists():
+        return
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+            cwd=root,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    items = out.decode("utf-8", "replace").split("\0")
+    folders_named = {item for item in items if item.endswith("/")}
+    for item in items:  # git can name a folder and also the files in it
+        if any(f"{parent.as_posix()}/" in folders_named for parent in PurePosixPath(item).parents):
+            continue
+        if not item or excluded(f"{item}x" if item.endswith("/") else item):
+            continue
+        if not item.endswith("/"):
+            yield item
+            continue
+        for folder, folders, names in os.walk(root / item):  # git names a fully ignored folder, not its files
+            base = Path(folder).relative_to(root).as_posix()
+            folders[:] = sorted(d for d in folders if not excluded(f"{base}/{d}/x"))
+            yield from (f"{base}/{name}" for name in sorted(names) if not excluded(f"{base}/{name}"))
+
+
 def _walk(root: Path, base: str = "", keep: Callable[[str], bool] = lambda rel: True) -> list[str]:
     """Files below root/base, without caches, environments and credentials. A folder listed on purpose may itself have
     such a name (outputs/3-train): only what is inside it is judged."""
@@ -159,6 +189,7 @@ def matches(name: str, pattern: str) -> bool:
 
 
 _WILD = re.compile(r"[*?\[]")
+IGNORED_SHOWN = 3  # files named in a message
 SEND_HINT = 'Paths start at the project folder, as in send = ["src", "configs/*.yaml", "!notes"]. See: kgpu files'
 
 
@@ -237,9 +268,20 @@ def _choose(root: Path, send: tuple[str, ...]) -> set[str]:
         else:
             found = _in_folder(root, path, listed) if (root / path).is_dir() else []
         if not found:
-            raise UsageError(f"send in kgpu.toml: {text!r} matches no file.", SEND_HINT)
+            ignored = [f for f in ignored_files(root) if hit(f)] if _is_pattern(root, path) else []
+            raise _only_ignored(text, ignored) if ignored else UsageError(
+                f"send in kgpu.toml: {text!r} matches no file.", SEND_HINT)  # fmt: skip
         files.update(f for f in found if stays(f))
     return files
+
+
+def _only_ignored(text: str, files: list[str]) -> UsageError:
+    """A pattern never picks up what git ignores: that is often private, or too big. A name does, being no accident."""
+    more = f" and {len(files) - IGNORED_SHOWN} more" if len(files) > IGNORED_SHOWN else ""
+    return UsageError(
+        f"send in kgpu.toml: {text!r} matches only files that git ignores: {', '.join(files[:IGNORED_SHOWN])}{more}.",
+        f'Name them one by one, such as "{files[0]}", or name their folder if git ignores all of it.',
+    )
 
 
 def collect_files(

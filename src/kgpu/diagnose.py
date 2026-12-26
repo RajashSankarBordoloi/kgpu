@@ -2,7 +2,9 @@
 
 Each rule is a condition that must hold without a break for a while, timed by the samples' own clock (so the
 sampling interval does not matter). The effects behind them were measured on Kaggle's 2x T4:
-- one GPU busy, the other idle: the code runs one process; DDP on both GPUs trained about 1.8x faster;
+- one GPU busy, the other never used: the code runs one process; DDP on both GPUs trained about 1.8x faster. A GPU that
+  was busy before has only finished its part, as with one program on each GPU: in 6 of 9 recorded runs with an idle
+  GPU it was so, always before the 10 s were over;
 - both GPUs idle while the program runs: the model or data never reached the GPU;
 - low GPU use with the 4 CPUs saturated: the input pipeline is the limit (CPU image decoding topped out at about
   547 images/s, below what two T4s consume on ResNet-50);
@@ -71,6 +73,7 @@ class Diagnoser:
         self.mem_total: dict[int, float] = {}  # GPU index -> MiB, from the session event
         self.sweep = False  # an idle GPU is then one without an experiment left, not a program that uses only one
         self.running = False  # between the program's start and its end: idle GPUs before that are expected
+        self.used: set[int] = set()  # the GPUs that have been busy at least once
         self._since: dict[str, float] = {}  # key -> sample time the condition started holding
         self._messages: dict[str, str] = {}
         self._reported: set[str] = set()
@@ -133,7 +136,9 @@ class Diagnoser:
             return found
         if self.running and not sample.get("usage"):  # the last sample with counts comes after the program's end
             self._busiest.append(max(utils))
-        if not self.sweep and len(utils) == 2 and max(utils) >= BUSY_UTIL and min(utils) <= IDLE_UTIL:
+        self.used.update(i for i, util in enumerate(utils) if util >= BUSY_UTIL)
+        one_idle = len(utils) == 2 and max(utils) >= BUSY_UTIL and min(utils) <= IDLE_UTIL
+        if one_idle and len(self.used) == 1 and not self.sweep:
             found["one_gpu_idle"] = (
                 "One GPU is idle: the program uses a single GPU. To use both, train with DistributedDataParallel, "
                 "or split the work into experiments for kgpu sweep"

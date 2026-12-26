@@ -317,6 +317,8 @@ def lasting_advice(log: str) -> list[str]:
             if found.level == "warn":
                 held[found.key] = held.get(found.key, 0) + 1
                 texts[found.key] = found.message
+    if len(diagnoser.used) > 1:  # the second GPU got its work later
+        held.pop("one_gpu_idle", None)
     counted = {"slow_format"}  # known only from the counts at the end
     return [texts[key] for key in held if key in counted or held[key] >= LASTING * max(1, samples)]
 

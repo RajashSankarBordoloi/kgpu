@@ -36,7 +36,7 @@ kgpu attach --plain                                   # follow it; when it is ov
 - Use `--detach` for GPU runs. A run can wait in Kaggle's queue for minutes or hours, and following it blocks. Waiting
   in the queue costs nothing. Check `kgpu runs 12 --json` (with the run's own number) now and then, not every few seconds.
 - When `state` is `COMPLETE` or `ERROR`, run `kgpu attach --plain` once: it downloads the outputs to
-  `outputs/<number>-<script>/` and prints how the run ended, the GPU hours used and, if it failed, the cause. `kgpu logs` prints the whole log again.
+  `outputs/<number>-<script>/` and prints how the run ended, the GPU hours used and, if it failed, the cause. `kgpu logs` prints the program's output again.
 - `kgpu runs` lists all runs with their number, result and cost; `kgpu runs 12` shows one, with the cause if it failed.
 - Every command takes `--json` (one JSON object per line) or `--plain`.
 
@@ -82,6 +82,9 @@ kgpu sweep --rest --time 1h --detach --plain          # only those that failed, 
   with torchrun by itself. In a sweep each experiment has one GPU.
 - **Report progress** with `kgpu.log(step=step, total_steps=total, loss=loss)` after `import kgpu`. kgpu then shows the
   time left. The import works on the user's computer too.
+  It also works in a Python that the script starts itself, such as an older one made with uv, if that program gets the
+  script's environment variables. kgpu reads the values from the job's output: if you send the program's output to a
+  file, print its lines that start with `KGPU ` too. Of several programs at once, let only the longest report steps.
 - **What is sent:** the project folder except what git ignores (at most 200 MB), to a private notebook. Run `kgpu files`
   before the first run: it lists this without sending anything. If private notes or large files are among them, ask the
   user and set `send` in `kgpu.toml`, e.g. `send = ["src", "configs"]` or `send = ["!notes"]`.

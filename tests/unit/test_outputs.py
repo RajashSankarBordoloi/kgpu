@@ -6,10 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from kgpu import runs
+from kgpu import cli, runs
 from kgpu.config import Settings
 from kgpu.job import bootstrap
-from kgpu.kaggle_client import KernelRef
+from kgpu.kaggle_types import KernelRef, LogLine
 
 FILES = {
     "kgpu_manifest.json": b"{}",
@@ -199,7 +199,7 @@ def test_queue_time_counts_from_the_push() -> None:
             return next(states), ""
 
     pushed = (datetime.now(UTC) - timedelta(minutes=40)).isoformat(timespec="seconds")
-    record = SimpleNamespace(ref=None, version=1, history=[{"at": pushed, "what": "pushed"}])
+    record = SimpleNamespace(ref=None, version=1, state="QUEUED", history=[{"at": pushed, "what": "pushed"}])
     notices: list[float] = []
     runs.wait_while_queued(FakeKaggle(), record, notices.append, clock=lambda: 0.0, sleep=lambda _s: None)  # type: ignore[arg-type]
     assert len(notices) == 1 and 39 * 60 <= notices[0] <= 41 * 60  # re-attached after 40 min: says 40, not 0
@@ -240,3 +240,51 @@ def test_normal_run_does_not_map_nested_names_to_project_files(tmp_path: Path) -
 def test_pull_patterns_apply_inside_experiment_folders() -> None:
     assert runs.wanted("experiments/a/model.pt", ("*.pt",), ())
     assert not runs.wanted("experiments/a/log.txt", ("*.pt",), ())
+
+
+class Ended(FakeKaggle):
+    """A detached run that is over when `kgpu attach` comes for its results."""
+
+    username = "alice"
+
+    def status(self, *_: object) -> tuple[str, str]:
+        return "COMPLETE", ""
+
+    def stream_logs(self, *_: object) -> object:
+        return iter([LogLine(0, "stdout", 'KGPU {"v":1,"type":"done","t":1,"exit":0}', 1.0)])
+
+
+@pytest.mark.parametrize(
+    ("typed", "left_out"),
+    [
+        ([], {"samples/a.png"}),  # as given to `kgpu run`
+        (["--exclude", "*.pt"], {"model.pt", "checkpoints/ckpt-000000010.pt"}),  # attach has a choice of its own
+        (["--pull", "*"], set()),
+    ],
+)
+def test_attach_fetches_what_run_was_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], typed: list[str],
+    left_out: set[str],
+) -> None:  # fmt: skip
+    (tmp_path / "kgpu.toml").write_text("")
+    monkeypatch.chdir(tmp_path)
+    kaggle = Ended()
+    monkeypatch.setattr(cli, "_connect", lambda rep: kaggle)
+    store, record, _settings = _setup(tmp_path)
+    record.note("pushed", version=1, fetch={"exclude": ["*.png"]})
+    store.save(record)
+    assert cli.main(["attach", "--plain", *typed]) == 0
+    results = tmp_path / "outputs" / "1-train"
+    here = {f.relative_to(results).as_posix() for f in results.rglob("*") if f.is_file()}
+    assert {"model.pt", "checkpoints/ckpt-000000010.pt", "samples/a.png"} - here == left_out
+    said = "leaves out *.png, as given to kgpu run; kgpu pull 1 fetches everything"
+    assert (said in capsys.readouterr().err) == (not typed)
+
+
+def test_the_choice_goes_on_to_a_run_that_the_job_starts_itself(tmp_path: Path) -> None:
+    store, record, _settings = _setup(tmp_path)
+    record.note("pushed", version=1, command="kgpu run train.py", fetch={"pull": ["out/*"]})
+    record.successor, record.handoff = "r2", {"version": 2, "index": 2, "t": 1.0}
+    child = store.add_successor(record)
+    assert child.fetch == {"pull": ["out/*"]}
+    assert child.history[0]["at"] == "1970-01-01T00:00:01+00:00"  # when the job pushed it, not when kgpu read that

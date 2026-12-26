@@ -143,6 +143,12 @@ class RunRecord:
         return next((h["command"] for h in self.history if h.get("command")), None)
 
     @property
+    def fetch(self) -> dict[str, list[str]]:
+        """What its command said about the results to download (--pull, --exclude), for `kgpu attach`. In the history
+        for the same reason as the command."""
+        return next((h["fetch"] for h in self.history if h.get("fetch")), {})
+
+    @property
     def finished(self) -> bool:
         return self.state in TERMINAL_STATES
 
@@ -191,6 +197,7 @@ class RunStore:
     def __init__(self, root: Path, settings: Settings) -> None:
         self.root = root
         self.command: str | None = None  # the kgpu command that is running, kept in the runs it starts
+        self.fetch: dict[str, list[str]] = {}  # its --pull and --exclude, kept there too
         self.dir = root / settings.state_dir / "runs"
         self.outputs = root / settings.outputs_dir
         self._numbers = Numbers(root / settings.state_dir / "numbers", self.outputs)
@@ -310,8 +317,11 @@ class RunStore:
             output_bytes=None,
             history=[],
         )
-        more = {"retry_of": parent.run_id} if retry else {}
+        more: dict[str, Any] = {"retry_of": parent.run_id} if retry else {}
         more |= {"command": parent.command} if parent.command else {}
+        more |= {"fetch": parent.fetch} if parent.fetch else {}
+        if isinstance(pushed := parent.handoff.get("t"), int | float):  # the job's time: this can be hours later
+            more["at"] = _iso(pushed)
         child.note("pushed", version=child.version, by_run=parent.run_id, **more)
         self.save(child)
         return child
@@ -679,7 +689,8 @@ def submit(
         gpu_retries=int(retry.get("max", 0)),
         smoke=(prepared.config.get("env") or {}).get(Env.SMOKE) == "1",
     )
-    record.note("pushed", version=version, **({"command": store.command} if store.command else {}))
+    asked = {"command": store.command, "fetch": store.fetch}
+    record.note("pushed", version=version, **{name: value for name, value in asked.items() if value})
     try:
         store.save(record)
     except OSError as exc:  # it runs, and without a record no kgpu command could find it again
@@ -742,6 +753,16 @@ def _apply_event(record: RunRecord, event: Event) -> bool:
     return False
 
 
+def waited_s(record: RunRecord, now: datetime | None = None) -> float | None:
+    """How long the run waited for a machine, or has been waiting until now. None if that is not known here."""
+    pushed = next((h["at"] for h in record.history if h.get("what") == "pushed"), None)
+    began = next((h["at"] for h in record.history if h.get("what") == "session"), None)
+    if pushed is None or (began is None and record.state not in ("PUSHED", "QUEUED")):
+        return None
+    until = datetime.fromisoformat(began) if began else now or datetime.now(UTC)
+    return max(0.0, (until - datetime.fromisoformat(pushed)).total_seconds())
+
+
 def wait_while_queued(
     kaggle: Kaggle,
     record: RunRecord,
@@ -754,9 +775,7 @@ def wait_while_queued(
     """Return once Kaggle no longer reports the run as QUEUED; on_wait(seconds queued) now and then meanwhile.
     Queue time counts from the push, so re-attaching later reports the whole wait."""
     sleep = sleep or time.sleep  # looked up per call, not bound at import
-    pushed = next((h["at"] for h in record.history if h.get("what") == "pushed"), None)
-    already = max(0.0, (datetime.now(UTC) - datetime.fromisoformat(pushed)).total_seconds()) if pushed else 0.0
-    start = clock() - already
+    start = clock() - (waited_s(record) or 0.0)
     next_notice = QUEUE_FIRST_NOTICE_S
     while _state(kaggle, record, patience or Patience()) == "QUEUED":
         waited = clock() - start

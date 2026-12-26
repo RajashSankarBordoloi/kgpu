@@ -56,7 +56,8 @@ send = [".", "vendor/tool"]               # everything, and a folder that git ig
 ```
 
 - A folder that git ignores goes along whole when you name it. In other folders, ignored files stay out unless you name
-  them: `"src/table.npz"`.
+  them: `"src/table.npz"`. A pattern such as `"src/*.npz"` never picks up ignored files; kgpu names them if it finds
+  nothing else.
 - The script you start and `requirements.txt` always go along. If your script seems to use a file that your choice leaves
   out, kgpu tells you before the run.
 - An entry that matches nothing stops the run, so a slip cannot send what was meant to stay.
@@ -107,7 +108,8 @@ it, kgpu asks instead of passing it on.
    session without its GPUs, the run stops at once and queues itself again (setting `gpu_retries`, default 2) instead
    of running on CPU.
 4. **Downloads the outputs** to a folder with the run's number and the script's name, such as `outputs/12-train/`.
-   The log and kgpu's own files are in its `_kgpu/` folder.
+   The log and kgpu's own files are in its `_kgpu/` folder. `--pull "out/*"` or `--exclude "*.pt"` chooses which files
+   to download, also when you leave the run with `--detach` and `kgpu attach` fetches them later.
 
 Each run of a project has a number: 1, 2, 3. `kgpu runs` shows them all, with their settings, result and cost.
 `kgpu runs 12` shows one: why it failed, how busy the GPUs were, and which files changed since the run before. The

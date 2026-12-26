@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -210,3 +210,41 @@ def test_the_gpus_are_judged_while_the_program_runs() -> None:
     installing = [sample(0.0)] * 5
     log = "\n".join([*installing, _event("start", cmd=["python", "x.py"]), sample(90.0), sample(100.0)])
     assert "95% busy" in dict(overview.gpu_use(log))["GPU 0"]
+
+
+def _waited(minutes: float) -> list[dict[str, Any]]:
+    began = datetime.fromisoformat("2026-12-22T12:00:00+00:00") + timedelta(minutes=minutes)
+    return [
+        {"at": "2026-12-22T12:00:00+00:00", "what": "pushed"},
+        {"at": began.isoformat(), "what": "session"},
+        {"what": "done", "seconds": 200},
+    ]
+
+
+def test_a_waiting_run_says_for_how_long_and_what_was_usual(store: runs.RunStore) -> None:
+    pushed = [{"at": "2026-12-23T17:26:00+00:00", "what": "pushed"}]
+    waiting: dict[str, Any] = dict(state="QUEUED", exit_code=None, session_id=None, session_s=None, history=pushed)
+    alone = _add(store, IDS[25], **waiting)
+    assert "34 min so far, free" in _text(overview.details(store, alone, style.SYMBOLS, NOW))
+    assert "waited" not in _text(overview.details(store, alone, style.SYMBOLS, NOW))  # nothing to compare with
+    for i, minutes in enumerate((300, 20, 24, 59, 34, 107)):  # the newest five count
+        _add(store, IDS[i], history=_waited(minutes))
+    _add(store, IDS[10], gpu=False, history=_waited(0.1))  # a CPU machine comes at once: no help for a GPU run
+    text = _text(overview.details(store, alone, style.SYMBOLS, NOW))
+    assert "34 min so far, free; the last 5 GPU runs waited 20 min to 1 h 47 min" in text
+    row = _text(overview.table(store, store.all(), style.SYMBOLS, NOW, 80)).splitlines()[1]
+    assert "waiting for a machine  34 min" in row and len(row) < 80
+
+
+def test_a_run_that_waited_long_says_so_afterwards(store: runs.RunStore) -> None:
+    text = _text(overview.details(store, _add(store, IDS[0], history=_waited(34)), style.SYMBOLS, NOW))
+    assert "Waited" in text and "34 min for a machine" in text
+    assert "Waited" not in _text(overview.details(store, _add(store, IDS[1], history=_waited(0.2)), style.SYMBOLS, NOW))
+
+
+def test_a_wait_is_never_guessed(store: runs.RunStore) -> None:
+    """Running on Kaggle, but no command has read its log yet: when it started is not known here."""
+    pushed = [{"at": "2026-12-23T17:26:00+00:00", "what": "pushed"}]
+    running = _add(store, IDS[0], state="RUNNING", exit_code=None, session_id=None, history=pushed)
+    cancelled = _add(store, IDS[1], state="CANCEL_ACKNOWLEDGED", exit_code=None, session_id=None, history=pushed)
+    assert runs.waited_s(running, NOW) is None and runs.waited_s(cancelled, NOW) is None
