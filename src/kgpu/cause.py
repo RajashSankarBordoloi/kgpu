@@ -16,7 +16,10 @@ LAUNCHERS = ("ChildFailedError", "ProcessRaisedException", "ProcessExitedExcepti
 # The last of them is also what the user's own subprocess.run(..., check=True) raises. The command says why.
 COMMAND = "CalledProcessError"
 _SAID = re.compile(r"\s*(?:\S+: )?(?:ERROR|Error|error|fatal)(?: \S+)?: (.+)")
-_EMPTY = ("pip's dependency resolver", "subprocess-exited-with-error", "metadata-generation-failed")  # say nothing
+_EMPTY = (  # say nothing
+    "pip's dependency resolver", "subprocess-exited-with-error", "metadata-generation-failed", "failed-wheel-build",
+)  # fmt: skip
+ABOVE = " (see the log above)"  # in the job's own message when installing packages failed
 _RUN = re.compile(r"Command (.+) (?:returned non-zero exit status|died with) (.+?)\.?$")
 _NEAR = 40  # lines before the traceback in which the command's own error is looked for
 _STREAM = re.compile(r"\[(?:stdout|stderr)\] ")
@@ -92,12 +95,27 @@ def find(log: str, experiment: str | None = None) -> Cause | None:
     return best
 
 
-def _why_a_command_failed(before: list[str], message: str) -> str:
-    """What the command itself reported last, or else which command it was."""
-    for line in reversed(before):
+def of_start(message: str, log: str) -> str:
+    """Why the program never started, from the job's message. Where that only points to the log, with pip's reason."""
+    message = message.removeprefix("RuntimeError: ")
+    if ABOVE not in message:
+        return message
+    reason = _last_said(list(program_lines(log)))
+    return message.replace(ABOVE, f": {reason}" if reason else "")
+
+
+def _last_said(lines: list[str]) -> str:
+    for line in reversed(lines):
         said = _SAID.match(line)
         if said and not said[1].startswith(_EMPTY):
             return said[1].strip()
+    return ""
+
+
+def _why_a_command_failed(before: list[str], message: str) -> str:
+    """What the command itself reported last, or else which command it was."""
+    if said := _last_said(before):
+        return said
     run = _RUN.search(message)
     if run is None:
         return message.strip()

@@ -248,3 +248,40 @@ def test_a_wait_is_never_guessed(store: runs.RunStore) -> None:
     running = _add(store, IDS[0], state="RUNNING", exit_code=None, session_id=None, history=pushed)
     cancelled = _add(store, IDS[1], state="CANCEL_ACKNOWLEDGED", exit_code=None, session_id=None, history=pushed)
     assert runs.waited_s(running, NOW) is None and runs.waited_s(cancelled, NOW) is None
+
+
+PIP_FAILED = "RuntimeError: pip install of requirements.txt failed (see the log above)"
+
+
+@pytest.mark.parametrize(
+    ("message", "log", "said"),
+    [
+        (
+            PIP_FAILED,
+            "[stderr] ERROR: Could not find a version that satisfies the requirement mplib==0.1.1\n"
+            "[stderr] ERROR: No matching distribution found for mplib==0.1.1\n",
+            "pip install of requirements.txt failed: No matching distribution found for mplib==0.1.1",
+        ),
+        (
+            PIP_FAILED,
+            "[stderr]   ERROR: Failed building wheel for labmaze\n[stderr] error: failed-wheel-build-for-install\n",
+            "pip install of requirements.txt failed: Failed building wheel for labmaze",
+        ),
+        (PIP_FAILED, "", "pip install of requirements.txt failed"),
+        ("FileNotFoundError: code archive x not found", "", "FileNotFoundError: code archive x not found"),
+    ],
+)
+@pytest.mark.parametrize("launch", ["python", "sweep"])
+def test_why_a_run_could_not_start(store: runs.RunStore, message: str, log: str, said: str, launch: str) -> None:
+    history = [{"at": "2026-12-22T12:00:00+00:00", "what": "pushed"}, {"what": "bootstrap_error", "message": message}]
+    record = _add(store, IDS[21], log, state="ERROR", exit_code=1, history=history, launch=launch,
+                  experiments=[{"name": "a"}] if launch == "sweep" else None)  # fmt: skip
+    lines = _text(overview.details(store, record, style.SYMBOLS, NOW)).splitlines()
+    assert [line.split(None, 1)[1] for line in lines if line.startswith("  Error")] == [said]
+
+
+def test_kaggles_own_reason_for_a_failed_run_is_shown(store: runs.RunStore) -> None:
+    record = _add(store, IDS[21], state="ERROR", exit_code=None, failure="Notebook exceeded its disk space")
+    assert "Notebook exceeded its disk space" in _text(overview.details(store, record, style.SYMBOLS, NOW))
+    fine = _add(store, IDS[22], METRICS)
+    assert "Error" not in _text(overview.details(store, fine, style.SYMBOLS, NOW))

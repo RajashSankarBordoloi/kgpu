@@ -13,10 +13,13 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import json
+import queue
 import random
+import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -24,7 +27,8 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from kgpu.auth import Credentials
-from kgpu.errors import GpuSlotsBusyError, KaggleRefusedError, NetworkError, UsageError
+from kgpu.errors import GpuSlotsBusyError, KaggleRefusedError, NetworkError, TooManyRequestsError, UsageError
+from kgpu.events import parse_event
 from kgpu.files import replace_file
 from kgpu.kaggle_types import TERMINAL_STATES, KernelRef, LogLine, OwnItem, PushSpec, Quota
 from kgpu.redact import redact
@@ -43,6 +47,8 @@ CONNECT_TIMEOUT_S = 15.0
 READ_TIMEOUT_S = 90.0
 LOG_WAIT_FOR_URL_S = 120  # server-side wait for a queued session's log URL (API caps it at 170 s)
 STREAM_READ_TIMEOUT_S = LOG_WAIT_FOR_URL_S + 60.0
+LOG_BEGINS_S = 20.0  # how long the log of a running job may take to arrive
+LOG_QUIET_S = 10.0  # a job reports every 2 s: after this long without a line there is no more
 RETRY_ATTEMPTS = 6
 RETRY_BASE_S = 1.0
 RETRY_CAP_S = 30.0
@@ -114,9 +120,25 @@ def _translate(exc: requests.HTTPError) -> KaggleRefusedError:
             "kgpu sends larger projects as a dataset automatically; please report this as a bug.",
         )
     if status == 429:
-        return KaggleRefusedError(f"Kaggle rate limit: {message}", "Wait a few minutes and try again.", status=429)
+        return TooManyRequestsError(
+            f"Kaggle rate limit: {message}", "Wait a few minutes and try again.", _retry_after(exc)
+        )
     headline, hint = _STATUS_HINTS.get(status, (f"Kaggle refused the request (HTTP {status}).", None))
     return KaggleRefusedError(f"{headline} Kaggle said: {message}", hint, status=status)
+
+
+def _retry_after(exc: requests.HTTPError) -> float | None:
+    """The Retry-After header in seconds. It can also be a date (RFC 9110); that form is left alone."""
+    said = exc.response.headers.get("Retry-After", "") if exc.response is not None else ""
+    return float(said) if said.isdecimal() else None
+
+
+def _server_time(resp: requests.Response) -> float:
+    """When Kaggle answered, by its own clock: this computer's can be minutes off."""
+    try:
+        return parsedate_to_datetime(resp.headers["Date"]).timestamp()
+    except (KeyError, ValueError):
+        return time.time()
 
 
 class _EmptyLogReply(Exception):
@@ -168,8 +190,9 @@ class Kaggle:
             try:
                 return fn()
             except requests.HTTPError as exc:
-                if retry and _is_transient(exc) and attempt + 1 < attempts:
-                    time.sleep(backoff_delay(attempt))
+                told = _retry_after(exc) or 0.0  # a longer wait than a retry's is for the caller to decide
+                if retry and _is_transient(exc) and attempt + 1 < attempts and told <= RETRY_CAP_S:
+                    time.sleep(max(told, backoff_delay(attempt)))
                     continue
                 raise _translate(exc) from None
             except (requests.ConnectionError, requests.Timeout) as exc:
@@ -407,8 +430,16 @@ class Kaggle:
             if isinstance(event, dict):
                 yield event
 
-    def stream_logs(self, ref: KernelRef, version: int, *, max_failures: int = 8) -> Iterator[LogLine]:
-        """Yield the session's log lines live, until the session's log ends.
+    def stream_logs(
+        self,
+        ref: KernelRef,
+        version: int,
+        *,
+        max_failures: int = 8,
+        on_open: Callable[[float], None] | None = None,
+    ) -> Iterator[LogLine]:
+        """Yield the session's log lines live, until the session's log ends. `on_open` gets the time on Kaggle's clock
+        whenever the log is opened.
 
         After a dropped connection the stream is reopened; Kaggle replays it from the start (stated in the
         official CLI's source, re-checked by kgpu's live tests), so lines already yielded are skipped by index.
@@ -419,6 +450,8 @@ class Kaggle:
         while True:
             try:
                 resp = self._call(lambda: self._open_log_stream(ref, version), retry=True)
+                if on_open is not None:
+                    on_open(_server_time(resp))
                 # The read timeout set when the stream was opened stays on its socket for every later read.
                 with contextlib.closing(resp):
                     for i, event in enumerate(self._events(resp)):
@@ -451,6 +484,39 @@ class Kaggle:
                     "The job keeps running on Kaggle. Re-attach with `kgpu attach RUN`.",
                 ) from error
             time.sleep(backoff_delay(failures))
+
+    def log_so_far(self, ref: KernelRef, version: int, *, quiet_s: float = LOG_QUIET_S) -> Iterator[LogLine]:
+        """What a running job has printed until now. Kaggle sends its log from the beginning and then goes on live,
+        without a mark in between. But kgpu's own lines carry the time: the first one from after the question is the
+        end. A job without such lines (it has only just begun, or hangs) ends when nothing comes for a while."""
+        got: queue.Queue[LogLine | Exception | None] = queue.Queue()
+        opened: list[float] = []
+
+        def read() -> None:
+            try:
+                for line in self.stream_logs(ref, version, on_open=opened.append):
+                    got.put(line)
+                got.put(None)
+            except Exception as exc:  # raised again below, where the caller sees it
+                got.put(exc)
+
+        # A read that waits for the next line cannot be interrupted: leave it behind, it ends with the command.
+        threading.Thread(target=read, daemon=True).start()
+        wait_s = max(quiet_s, LOG_BEGINS_S)
+        while True:
+            try:
+                line = got.get(timeout=wait_s)
+            except queue.Empty:
+                return
+            if line is None:
+                return
+            if isinstance(line, Exception):
+                raise line
+            yield line
+            wait_s = quiet_s
+            events = [event for text in line.text.split("\n") if (event := parse_event(text))]
+            if any(isinstance(t := event.data.get("t"), int | float) and t >= opened[0] for event in events):
+                return
 
     # -- outputs ----------------------------------------------------------------------------------------------
 

@@ -70,6 +70,17 @@ def outcome(record: RunRecord, log: str) -> Outcome:
     return Outcome(BAD, "failed" if record.exit_code is None else f"exit code {record.exit_code}")
 
 
+def why(record: RunRecord, log: str) -> str:
+    """Why a run failed, in one line: its program's error, or what kept the program from starting. "" if not known."""
+    result = outcome(record, log)
+    if result.mark != BAD or record.no_gpu:
+        return ""
+    if result.cause is not None:
+        return result.cause.text
+    messages = [str(h["message"]) for h in record.history if h.get("what") == "bootstrap_error" and h.get("message")]
+    return cause.of_start(messages[-1], log) if messages else record.failure
+
+
 def sweep_outcome(good: int, total: int) -> Outcome:
     return Outcome(OK if good == total else PARTLY if good else BAD, f"{good} of {total} worked")
 
@@ -208,7 +219,7 @@ def details(
         ("Took", ", ".join(t for t in (took, used) if t)),
         *_waiting(store, record, now),
         *gpu_use(log),
-        ("Error", "" if result.cause is None else result.cause.text),
+        ("Error", why(record, log)),
         ("Where", "" if result.cause is None else result.cause.place),
         *failed_experiments(record, log),
         ("Values", "   ".join(f"{k} {_number(v)}" for k, v in values(log)[:VALUES_SHOWN])),

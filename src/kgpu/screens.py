@@ -16,7 +16,7 @@ from kgpu.events import parse_event
 from kgpu.known_errors import advice
 from kgpu.launch import LaunchPlan
 from kgpu.numbering import KGPU_FOLDER
-from kgpu.overview import Outcome, cost, outcome, program_seconds, shown_path, values, what
+from kgpu.overview import Outcome, cost, outcome, program_seconds, shown_path, values, what, why
 from kgpu.progress import duration
 from kgpu.protocol import EventType
 from kgpu.runs import RunRecord, RunStore, smoke_verdict
@@ -219,7 +219,7 @@ def _why(record: RunRecord, result: Outcome, log: str, width: int | None) -> lis
                 else [[("  ", ""), (found.place, "")]]
             )
         return lines
-    said = next((str(h["message"]) for h in reversed(record.history) if h.get("message")), "") or record.failure
+    said = why(record, log)
     lines = [[(f"  {part}", "")] for part in _wrapped(said, width)] if said else []
     if record.exit_code in KILLED:
         lines.append([("  Often this means that the machine's memory (RAM) was full.", "")])

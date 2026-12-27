@@ -20,10 +20,11 @@ from typing import TYPE_CHECKING, Any
 from kgpu import __version__, parser, style
 from kgpu.config import Settings, default_warn_margin, load_settings, parse_duration
 from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter, metric_words
-from kgpu.errors import EXIT_DETACHED, EXIT_NO_GPU, KgpuError, QuotaError, UsageError
+from kgpu.errors import EXIT_DETACHED, EXIT_NO_GPU, KgpuError, QuotaError, TooManyRequestsError, UsageError
 from kgpu.kaggle_types import TERMINAL_STATES
 from kgpu.known_errors import advice
 from kgpu.packing import check_project_folder, find_project_root
+from kgpu.patience import Patience
 from kgpu.progress import duration
 from kgpu.protocol import EventType, JobPaths, chain_continues
 from kgpu.redact import redact
@@ -255,13 +256,17 @@ def _follow_to_end(
     rep.begin(number, queued=record.state in ("PUSHED", "QUEUED") and not record.session_id)
     ended = False
     try:
-        runs.follow(kaggle, store, record, rep.line, rep.event, rep.queued, rep.offline)
+        patience = Patience(rep.offline)
+        runs.follow(kaggle, store, record, rep.line, rep.event, rep.queued, patience)
         ended = True
         rep.busy("Kaggle is saving the files")
-        runs.wait_terminal(kaggle, store, record)
+        runs.wait_terminal(kaggle, store, record, patience)
         runs.record_quota_after(kaggle, store, record)
         rep.busy("downloading the results")
-        pulled = runs.pull(kaggle, store, record, root, settings, rep.busy)
+        # A download that the connection does not carry has been tried several times already.
+        pulled = patience.ask(
+            lambda: runs.pull(kaggle, store, record, root, settings, rep.busy), waits_for=(TooManyRequestsError,)
+        )
     except KeyboardInterrupt:
         if not ended:
             _say_goodbye(rep, store, record)
@@ -297,7 +302,7 @@ def _still_there(exc: KgpuError | OSError, number: int, ended: bool) -> KgpuErro
 
 def _report_end(rep: Reporter, store: RunStore, record: RunRecord, pulled: tuple[Path, int, int] | None) -> None:
     """The end of a run as one JSON object. The fields before 0.7.0 stay as they were."""
-    from kgpu import cause
+    from kgpu import cause, overview
 
     log = store.read_log(record.run_id)
     ended_well = record.state == "COMPLETE" and record.exit_code in (0, None)
@@ -308,7 +313,7 @@ def _report_end(rep: Reporter, store: RunStore, record: RunRecord, pulled: tuple
             "state": record.state,
             "exit_code": record.exit_code,
             "failure": record.failure or None,
-            "error": found.text if found else None,
+            "error": found.text if found else overview.why(record, log) or None,
             "error_at": found.place or None if found else None,
             "gpu_quota_used": _fmt_hours(record.gpu_time_s) if record.gpu_time_s else None,
             "outputs": f"{pulled[0]} ({pulled[1]} files; {pulled[2]} unchanged project files skipped)"
@@ -796,9 +801,10 @@ def cmd_attach(args: argparse.Namespace) -> int:
     rep = _reporter(args)
     root, settings = _project(args)
     store = runs.RunStore(root, settings)
-    record = store.find(args.run)
+    asked = store.find(args.run)
     kaggle = _connect(rep)
-    record = runs.latest_link(kaggle, store, record)
+    rep.busy(f"asking Kaggle about run {store.number(asked.run_id)}")
+    record = Patience(rep.offline).ask(lambda: runs.latest_link(kaggle, store, asked))
     number = store.number(record.run_id)
     rep.info(f"attaching to run {number} ({record.notebook} v{record.version}){_chain_words(record)}")
     if record.fetch and not _fetch(args):  # attach has the last word, if it says anything about the results
@@ -927,6 +933,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def _status(store: RunStore, record: RunRecord) -> dict[str, Any]:
+    from kgpu.overview import why
     from kgpu.runs import waited_s
 
     handoff = record.handoff or {}
@@ -942,6 +949,7 @@ def _status(store: RunStore, record: RunRecord) -> dict[str, Any]:
         "not_queued_again": handoff.get("reason") if handoff.get("retry") else None,
         "state": record.state,
         "failure": record.failure or None,
+        "error": why(record, store.read_log(record.run_id)) or None,
         "exit_code": record.exit_code,
         "notebook": f"{record.ref.url} (version {record.version})",
         "session": record.session_id,
@@ -952,7 +960,8 @@ def _status(store: RunStore, record: RunRecord) -> dict[str, Any]:
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
-    """What the program printed. kgpu's own data (GPU readings every 2 s) is for programs: with --json."""
+    """What the program has printed until now; `kgpu attach` is the command that goes on. kgpu's own data (GPU readings
+    every 2 s) is for programs: with --json."""
     from kgpu import runs
     from kgpu.events import read_line
 
@@ -967,25 +976,29 @@ def cmd_logs(args: argparse.Namespace) -> int:
         rep.info(f"run {number} has not started: it has been waiting for a machine{waited} (waiting is free); "
                  f"kgpu attach {number} follows it")  # fmt: skip
         return 0
-    empty, silent = True, True
-    for line in kaggle.stream_logs(record.ref, record.version):
+    empty, silent, going = True, True, not record.finished
+    for line in (kaggle.log_so_far if going else kaggle.stream_logs)(record.ref, record.version):
         empty = False
         if isinstance(rep, JsonReporter):
             rep.line(line)
             silent = False
-            continue
         for text in line.text.split("\n"):
             printed, event = read_line(text)
+            going = going and (event is None or event.type != EventType.DONE)
+            if isinstance(rep, JsonReporter):
+                continue
             if event is None or printed:
                 rep.line(replace(line, text=printed))
             if event is not None and event.type == EventType.METRIC:
                 rep.info(metric_words(event.data))
             silent = silent and event is not None and not printed and event.type != EventType.METRIC
-    if empty:
+    if empty and not going:
         state = runs.refresh_state(kaggle, store, record).state
         rep.info(f"run {number} has no log ({state})")
     elif silent:
         rep.info(f"run {number} has printed nothing so far")
+    if going:
+        rep.info(f"that is all until now; kgpu attach {number} follows the run")
     return 0
 
 

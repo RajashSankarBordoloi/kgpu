@@ -405,3 +405,63 @@ def test_a_redrawn_line_of_a_sweep_keeps_its_experiments_name() -> None:
     for text in ("[lr-1] 10%\r[x] 20%\r", "[lr-1] ", "[INFO] a\rb"):
         rep.line(LogLine(0, "stdout", text, 1.0))
     assert out.getvalue().splitlines()[-2:] == ["[lr-1] [x] 20%", "b"]
+
+
+def _values(*events: dict[str, object]) -> list[str]:
+    out = io.StringIO()
+    rep = PlainReporter(out, out)
+    rep.begin(7, queued=False)
+    for data in events:
+        event = parse_event("KGPU " + json.dumps({"v": 1, **data}))
+        assert event is not None
+        rep.event(event)
+    return [line for line in out.getvalue().splitlines() if "metric" in line or "kgpu logs" in line]
+
+
+def _step(i: int, every_s: float = 1.0, **more: object) -> dict[str, object]:
+    return {"type": "metric", "t": 1000.0 + i * every_s, "step": i, "values": {"loss": 0.5}, **more}
+
+
+def test_plain_output_is_not_filled_by_a_script_that_logs_every_step() -> None:
+    lines = _values(*(_step(i) for i in range(600)), {"type": "done", "t": 1600.0, "exit": 0, "seconds": 600.0})
+    steps = [int(line.split("step=")[1].split()[0]) for line in lines if "metric" in line]
+    assert steps == [*range(20), *range(49, 600, 30), 599]  # the last one in any case
+    assert [line for line in lines if "metric" not in line] == [
+        "kgpu: from here on a line of values every 30 s; kgpu logs 7 prints all of them"
+    ]
+
+
+def test_plain_output_shows_every_epoch_and_every_rare_value() -> None:
+    assert len(_values(*(_step(i, 5.0) for i in range(20)))) == 20
+    assert len(_values(*(_step(i, 31.0) for i in range(60)))) == 60  # and says nothing about left-out lines
+    rare = _step(100, values={"val_acc": 0.9})
+    assert any("val_acc=0.9" in line for line in _values(*(_step(i) for i in range(100)), rare))
+
+
+def test_a_value_held_back_is_shown_when_the_program_goes_quiet() -> None:
+    quiet = {"type": "sample", "t": 1080.0, "gpus": []}
+    assert "step=30 " in _values(*(_step(i) for i in range(31)), quiet)[-1]
+
+
+def test_an_experiment_ends_with_its_own_last_values() -> None:
+    both = [_step(i, experiment=name) for i in range(35) for name in ("a", "b")]
+    lines = _values(*both, {"type": "experiment_end", "t": 1035.0, "experiment": "a", "exit": 0, "seconds": 40.0})
+    assert "[a] step=34 " in lines[-1] and not any("[b] step=34 " in line for line in lines)
+
+
+def test_no_answer_from_kaggle_is_said_once_and_with_its_reason() -> None:
+    out = io.StringIO()
+    rep = PlainReporter(out, out)
+    for seconds, limited in ((0.0, False), (5.0, False), (9.0, True), (40.0, True), (None, True)):
+        rep.offline(seconds, limited)
+    said = out.getvalue().splitlines()
+    assert ["no connection" in said[0], "too many requests" in said[1], said[2:]] == [
+        True, True, ["kgpu: Kaggle answers again"]
+    ]  # fmt: skip
+    live = RichReporter()
+    live.busy = lambda doing: None  # type: ignore[method-assign]
+    live._busy = "Kaggle is saving the files"
+    live.offline(65.0, limited=True)
+    assert "Too many requests to Kaggle   1:05   nothing is lost; trying again" in render(live)
+    live.offline(None)
+    assert "Kaggle is saving the files" in render(live)

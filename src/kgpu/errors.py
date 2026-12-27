@@ -48,6 +48,14 @@ class KaggleRefusedError(KgpuError):
         self.status = status  # HTTP status, when the refusal came as one
 
 
+class TooManyRequestsError(KaggleRefusedError):
+    """Kaggle limits how often an account may ask, over all its programs, and refuses the rest for some minutes."""
+
+    def __init__(self, message: str, hint: str | None = None, retry_after_s: float | None = None) -> None:
+        super().__init__(message, hint, status=429)
+        self.retry_after_s = retry_after_s  # when Kaggle says how long to wait
+
+
 class GpuSlotsBusyError(KaggleRefusedError):
     """Kaggle already runs the account's maximum of GPU batch sessions (2); it refuses, it does not queue."""
 

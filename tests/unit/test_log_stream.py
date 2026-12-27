@@ -2,6 +2,7 @@
 
 import io
 import json
+import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,7 +15,7 @@ import requests
 from kgpu import cli, runs
 from kgpu.auth import Credentials
 from kgpu.config import Settings
-from kgpu.errors import NetworkError
+from kgpu.errors import NetworkError, TooManyRequestsError
 from kgpu.kaggle_client import Kaggle, KernelRef
 from kgpu.kaggle_types import LogLine
 
@@ -111,6 +112,8 @@ class _Logs:
             pytest.fail("Kaggle holds this request for two minutes and then refuses it")
         return iter([LogLine(i, "stdout", text, float(i)) for i, text in enumerate(self.lines)])
 
+    log_so_far = stream_logs
+
 
 def _logs(
     project: Path,
@@ -168,3 +171,103 @@ def test_logs_of_a_program_that_has_printed_nothing_yet(
 ) -> None:
     assert _logs(tmp_path, monkeypatch, _Logs("RUNNING", SAMPLE)) == 0
     assert "run 1 has printed nothing so far" in capsys.readouterr().err
+
+
+def _live(monkeypatch: pytest.MonkeyPatch, *texts: str | None) -> tuple[Kaggle, threading.Event]:
+    """A client whose run goes on: its log is opened at 100 s by Kaggle's clock, and None is where it stays silent."""
+    silent = threading.Event()
+
+    def stream(ref: KernelRef, version: int, *, on_open: Any = None, **_: Any) -> Iterator[LogLine]:
+        on_open(100.0)
+        for i, text in enumerate(texts):
+            if text is None:
+                silent.set()
+                threading.Event().wait()
+            yield LogLine(i, "stdout", str(text), None)
+
+    kaggle = Kaggle(Credentials("alice", "ACCESS_TOKEN", token="t"), sdk_client=SimpleNamespace())
+    monkeypatch.setattr(kaggle, "stream_logs", stream)
+    return kaggle, silent
+
+
+def _sample(t: float) -> str:
+    return f'KGPU {{"v":1,"type":"sample","t":{t},"gpus":[]}}'
+
+
+REF = KernelRef("alice", "kgpu-x")
+
+
+def test_the_log_so_far_ends_where_the_present_begins(monkeypatch: pytest.MonkeyPatch) -> None:
+    kaggle, _ = _live(monkeypatch, "a", _sample(98), "b", _sample(100.5), "printed after the question", None)
+    assert [line.text for line in kaggle.log_so_far(REF, 1)] == ["a", _sample(98), "b", _sample(100.5)]
+
+
+def test_the_log_so_far_of_a_silent_job_ends_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    kaggle, silent = _live(monkeypatch, "a", None)
+    assert [line.text for line in kaggle.log_so_far(REF, 1, quiet_s=0.05)] == ["a"] and silent.is_set()
+
+
+def test_an_error_while_reading_the_log_so_far_is_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    kaggle, _ = _live(monkeypatch)
+
+    def broken(*_: Any, **__: Any) -> Iterator[LogLine]:
+        yield LogLine(0, "stdout", "a", None)
+        raise NetworkError("Lost the live log connection.")
+
+    monkeypatch.setattr(kaggle, "stream_logs", broken)
+    lines = kaggle.log_so_far(REF, 1)
+    assert next(lines).text == "a"
+    with pytest.raises(NetworkError):
+        next(lines)
+
+
+def test_kaggles_clock_comes_from_its_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    kaggle = _kaggle(monkeypatch, [LOG], [RUNNING])
+    ask = kaggle._kernels.get_kernel_session_logs_stream
+
+    def dated(request: Any) -> requests.Response:
+        reply: requests.Response = ask(request)
+        reply.headers["Date"] = "Thu, 01 Jan 1970 00:01:40 GMT"
+        return reply
+
+    monkeypatch.setattr(kaggle._kernels, "get_kernel_session_logs_stream", dated)
+    opened: list[float] = []
+    assert len(list(kaggle.stream_logs(REF, 1, on_open=opened.append))) == 1 and opened == [100.0]
+
+
+def test_logs_of_a_running_job_say_how_to_follow_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _logs(tmp_path, monkeypatch, _Logs("RUNNING", "epoch 1")) == 0
+    assert "that is all until now; kgpu attach 1 follows the run" in capsys.readouterr().err
+    done = 'KGPU {"v":1,"type":"done","t":3.0,"exit":0,"seconds":2.0}'
+    assert _logs(tmp_path, monkeypatch, _Logs("RUNNING", "epoch 1", done)) == 0
+    assert "kgpu attach" not in capsys.readouterr().err
+    assert _logs(tmp_path, monkeypatch, _Logs("COMPLETE", "epoch 1")) == 0
+    assert "kgpu attach" not in capsys.readouterr().err
+
+
+def test_logs_of_a_job_that_has_only_just_begun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _logs(tmp_path, monkeypatch, _Logs("RUNNING")) == 0
+    assert "run 1 has printed nothing so far" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("header", "tries", "said"), [({"Retry-After": "120"}, 1, 120.0), ({}, 6, None)])
+def test_too_many_requests_is_an_error_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, header: dict[str, str], tries: int, said: float | None
+) -> None:
+    asked: list[int] = []
+
+    def refuse() -> None:
+        asked.append(1)
+        reply = _response("application/json", b'{"message": "Too many requests"}')
+        reply.status_code = 429
+        reply.headers.update(header)
+        reply.raise_for_status()
+
+    kaggle = _kaggle(monkeypatch, [LOG], [RUNNING])
+    with pytest.raises(TooManyRequestsError, match="Too many requests") as refused:
+        kaggle._call(refuse, retry=True)
+    assert len(asked) == tries and refused.value.retry_after_s == said and refused.value.exit_code == 5

@@ -6,6 +6,18 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `kgpu logs` for a run that is still going prints what is there and stops. To follow a run, use `kgpu attach`.
+- `--plain` shows the first 20 lines of the values you give to `kgpu.log()`, then a line every 30 seconds, and always the
+  last one. A script that logs every step filled the output with dozens of lines a minute. `kgpu logs` has all of them.
+- `kgpu runs 12` says why a run could not start, with pip's own reason when installing packages failed.
+
+### Fixed
+
+- `kgpu attach` and `kgpu run` gave up when Kaggle got too many requests from your account. They now wait and ask again,
+  for up to an hour.
+
 ## [0.10.0] - 2026-12-27
 
 ### Added

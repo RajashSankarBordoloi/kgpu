@@ -16,13 +16,14 @@ import requests
 
 from kgpu import cli, runs
 from kgpu.config import Settings
-from kgpu.errors import KgpuError, NetworkError, UsageError
+from kgpu.errors import KgpuError, NetworkError, TooManyRequestsError, UsageError
 from kgpu.kaggle_client import Kaggle
 from kgpu.kaggle_types import LogLine
 from kgpu.patience import Patience
 
 RUN = "20261220-000000-aaaa"
 GONE = NetworkError("Could not reach Kaggle.", "Check your internet connection, then run the command again.")
+LIMITED = TooManyRequestsError("Kaggle rate limit: Too many requests", "Wait a few minutes and try again.")
 
 
 def _record(**fields: Any) -> runs.RunRecord:
@@ -101,7 +102,7 @@ def test_giving_up_never_says_to_run_it_again(
     store: runs.RunStore, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Following that advice after `kgpu run` would start a second run and cost the GPU hours twice."""
-    monkeypatch.setattr(runs, "Patience", lambda tell=None: Patience(tell, limit_s=0))
+    monkeypatch.setattr(cli, "Patience", lambda tell=None: Patience(tell, limit_s=0))
     assert _attach(monkeypatch, Shaky(2)) == 6
     err = capsys.readouterr().err
     assert "Run 1 goes on on Kaggle. Go on with: kgpu attach 1" in err and "again." not in err
@@ -113,9 +114,77 @@ def test_a_connection_that_only_repeats_old_lines_is_not_back(monkeypatch: pytes
     monkeypatch.setattr("time.sleep", lambda s: now.__setitem__(0, now[0] + s))
     told: list[float | None] = []
     with pytest.raises(NetworkError):
-        for _ in runs._lines(Shaky(*[2] * 10_000), _record(), Patience(told.append)):  # type: ignore[arg-type]
+        for _ in runs._lines(Shaky(*[2] * 10_000), _record(), Patience(lambda s, _limited: told.append(s))):  # type: ignore[arg-type]
             pass
     assert 3600 <= now[0] < 3700 and None not in told
+
+
+class Limited(Shaky):
+    """Kaggle refuses the next `refusals` requests of the kind named: too many of them came from this account."""
+
+    def __init__(self, refused: str, refusals: int) -> None:
+        super().__init__()
+        self.refused, self.refusals = refused, refusals
+
+    def _ask(self, what: str) -> None:
+        if what == self.refused and self.refusals:
+            self.refusals -= 1
+            raise LIMITED
+
+    def status(self, *_: Any) -> tuple[str, str]:
+        self._ask("status")
+        return super().status()
+
+    def stream_logs(self, *_: Any) -> Any:
+        for line in super().stream_logs():
+            if line.index == 2:
+                self._ask("log")
+            yield line
+
+    def download_outputs_zip(self, session: int, dest: Path) -> Path:
+        self._ask("download")
+        return super().download_outputs_zip(session, dest)
+
+
+@pytest.mark.parametrize("refused", ["status", "log", "download"])
+def test_attach_waits_when_kaggle_gets_too_many_requests(
+    store: runs.RunStore, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], refused: str
+) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr("kgpu.patience.time.sleep", waits.append)
+    assert _attach(monkeypatch, Limited(refused, 3)) == 0
+    out = capsys.readouterr()
+    assert [w for w in waits if w >= 30] == [30, 60, 120]
+    assert out.err.count("too many requests") == 1 and out.err.count("Kaggle answers again") == 1
+    assert out.out.count("step 1") == 1 and "Run 1 finished" in out.out
+    assert (store.root / "outputs" / "1-train" / "model.pt").read_bytes() == b"weights"
+
+
+def test_too_many_requests_for_an_hour_end_with_the_way_back(
+    store: runs.RunStore, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = [0.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    monkeypatch.setattr("time.sleep", lambda s: now.__setitem__(0, now[0] + s))
+    assert _attach(monkeypatch, Limited("log", 10_000)) == 5
+    assert 3600 <= now[0] < 3600 + 2 * 300
+    assert "Run 1 goes on on Kaggle. Go on with: kgpu attach 1" in capsys.readouterr().err
+
+
+def test_kaggles_own_waiting_time_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr("kgpu.patience.time.sleep", waits.append)
+    patience = Patience()
+    patience.lost(TooManyRequestsError("Slow down.", retry_after_s=400))
+    patience.lost(GONE)
+    assert waits == [400, 30]
+
+
+def test_kgpu_runs_does_not_wait_an_hour_for_a_log(store: runs.RunStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr("kgpu.patience.time.sleep", waits.append)
+    problems = runs.bring_up_to_date(Limited("log", 10_000), store, [store.find("1")])  # type: ignore[arg-type]
+    assert problems == {LIMITED.message: [1]} and waits == [] and not store.find("1").log_read
 
 
 def test_a_full_disk_is_named_and_the_results_can_be_fetched_later(

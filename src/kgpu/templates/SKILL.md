@@ -36,7 +36,8 @@ kgpu attach --plain                                   # follow it; when it is ov
 - Use `--detach` for GPU runs. A run can wait in Kaggle's queue for minutes or hours, and following it blocks. Waiting
   in the queue costs nothing. Check `kgpu runs 12 --json` (with the run's own number) now and then, not every few seconds.
 - When `state` is `COMPLETE` or `ERROR`, run `kgpu attach --plain` once: it downloads the outputs to
-  `outputs/<number>-<script>/` and prints how the run ended, the GPU hours used and, if it failed, the cause. `kgpu logs` prints the program's output again.
+  `outputs/<number>-<script>/` and prints how the run ended, the GPU hours used and, if it failed, the cause. `kgpu logs` prints the program's
+  output again; for a job that is still running, what it has printed until now, and then it stops.
 - `kgpu runs` lists all runs with their number, result and cost; `kgpu runs 12` shows one, with the cause if it failed.
 - Every command takes `--json` (one JSON object per line) or `--plain`.
 

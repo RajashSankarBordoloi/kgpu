@@ -27,7 +27,7 @@ from typing import IO, TYPE_CHECKING, Any, TextIO
 
 from kgpu import __version__
 from kgpu.config import Settings
-from kgpu.errors import KgpuError, NetworkError, QuotaError, UsageError
+from kgpu.errors import KgpuError, NetworkError, QuotaError, TooManyRequestsError, UsageError
 from kgpu.events import Event, read_line
 from kgpu.files import atomic_write_text, locked, read_file, replace_file
 from kgpu.inputs import HashCache, Input, parse_input, resolve, upload_code
@@ -779,23 +779,13 @@ def wait_while_queued(
     sleep = sleep or time.sleep  # looked up per call, not bound at import
     start = clock() - (waited_s(record) or 0.0)
     next_notice = QUEUE_FIRST_NOTICE_S
-    while _state(kaggle, record, patience or Patience()) == "QUEUED":
+    patience = patience or Patience()
+    while patience.ask(lambda: kaggle.status(record.ref, record.version))[0] == "QUEUED":
         waited = clock() - start
         if on_wait is not None and waited >= next_notice:
             on_wait(waited)
             next_notice = waited + QUEUE_NOTICE_EVERY_S
         sleep(poll_s)
-
-
-def _state(kaggle: Kaggle, record: RunRecord, patience: Patience) -> str:
-    while True:
-        try:
-            state = kaggle.status(record.ref, record.version)[0]
-        except NetworkError as exc:
-            patience.lost(exc)
-            continue
-        patience.back()
-        return state
 
 
 def _lines(kaggle: Kaggle, record: RunRecord, patience: Patience) -> Iterator[LogLine]:
@@ -809,7 +799,7 @@ def _lines(kaggle: Kaggle, record: RunRecord, patience: Patience) -> Iterator[Lo
                     seen = chunk.index + 1
                     yield chunk
             return
-        except NetworkError as exc:
+        except (NetworkError, TooManyRequestsError) as exc:
             patience.lost(exc)
 
 
@@ -820,14 +810,14 @@ def follow(
     on_line: Callable[[LogLine], None],
     on_event: Callable[[Event], None],
     on_wait: Callable[[float], None] | None = None,
-    on_offline: Callable[[float | None], None] | None = None,
+    patience: Patience | None = None,
 ) -> None:
-    """Stream the run's log until it ends; persist every line; keep the record current. `on_offline`: see Patience.
+    """Stream the run's log until it ends; persist every line; keep the record current.
 
     Lines after the `done` event come from Kaggle's own post-processing (notebook-to-HTML conversion and its
     warnings), not from the user's program: they are saved to the log file but not shown.
     """
-    patience = Patience(on_offline)
+    patience = patience or Patience()
     wait_while_queued(kaggle, record, on_wait, patience=patience)
     program_done = False
     with store.writing_log(record.run_id) as log:
@@ -851,15 +841,13 @@ def follow(
     store.save(record)
 
 
-def wait_terminal(kaggle: Kaggle, store: RunStore, record: RunRecord, timeout_s: float = 600) -> None:
+def wait_terminal(
+    kaggle: Kaggle, store: RunStore, record: RunRecord, patience: Patience | None = None, timeout_s: float = 600
+) -> None:
     """After the log ends, Kaggle's status catches up within seconds; poll until it is final."""
-    deadline, patience = time.monotonic() + timeout_s, Patience()
+    deadline, patience = time.monotonic() + timeout_s, patience or Patience()
     while True:
-        try:
-            state, failure = kaggle.status(record.ref, record.version)
-        except NetworkError as exc:
-            patience.lost(exc)
-            continue
+        state, failure = patience.ask(lambda: kaggle.status(record.ref, record.version))
         if state != record.state:
             record.state, record.failure = state, failure
             record.note("state", state=state, failure=failure or None)
@@ -879,8 +867,10 @@ def refresh_state(kaggle: Kaggle, store: RunStore, record: RunRecord) -> RunReco
 
 
 def read_whole_log(kaggle: Kaggle, store: RunStore, record: RunRecord) -> None:
-    """Read an ended run's log once, without showing it, to pick up its events (e.g. a chain hand-off)."""
-    follow(kaggle, store, record, on_line=lambda _line: None, on_event=lambda _event: None)
+    """Read an ended run's log once, without showing it, to pick up its events (e.g. a chain hand-off). Without an
+    answer from Kaggle it gives up at once: nothing would tell the user what it is waiting for."""
+    at_once = Patience(limit_s=0)
+    follow(kaggle, store, record, on_line=lambda _line: None, on_event=lambda _event: None, patience=at_once)
     record.log_read = True
     store.save(record)
 

@@ -25,6 +25,7 @@ from kgpu.style import EMPTY, LIVE, PARTLY, QUIET, STYLES, Line
 from kgpu.sweep_status import SweepStatus
 
 PLAIN_SAMPLE_EVERY_S = 30.0  # plain mode prints one GPU summary line this often (live view shows every sample)
+ALL_VALUES_UP_TO = 20  # lines of the same values; a script that logs once per epoch rarely has more
 
 
 def _exit_words(code: Any) -> str:
@@ -52,7 +53,7 @@ class Reporter(Protocol):
     def busy(self, doing: str) -> None: ...  # what kgpu itself does now; replaced by whatever comes next
     def begin(self, number: int, queued: bool) -> None: ...  # from here on, this run is followed
     def queued(self, seconds: float) -> None: ...
-    def offline(self, seconds: float | None) -> None: ...  # no connection to Kaggle for so long; None: it is back
+    def offline(self, seconds: float | None, limited: bool = False) -> None: ...  # see patience.Patience
     def line(self, line: LogLine) -> None: ...
     def event(self, event: Event) -> None: ...
     def show(self, lines: Iterable[Line], result: bool = False) -> None: ...  # `result`: what a command is run for
@@ -69,7 +70,11 @@ def queue_notice(seconds: float) -> str:
     return f"waiting for a Kaggle machine for {duration(seconds)} (waiting is free; Ctrl-C leaves the run in the queue)"
 
 
-def offline_words(seconds: float | None) -> str:
+def offline_words(seconds: float | None, limited: bool) -> str:
+    if limited:
+        if seconds is None:
+            return "Kaggle answers again"
+        return "Kaggle gets too many requests from your account; nothing is lost, and kgpu tries again in a while"
     if seconds is None:
         return "connected to Kaggle again"
     return "no connection to Kaggle; the run goes on there, and kgpu tries again until the connection is back"
@@ -218,6 +223,44 @@ class _Installation:
         return f"packages installed in {duration(float(event.data.get('seconds') or 0))}{also}"
 
 
+class _Values:
+    """What the program gives to kgpu.log(), for plain output. Once per step would be dozens of lines a minute: after
+    the first ones, a line at most every 30 s, and the last one in any case. The time is the job's, so attaching later
+    shows the same lines."""
+
+    def __init__(self) -> None:
+        self._count: dict[tuple[str, ...], int] = {}  # by the names of the values: a rare one is not left out
+        self._shown_at: dict[tuple[str, ...], float] = {}  # by experiment and names
+        self._held: dict[tuple[str, ...], dict[str, Any]] = {}  # the newest of those not shown
+        self.fewer = False  # lines are left out from now on
+
+    def update(self, event: Event) -> list[str]:
+        """-> the lines to show now."""
+        d, t = event.data, float(event.data.get("t") or 0.0)
+        whose = str(d.get("experiment") or "")
+        if event.type == EventType.METRIC:
+            names = tuple(sorted(d.get("values") or {}))
+            self._count[names] = self._count.get(names, 0) + 1
+            self._held[(whose, *names)] = d
+            if self._count[names] <= ALL_VALUES_UP_TO:
+                return self._show([(whose, *names)], t)
+            due = self._due(t)
+            self.fewer = self.fewer or (whose, *names) not in due
+            return self._show(due, t)
+        if event.type == EventType.SAMPLE:
+            return self._show(self._due(t), t)
+        if event.type == EventType.EXPERIMENT_END:
+            return self._show([key for key in self._held if key[0] == whose], t)
+        return self._show(list(self._held), t) if event.type == EventType.DONE else []
+
+    def _due(self, t: float) -> list[tuple[str, ...]]:
+        return [key for key in self._held if t - self._shown_at.get(key, -math.inf) >= PLAIN_SAMPLE_EVERY_S]
+
+    def _show(self, keys: list[tuple[str, ...]], t: float) -> list[str]:
+        self._shown_at.update(dict.fromkeys(keys, t))
+        return [metric_words(self._held.pop(key)) for key in keys]
+
+
 class PlainReporter:
     width = None  # whole lines: other programs and log files cut them where they like
 
@@ -227,8 +270,10 @@ class PlainReporter:
         self.marks = style.symbols(getattr(self.out, "encoding", None))
         self._number = 0
         self._memory: dict[int, float] = {}  # each GPU's memory in MiB
-        self._offline = False
+        self._offline = ""  # what was said about it
         self._last_sample = -math.inf  # never: monotonic() starts near 0 when the computer does
+        self._values = _Values()
+        self._fewer_said = False
         self._diagnoser = Diagnoser()
         self._installation = _Installation()
         self._progress = Progress()
@@ -256,10 +301,11 @@ class PlainReporter:
     def queued(self, seconds: float) -> None:
         self.info(queue_notice(seconds))
 
-    def offline(self, seconds: float | None) -> None:
-        if seconds is None or not self._offline:  # once when it is lost, once when it is back
-            self.info(offline_words(seconds))
-        self._offline = seconds is not None
+    def offline(self, seconds: float | None, limited: bool = False) -> None:
+        words = offline_words(seconds, limited)
+        if words != self._offline:  # once when it is lost, once when it is back
+            self.info(words)
+        self._offline = "" if seconds is None else words
 
     def line(self, line: LogLine) -> None:
         text = self._sweep.as_shown(line.text, as_shown)
@@ -278,6 +324,11 @@ class PlainReporter:
         for text in self._installation.failed:
             self._print(text, self.err)
         self._installation.failed = []
+        for text in self._values.update(event):
+            self.info(text)
+        if self._values.fewer and not self._fewer_said:
+            self._fewer_said = True
+            self.info(f"from here on a line of values every 30 s; kgpu logs {self._number} prints all of them")
         if event.type == EventType.SESSION:
             gpus = d.get("gpus") or []
             self._memory = {int(g["index"]): float(g["mem_total_mib"]) for g in gpus if g.get("mem_total_mib")}
@@ -301,8 +352,6 @@ class PlainReporter:
                 self.warn(late)
             for found in self._diagnoser.new(d):
                 (self.warn if found.level == "warn" else self.info)(found.message)
-        elif event.type == EventType.METRIC:
-            self.info(metric_words(d))
         elif event.type == EventType.DEADLINE:
             self.warn(deadline_words(d))
         elif event.type == EventType.ERROR:
@@ -331,7 +380,7 @@ class JsonReporter:
         self._progress = Progress()
         self._sweep = SweepStatus()
         self._last_progress = -math.inf
-        self._offline = False
+        self._offline = ""
 
     def _emit(self, record: dict[str, Any]) -> None:
         print(redact(json.dumps(_json_safe(record), default=str)), file=self.out, flush=True)
@@ -354,10 +403,11 @@ class JsonReporter:
     def queued(self, seconds: float) -> None:
         self.info(queue_notice(seconds))
 
-    def offline(self, seconds: float | None) -> None:
-        if seconds is None or not self._offline:  # once when it is lost, once when it is back
-            self.info(offline_words(seconds))
-        self._offline = seconds is not None
+    def offline(self, seconds: float | None, limited: bool = False) -> None:
+        words = offline_words(seconds, limited)
+        if words != self._offline:  # once when it is lost, once when it is back
+            self.info(words)
+        self._offline = "" if seconds is None else words
 
     def line(self, line: LogLine) -> None:
         self._emit({"kind": "log", "stream": line.stream, "text": line.text})
@@ -443,7 +493,8 @@ class RichReporter:
         self._state = "is starting"
         self._progress = Progress()
         self._sweep = SweepStatus()
-        self._offline_from: float | None = None  # while there is no connection to Kaggle: since when
+        self._offline_from: float | None = None  # while Kaggle does not answer: since when
+        self._limited = False  # because it gets too many requests
         self._queued_from: float | None = None  # while the run waits for a machine: when the wait began
         self._diagnoser = Diagnoser()
         self._installation = _Installation()
@@ -483,8 +534,8 @@ class RichReporter:
         self._busy, self._queued_from = None, time.monotonic() - seconds
         self._start_live()
 
-    def offline(self, seconds: float | None) -> None:
-        self._offline_from = None if seconds is None else time.monotonic() - seconds
+    def offline(self, seconds: float | None, limited: bool = False) -> None:
+        self._offline_from, self._limited = None if seconds is None else time.monotonic() - seconds, limited
 
     def line(self, line: LogLine) -> None:
         from rich.text import Text
@@ -579,12 +630,14 @@ class RichReporter:
         from rich.text import Text
 
         mark = self.marks[LIVE] + " "
-        if self._busy is not None:
-            return Text(f"{mark}{self._busy}...", style=QUIET)
         if self._offline_from is not None:
             gone = _clock(time.monotonic() - self._offline_from)
-            title = f"   {gone}   run {self._number} goes on there; trying again"
-            return Text.assemble((mark, STYLES[PARTLY]), ("No connection to Kaggle", "bold"), title)
+            what, but = "No connection to Kaggle", f"run {self._number} goes on there; trying again"
+            if self._limited:
+                what, but = "Too many requests to Kaggle", "nothing is lost; trying again"
+            return Text.assemble((mark, STYLES[PARTLY]), (what, "bold"), f"   {gone}   {but}")
+        if self._busy is not None:
+            return Text(f"{mark}{self._busy}...", style=QUIET)
         if self._queued_from is not None:
             waited = _clock(time.monotonic() - self._queued_from)
             title = f"Run {self._number} waits for a Kaggle machine"

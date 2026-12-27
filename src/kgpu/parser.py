@@ -23,7 +23,7 @@ GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("Results", (
         ("runs", "everything you ran, or one run in detail"),
         ("compare", "results of a sweep or of several runs side by side"),
-        ("logs", "everything a run printed"),
+        ("logs", "what a run has printed"),
         ("pull", "download a run's results again"),
     )),
     ("Setup", (
