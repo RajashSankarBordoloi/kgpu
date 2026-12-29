@@ -478,10 +478,8 @@ class RichReporter:
     open: RichReporter | None = None  # the one with a live panel now: main() closes it before it prints an error
 
     def __init__(self) -> None:
-        from rich.console import Console
-
-        self.console = Console(highlight=False)
-        self.err = Console(stderr=True, highlight=False)
+        self.console = style.new_console()
+        self.err = style.new_console(stderr=True)
         self.marks = style.symbols(self.console.encoding)
         self._live: Any = None
         self._busy: str | None = None  # what kgpu itself is doing, while it does not follow a run

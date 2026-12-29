@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import textwrap
 from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # Rich takes a while to import, and most commands need it late or not at all
+    from rich.console import Console
 
 Line = list[tuple[str, str]]
 
@@ -28,22 +32,32 @@ def symbols(encoding: str | None) -> dict[str, str]:
     return SYMBOLS
 
 
+def new_console(stderr: bool = False) -> Console:
+    """A Rich console that leaves a closed pipe (`kgpu runs | head`) to cli.main, on every system. Rich itself would
+    end the program with exit code 1 on Linux and macOS."""
+    from rich.console import Console
+
+    class PlainConsole(Console):
+        def on_broken_pipe(self) -> None:
+            raise  # the BrokenPipeError that Rich is handling when it calls this
+
+    return PlainConsole(stderr=stderr, highlight=False)
+
+
 def say(lines: Iterable[Line]) -> None:
     """To stdout, with colours if it is a terminal."""
-    from rich.console import Console
     from rich.text import Text
 
-    console = Console(highlight=False)
+    console = new_console()
     for line in lines:
         console.print(Text.assemble(*line), soft_wrap=True)
 
 
 def complain(message: str, *more: str) -> None:
     """Something the user has to change: what is wrong, in red on a terminal, then what to do."""
-    from rich.console import Console
     from rich.text import Text
 
-    console = Console(stderr=True, highlight=False)
+    console = new_console(stderr=True)
     console.print(Text.assemble(("kgpu: ", QUIET), (message, STYLES[BAD])), soft_wrap=True)
     for line in more:
         console.print(Text(line), soft_wrap=True)

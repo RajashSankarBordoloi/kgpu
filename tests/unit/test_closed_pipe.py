@@ -64,6 +64,11 @@ def test_with_stderr_in_the_same_pipe_too() -> None:
     assert _run("raise cli.KgpuError('no such run')", together=True)[0] == EXIT_CUT_SHORT
 
 
+def test_output_through_rich_too() -> None:
+    """On Linux and macOS, Rich ends the program itself when the reader has gone, with exit code 1."""
+    assert _run("from kgpu import style; style.say([[('x' * 80, '')]] * 20_000)") == (EXIT_CUT_SHORT, "")
+
+
 def test_following_a_run_says_that_it_goes_on_and_not_that_results_were_lost() -> None:
     follow = (
         "\n    try: print('step 1', flush=True)\n    except OSError as e: raise cli._still_there(e, 7, ended=False)"
