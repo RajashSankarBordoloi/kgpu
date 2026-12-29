@@ -25,6 +25,7 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import os
 import posixpath
 import re
@@ -44,12 +45,14 @@ from typing import IO, Any
 try:  # names from kgpu/protocol.py, which the client prepends to this script
     EVENT_PREFIX, SCHEMA_VERSION, EventType, Env, JobPaths, KaggleJobApi  # noqa: B018
     CHECKPOINT_DIRNAME, CONFIG_ASSIGNMENT, chain_continues, config_line, list_checkpoints, new_run_id, split_event  # noqa: B018
+    START_SLACK_S, stop_after  # noqa: B018
 except NameError:  # pragma: no cover - imported as a module (tests, type checking)
     from kgpu.protocol import (
         CHECKPOINT_DIRNAME,
         CONFIG_ASSIGNMENT,
         EVENT_PREFIX,
         SCHEMA_VERSION,
+        START_SLACK_S,
         Env,
         EventType,
         JobPaths,
@@ -59,6 +62,7 @@ except NameError:  # pragma: no cover - imported as a module (tests, type checki
         list_checkpoints,
         new_run_id,
         split_event,
+        stop_after,
     )
 
 WORK_DIR = JobPaths.WORK_DIR
@@ -221,13 +225,14 @@ def fetch_code(source: dict[str, Any]) -> str:
 
 def install_runtime(runtime_files: dict[str, str]) -> None:
     """Make `import kgpu` (checkpoint and metric helpers) work for the user's code on Kaggle. job/usage.py goes to a
-    folder of its own, under the name Python runs at startup: only programs that get that folder are counted."""
+    folder of its own, under the name Python runs at startup, and job/started.py next to it: only programs that get
+    that folder are watched."""
     pkg = posixpath.join(RUNTIME_DIR, "kgpu")
     os.makedirs(pkg, exist_ok=True)
     os.makedirs(USAGE_DIR, exist_ok=True)
     for name, source in runtime_files.items():
-        usage = name == "job/usage.py"
-        path = posixpath.join(USAGE_DIR, "sitecustomize.py") if usage else posixpath.join(pkg, name)
+        watching = {"job/usage.py": "sitecustomize.py", "job/started.py": "kgpu_started.py"}.get(name)
+        path = posixpath.join(USAGE_DIR, watching) if watching else posixpath.join(pkg, name)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(source)
 
@@ -270,6 +275,71 @@ def usage_records(config: dict[str, Any]) -> list[dict[str, Any]]:
     experiments = config["sweep"]["experiments"] if config.get("launch") == "sweep" else []
     names = [e["name"] for e in experiments] or [None]
     return [record for name in names if (record := read_usage(name)) is not None]
+
+
+# -- the programs it started (job/started.py) -----------------------------------------------------------------------
+
+STOPPED = (-signal.SIGTERM, -signal.SIGINT)  # told to stop, which is not a failure
+ERRORS_SENT = 5
+
+
+def started_file(experiment: str | None) -> str:
+    return posixpath.join(USAGE_DIR, "started", f"{experiment or 'program'}.jsonl")
+
+
+def read_started(config: dict[str, Any], until: float = math.inf) -> dict[str, Any] | None:
+    """The Python programs that the user's program (or a sweep's experiments) started, if any of them failed before
+    `until`: see EventType.DONE. After the time limit's SIGTERM, an error only says that the program was stopped."""
+    if not config.get("started"):
+        return None
+    experiments = config["sweep"]["experiments"] if config.get("launch") == "sweep" else []
+    count, failed = 0, 0
+    kinds: dict[str, dict[str, Any]] = {}
+    for name in [e["name"] for e in experiments] or [None]:
+        for program in _started(started_file(name), config.get("launch") == "torchrun", until):
+            count += 1
+            if "error" not in program and program.get("exit") in (None, *STOPPED):
+                continue
+            failed += 1
+            how = {"error": program["error"]} if "error" in program else {"exit": program["exit"]}
+            kind = {"program": program["program"], **how, **_tag(name)}
+            kinds.setdefault(json.dumps(kind), {**kind, "times": 0})["times"] += 1
+    return {"count": count, "failed": failed, "errors": list(kinds.values())[:ERRORS_SENT]} if failed else None
+
+
+def _started(path: str, torchrun: bool, until: float) -> list[dict[str, Any]]:
+    """The notes of each program, without the user's own, which this job started (torchrun starts it once more per
+    GPU): the job knows its exit code already."""
+    programs: list[dict[str, Any]] = []
+    newest: dict[int, dict[str, Any]] = {}  # by process number, which Linux may use again later
+    own = {os.getpid()}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            note = json.loads(line)
+            pid, at = int(note["pid"]), float(note["t"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if "program" in note:
+            newest[pid] = {"program": _short_path(str(note["program"]))}
+            if note.get("ppid") not in own:
+                programs.append(newest[pid])
+            elif torchrun and note.get("ppid") == os.getpid():
+                own.add(pid)
+        elif pid in newest and at < until:  # any other program than Python, such as git, has no name here
+            newest[pid].update({k: note[k] for k in ("error", "exit") if k in note})
+    return programs
+
+
+def _short_path(program: str) -> str:
+    if not posixpath.isabs(program):
+        return program
+    inside = posixpath.relpath(program, WORK_DIR)
+    return posixpath.basename(program) if inside.startswith("..") else inside
 
 
 # -- sampling -----------------------------------------------------------------------------------------------------
@@ -507,9 +577,10 @@ def child_env(
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     project = [posixpath.join(WORK_DIR, p) for p in config.get("paths", [])]
-    usage = [USAGE_DIR] if config.get("usage") else []
+    usage = config.get("usage")
+    watching = [USAGE_DIR] if usage or config.get("started") else []
     env["PYTHONPATH"] = os.pathsep.join(
-        p for p in (*usage, RUNTIME_DIR, *project, WORK_DIR, env.get("PYTHONPATH", "")) if p
+        p for p in (*watching, RUNTIME_DIR, *project, WORK_DIR, env.get("PYTHONPATH", "")) if p
     )
     env[Env.DEADLINE] = str(int(program_deadline(deadline, warn_at)))
     env[Env.RUN_ID] = config["run_id"]
@@ -525,6 +596,10 @@ def child_env(
         env[Env.USAGE_DIR] = usage_folder(experiment["name"] if experiment is not None else None)
         with contextlib.suppress(OSError):  # without the folder nothing is counted
             os.makedirs(env[Env.USAGE_DIR], exist_ok=True)
+    if config.get("started"):
+        env[Env.STARTED] = started_file(experiment["name"] if experiment is not None else None)
+        with contextlib.suppress(OSError):  # without the folder nothing is noted
+            os.makedirs(posixpath.dirname(env[Env.STARTED]), exist_ok=True)
     if experiment is not None:
         env[Env.OUTPUT_DIR] = posixpath.join(WORK_DIR, experiment["dir"])
         gpu = experiment.get("gpu")
@@ -1211,6 +1286,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
     )
     exit_code = 1
     warned = reached = no_gpu = False
+    warn_at = math.inf
     results: dict[str | None, Outcome] = {}  # a sweep's experiments, by name
     sampler = Sampler(config.get("sample_s", 2.0), has_gpu=bool(static), config=config)
     files: list[str] = []
@@ -1251,8 +1327,8 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
         sampler.start()
         install_dependencies(config)
         limit = float(config["time_limit_s"])
-        deadline = started + limit - 30  # Kaggle's clock started a little before this script did
-        warn_at = deadline - float(config["warn_margin_s"])
+        deadline = started + limit - START_SLACK_S
+        warn_at = started + stop_after(limit, float(config["warn_margin_s"]))
         names = {"experiments": [e["name"] for e in config["sweep"]["experiments"]]} if config.get("sweep") else {}
         emit(EventType.PHASE, name="run", deadline=round(deadline), warn_at=round(warn_at), time_limit_s=round(limit),
              chain=bool(config.get("chain")), **names)  # fmt: skip
@@ -1301,6 +1377,9 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             **({"no_gpu": True} if no_gpu else {}),
             **({"experiments": experiment_summary(config, results)} if config.get("launch") == "sweep" else {}),
         }
+        programs = read_started(config, warn_at)
+        if programs:
+            manifest["started_programs"] = programs
         outputs = output_sizes()
         manifest["outputs"] = outputs
         with open(posixpath.join(WORK_DIR, JobPaths.MANIFEST), "w", encoding="utf-8") as fh:
@@ -1313,6 +1392,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             seconds=round(time.time() - started, 1),
             output_files=len(outputs) + 1,  # and the manifest itself
             output_bytes=sum(outputs.values()),
+            **({"started": programs} if programs else {}),
             **({"no_gpu": True} if no_gpu else {}),
         )
     return exit_code

@@ -73,6 +73,7 @@ GPU_ONLY_ERRORS = (
     "Torch not compiled with CUDA enabled",  # .cuda(), device="cuda"
     "environment variable RANK expected, but not set",  # init_process_group outside torchrun
     "Your setup doesn't support bf16/gpu",  # TrainingArguments(bf16=True)
+    "Cannot access accelerator device when none is available",  # torch.accelerator (seen on Kaggle, 2026-12-25)
 )
 
 
@@ -505,6 +506,8 @@ def prepare(
         config["module"] = module
     if plan.gpu and settings.lint:
         config["usage"] = True  # count number formats and data waits in the program (job/usage.py)
+    if settings.lint:
+        config["started"] = True  # note which Python programs the program starts, and which fail
     if smoke:
         config["env"] = {Env.SMOKE: "1"}
     if settings.secrets:
@@ -731,7 +734,9 @@ def _apply_event(record: RunRecord, event: Event) -> bool:
         record.time_limit_reached = bool(event.data.get("time_limit_reached", record.deadline_signal_sent))
         if isinstance(event.data.get("output_bytes"), int):
             record.output_files, record.output_bytes = int(event.data["output_files"]), event.data["output_bytes"]
-        seen("done", exit=record.exit_code, seconds=event.data.get("seconds"))
+        programs = event.data.get("started")
+        seen("done", exit=record.exit_code, seconds=event.data.get("seconds"),
+             **({"started": programs} if isinstance(programs, dict) else {}))  # fmt: skip
         return True
     if event.type == EventType.RESUMED:
         changed = {k: event.data[k] for k in ("image_from", "image_to") if k in event.data}

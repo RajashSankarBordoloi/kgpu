@@ -8,6 +8,7 @@ would run twice. Rules (design decision 2, each checked against the framework's 
   nn.DataParallel (transformers trainer.py), measured 6-41% slower than DDP on Kaggle -> torchrun, 2 processes
 - PyTorch Lightning: starts its own DDP worker processes (default strategy "ddp") -> plain python
 - torch.multiprocessing.spawn: the script starts its own processes; torchrun would start them twice -> plain python
+- the script starts programs with subprocess and gives each its GPU (CUDA_VISIBLE_DEVICES) -> plain python
 - written for MPI or for the old torch.distributed.launch (--local_rank): torchrun is the wrong launcher -> plain python
 - Trainer with device_map="auto": Transformers refuses a model spread over GPUs under torchrun -> plain python. The
   reverse holds for a model that fits on one GPU, and the size is not in the code: the reason names --launch torchrun
@@ -79,6 +80,8 @@ def _multi_gpu(root: Path, files: tuple[str, ...], entry: str) -> tuple[str, str
         return "torchrun", "Hugging Face Trainer (launched this way it uses DDP instead of the slower DataParallel)"
     if ("accelerate", "Accelerator") in libraries:
         return "torchrun", "Hugging Face Accelerate"
+    if found.gives_gpus:
+        return "own", "your script starts its own programs and picks the cards"
     return "", ""
 
 

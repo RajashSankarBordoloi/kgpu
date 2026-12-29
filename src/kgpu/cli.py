@@ -8,6 +8,7 @@ import difflib
 import errno
 import logging
 import os
+import stat
 import sys
 import time
 import traceback
@@ -20,7 +21,15 @@ from typing import TYPE_CHECKING, Any
 from kgpu import __version__, parser, style
 from kgpu.config import Settings, default_warn_margin, load_settings, parse_duration
 from kgpu.dashboard import JsonReporter, PlainReporter, Reporter, RichReporter, metric_words
-from kgpu.errors import EXIT_DETACHED, EXIT_NO_GPU, KgpuError, QuotaError, TooManyRequestsError, UsageError
+from kgpu.errors import (
+    EXIT_CUT_SHORT,
+    EXIT_DETACHED,
+    EXIT_NO_GPU,
+    KgpuError,
+    QuotaError,
+    TooManyRequestsError,
+    UsageError,
+)
 from kgpu.kaggle_types import TERMINAL_STATES
 from kgpu.known_errors import advice
 from kgpu.packing import check_project_folder, find_project_root
@@ -296,6 +305,8 @@ def _still_there(exc: KgpuError | OSError, number: int, ended: bool) -> KgpuErro
     if isinstance(exc, KgpuError):
         exc.hint = hint
         return exc
+    if _reader_gone(exc):
+        return KgpuError("The program that read kgpu's output has ended.", hint)
     said = "The disk is full" if exc.errno == errno.ENOSPC else "The results could not be written"
     return KgpuError(f"{said}: {exc.strerror or exc}.", hint)
 
@@ -315,6 +326,7 @@ def _report_end(rep: Reporter, store: RunStore, record: RunRecord, pulled: tuple
             "failure": record.failure or None,
             "error": found.text if found else overview.why(record, log) or None,
             "error_at": found.place or None if found else None,
+            **_failed_programs(record),
             "gpu_quota_used": _fmt_hours(record.gpu_time_s) if record.gpu_time_s else None,
             "outputs": f"{pulled[0]} ({pulled[1]} files; {pulled[2]} unchanged project files skipped)"
             if pulled
@@ -323,6 +335,16 @@ def _report_end(rep: Reporter, store: RunStore, record: RunRecord, pulled: tuple
     )
     if not ended_well and (fix := advice(log)):
         rep.info(f"how to fix this error: {fix}")
+
+
+def _failed_programs(record: RunRecord) -> dict[str, Any]:
+    """For programs that read the result: absent if nothing that the script started is known to have failed."""
+    from kgpu import overview
+
+    found = overview.started_programs(record)
+    if not found.failed:
+        return {}
+    return {"started_programs": {"count": found.count, "failed": found.failed, "errors": list(found.errors)}}
 
 
 def _time_before(store: RunStore, prepared: Prepared, limit_s: float) -> tuple[str, str | None]:
@@ -367,7 +389,9 @@ def _show_start(
     what = "; ".join(text for level, text in installs if level == "info").removeprefix("installs in the job: ")
     folder = overview.shown_path(store, record, planned=True)
     sends = screens.sending(prepared.bundle.files, prepared.bundle.size)
-    rep.show(screens.start(record, number, prepared.plan, before, sends, what, folder, rep.width))
+    rep.show(
+        screens.start(record, number, prepared.plan, before, sends, what, folder, rep.width, settings.warn_margin_s)
+    )
     for text in [*(text for level, text in installs if level == "warn"), *warnings, *said]:
         rep.show([*style.remark(text, rep.width, rep.marks[style.PARTLY]), []])
 
@@ -455,7 +479,7 @@ def _similar_scripts(path: Path) -> str:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    from kgpu import runs
+    from kgpu import overview, runs
     from kgpu.reach import reach
 
     if args.parallel:
@@ -534,6 +558,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         ok, why = runs.smoke_verdict(record, store.read_log(record.run_id))
         if isinstance(rep, JsonReporter):
             (rep.info if ok else rep.warn)(f"free test {'passed' if ok else 'FAILED'}: {why}")
+            programs = overview.started_programs(record)
+            if ok and programs.failed:
+                rep.warn(f"but {programs.text}: {'; '.join(programs.errors)}")
         return 0 if ok else 1
     return _follow_chain(kaggle, store, record, rep, root, settings, prepared)
 
@@ -950,6 +977,7 @@ def _status(store: RunStore, record: RunRecord) -> dict[str, Any]:
         "state": record.state,
         "failure": record.failure or None,
         "error": why(record, store.read_log(record.run_id)) or None,
+        **_failed_programs(record),
         "exit_code": record.exit_code,
         "notebook": f"{record.ref.url} (version {record.version})",
         "session": record.session_id,
@@ -1321,6 +1349,34 @@ def _close_panel() -> None:
         RichReporter.open.close()
 
 
+def _reader_gone(exc: BaseException) -> bool:
+    """Whether `exc` comes from writing to a pipe whose reader has ended (`kgpu logs | head`). Windows calls that an
+    "invalid argument", which can mean other things too, so this tries: only a real write shows it."""
+    if not isinstance(exc, OSError) or exc.errno not in (errno.EPIPE, errno.EINVAL):
+        return False
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stat.S_ISFIFO(os.fstat(stream.fileno()).st_mode):
+                os.write(stream.fileno(), b"\n")
+        except ValueError:  # not a real file, e.g. in a test or a notebook
+            continue
+        except OSError as again:
+            if again.errno in (errno.EPIPE, errno.EINVAL):
+                return True
+    return False
+
+
+def _drop_output() -> None:
+    """Send what a closed pipe did not take nowhere, or Python reports it once more when it exits."""
+    nowhere = os.open(os.devnull, os.O_WRONLY)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except OSError:
+            os.dup2(nowhere, stream.fileno())
+    os.close(nowhere)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):  # Windows consoles default to a legacy code page
         reconfigure = getattr(stream, "reconfigure", None)
@@ -1329,6 +1385,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse(sys.argv[1:] if argv is None else argv)
     if args.debug:
         _enable_debug_logging()
+    try:
+        code = _call(args)
+    except OSError as exc:
+        if not _reader_gone(exc):
+            raise
+        _drop_output()
+        code = EXIT_CUT_SHORT
+    try:
+        sys.stdout.flush()  # the last lines may still wait here, and Python would report a closed pipe itself
+    except OSError as exc:
+        if _reader_gone(exc):
+            _drop_output()
+    return code
+
+
+def _call(args: argparse.Namespace) -> int:
+    """Run the command. Errors become a message and an exit code, except a closed pipe: nobody would read it."""
     try:
         command: Callable[[argparse.Namespace], int] = globals()[f"cmd_{args.command}"]
         return command(args)
@@ -1342,11 +1415,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         _close_panel()
         print("kgpu: interrupted", file=sys.stderr)
         return EXIT_DETACHED
-    except BrokenPipeError:  # `kgpu logs | head`: the reader has seen enough
-        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115  (or Python complains again when it exits)
-        return 0
     except Exception as exc:
         _close_panel()
+        if _reader_gone(exc):
+            raise
         style.complain(
             f"unexpected error: {redact(f'{type(exc).__name__}: {exc}')}",
             f"Run it again with --debug and report it at {_issues_url()}",

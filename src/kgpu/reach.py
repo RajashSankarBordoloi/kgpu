@@ -37,7 +37,15 @@ class Reach:
     options: frozenset[tuple[str, str]]  # text passed by keyword in that code, e.g. ("device_map", "auto")
     strings: frozenset[str]  # every string in that code, e.g. "LOCAL_RANK"
     written: frozenset[str]  # the strings among them that name something the code writes or downloads
+    gives_gpus: bool  # it starts programs and chooses which GPU each of them sees (CUDA_VISIBLE_DEVICES)
     unparsed: tuple[str, ...]  # files this Python cannot parse; their code is not in `calls`
+
+
+GPU_CHOICE = "CUDA_VISIBLE_DEVICES"
+STARTERS = frozenset(
+    {*(f"subprocess.{f}" for f in ("Popen", "run", "call", "check_call", "check_output", "getoutput")),
+     "os.system", "os.popen", "asyncio.create_subprocess_exec", "asyncio.create_subprocess_shell"}
+)  # fmt: skip
 
 
 @dataclass
@@ -277,6 +285,26 @@ class _Reader:
             for part in [*values, *([function.value] if isinstance(function, ast.Attribute) else [])]:
                 yield from self.texts(rel, part)
 
+    def chooses_gpus(self, rel: str, node: ast.AST, own: set[int]) -> bool:
+        """Whether `node` writes GPU_CHOICE into the environment of another program: a dict, or a command line. Setting
+        it in os.environ chooses for the script itself. `own`: what was passed to os.environ.update()."""
+        if isinstance(node, ast.Call):
+            ref = self.resolve(rel, node.func)
+            name = ref.dotted if ref else ""
+            if name == "os.environ.update":
+                own.update(id(argument) for argument in node.args)
+                return False
+            if name in STARTERS:
+                return any(f"{GPU_CHOICE}=" in text for text in self.texts(rel, node))
+            return any(k.arg == GPU_CHOICE for k in node.keywords)  # dict(os.environ, CUDA_VISIBLE_DEVICES="1")
+        if isinstance(node, ast.Dict):
+            return id(node) not in own and any(isinstance(k, ast.Constant) and k.value == GPU_CHOICE for k in node.keys)
+        for target in node.targets if isinstance(node, ast.Assign) else []:
+            if isinstance(target, ast.Subscript) and getattr(target.slice, "value", None) == GPU_CHOICE:
+                ref = self.resolve(rel, target.value)
+                return ref is None or ref.dotted != "os.environ"
+        return False
+
     def imported(self, rel: str) -> Iterator[str]:
         """The project files that `rel` imports, with the packages they are in (Python runs their __init__.py)."""
         module = self.module(rel)
@@ -324,6 +352,7 @@ def _reach(root: Path, stamped: tuple[tuple[str, int, int], ...], entry: str) ->
     strings: set[str] = set()
     written: set[str] = set()
     seen: set[tuple[str, str]] = set()
+    chooses, own = False, set[int]()
     work: list[tuple[str, ast.AST]] = []
     script = reader.module(entry)
     if script:
@@ -352,6 +381,7 @@ def _reach(root: Path, stamped: tuple[tuple[str, int, int], ...], entry: str) ->
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 strings.add(node.value)
             written.update(reader.written(rel, node))
+            chooses = chooses or reader.chooses_gpus(rel, node, own)
             if isinstance(node, ast.Call):
                 for keyword in node.keywords:
                     value = reader.constant(rel, keyword.value)
@@ -363,6 +393,7 @@ def _reach(root: Path, stamped: tuple[tuple[str, int, int], ...], entry: str) ->
         frozenset(options),
         frozenset(strings),
         frozenset(written),
+        chooses and bool(calls & STARTERS),
         tuple(sorted(reader.unparsed)),
     )
 

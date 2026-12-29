@@ -51,7 +51,12 @@ def outcome(record: RunRecord, log: str) -> Outcome:
         good = sum(row.ok for row in rows)
         if total:
             return sweep_outcome(good, total)
-    if record.smoke and smoke_verdict(record, log)[0]:
+    programs = started_programs(record)
+    passed = record.smoke and smoke_verdict(record, log)[0]
+    ended_well = record.state == "COMPLETE" and record.exit_code == 0 and not record.time_limit_reached
+    if programs.failed and (passed or ended_well):
+        return Outcome(PARTLY, f"{programs.failed} program{'s' if programs.failed > 1 else ''} failed")
+    if passed:
         return Outcome(OK, "no errors")
     if record.time_limit_reached:
         return Outcome(PARTLY, "stopped by the time limit")
@@ -68,6 +73,51 @@ def outcome(record: RunRecord, log: str) -> Outcome:
     if any(h.get("what") == "bootstrap_error" for h in record.history):
         return Outcome(BAD, "could not start")
     return Outcome(BAD, "failed" if record.exit_code is None else f"exit code {record.exit_code}")
+
+
+@dataclass(frozen=True)
+class StartedPrograms:
+    """The Python programs that the run's program started, if any of them failed (job/started.py)."""
+
+    count: int = 0
+    failed: int = 0
+    errors: tuple[str, ...] = ()  # "dot.py: ValueError: bad shape (2 times)"
+
+    @property
+    def text(self) -> str:
+        """For the end of a sentence."""
+        if self.count == 1:
+            return "the Python program it started failed"
+        which = f"all {self.count}" if self.failed == self.count else f"{self.failed} of the {self.count}"
+        return f"{which} Python programs it started failed"
+
+    @property
+    def sentence(self) -> str:
+        return self.text[0].upper() + self.text[1:]
+
+
+def started_programs(record: RunRecord) -> StartedPrograms:
+    found = next((h["started"] for h in reversed(record.history) if isinstance(h.get("started"), dict)), None)
+    if not found or not found.get("failed"):
+        return StartedPrograms()
+    errors, told = [], 0
+    for kind in found.get("errors") or []:
+        times = int(kind.get("times") or 1)
+        told += times
+        whose = f"{kind['experiment']}: " if kind.get("experiment") else ""
+        errors.append(
+            f"{whose}{kind.get('program')}: {kind.get('error') or _exit_words(kind.get('exit'))}"
+            + (f" ({times} times)" if times > 1 else "")
+        )
+    if told < found["failed"]:
+        errors.append(f"and {found['failed'] - told} more")
+    return StartedPrograms(int(found.get("count") or 0), int(found["failed"]), tuple(errors))
+
+
+def _exit_words(code: Any) -> str:
+    if code in SIGNALS:
+        return SIGNALS[code]
+    return f"ended by signal {-code}" if isinstance(code, int) and code < 0 else f"ended with exit code {code}"
 
 
 def why(record: RunRecord, log: str) -> str:
@@ -203,6 +253,7 @@ def details(
     numbers = store.numbers()
     log = store.read_log(record.run_id)
     number, result, at = numbers[record.run_id], outcome(record, log), started(record)
+    programs = started_programs(record)
     day = "" if at is None else f"today at {at:%H:%M}" if at.date() == now.date() else f"{at.day} {at:%b %Y at %H:%M}"
     lines: list[Line] = [
         [(f"Run {number}", "bold"), ("   ", ""), (marks[result.mark], STYLES[result.mark]), (f" {result.text}", "")],
@@ -222,6 +273,7 @@ def details(
         ("Error", why(record, log)),
         ("Where", "" if result.cause is None else result.cause.place),
         *failed_experiments(record, log),
+        ("Programs", "\n".join([programs.sentence, *programs.errors]) if programs.failed else ""),
         ("Values", "   ".join(f"{k} {_number(v)}" for k, v in values(log)[:VALUES_SHOWN])),
         ("Code", code_changes(store, record, numbers)),
         ("Chain", f"part {record.chain_index} of up to {record.chain_total}" if record.chain_total > 1 else ""),

@@ -8,7 +8,7 @@ program that was exiting (seen on Kaggle, 2026-12-23). A problem in here must ne
 its own is guarded, and the wrapped functions always run exactly as they would without it.
 
 Each process writes its totals to <KGPU_USAGE_DIR>/<pid>.json, at most every few seconds and once at exit; the job
-reads them (bootstrap.read_usage).
+reads them (bootstrap.read_usage). Python runs only one sitecustomize, so this file also loads job/started.py.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+from collections.abc import Callable, Mapping
 from typing import Any
 
 WRITE_EVERY_S = 5.0
@@ -36,10 +37,41 @@ def run_machine_sitecustomize() -> None:
         return
 
 
+def when_imported(actions: Mapping[str, Callable[[Any], None]]) -> None:
+    """Pass each module named in `actions` to its function: now if it is imported already, else right after."""
+    import importlib.util
+
+    waiting = dict(actions)
+    for name in [name for name in waiting if name in sys.modules]:
+        waiting.pop(name)(sys.modules[name])
+
+    class Finder:
+        """Sees the import of each module once."""
+
+        @staticmethod
+        def find_spec(name: str, path: Any = None, target: Any = None) -> Any:
+            act = waiting.pop(name, None)
+            if act is None:
+                return None
+            spec = importlib.util.find_spec(name)  # the normal search: this name is no longer waiting
+            if spec is None or spec.loader is None:
+                return spec
+            run = spec.loader.exec_module
+
+            def exec_module(module: Any) -> None:
+                run(module)
+                with contextlib.suppress(Exception):  # another version of it: leave it as it is
+                    act(module)
+
+            spec.loader.exec_module = exec_module  # type: ignore[method-assign]
+            return spec
+
+    sys.meta_path.insert(0, Finder)
+
+
 def install(folder: str) -> None:
     import atexit
     import functools
-    import importlib.util
     import json
     import time
 
@@ -125,32 +157,11 @@ def install(folder: str) -> None:
         "torch.utils.data.dataloader": wrap_loader,
     }
 
-    class Finder:
-        """Sees the import of each module above once, and wraps its function as soon as the module has run."""
-
-        @staticmethod
-        def find_spec(name: str, path: Any = None, target: Any = None) -> Any:
-            wrap = waiting.pop(name, None)
-            if wrap is None:
-                return None
-            spec = importlib.util.find_spec(name)  # the normal search: this name is no longer waiting
-            if spec is None or spec.loader is None:
-                return spec
-            run = spec.loader.exec_module
-
-            def exec_module(module: Any) -> None:
-                run(module)
-                with contextlib.suppress(Exception):  # another PyTorch version: count nothing
-                    wrap(module)
-
-            spec.loader.exec_module = exec_module  # type: ignore[method-assign]
-            return spec
-
     def finish() -> None:
         with contextlib.suppress(Exception):
             write(force=True)
 
-    sys.meta_path.insert(0, Finder)
+    when_imported(waiting)
     atexit.register(finish)
 
 
@@ -159,3 +170,8 @@ if __name__ == "sitecustomize":
     if os.environ.get("KGPU_USAGE_DIR"):
         with contextlib.suppress(Exception):
             install(os.environ["KGPU_USAGE_DIR"])
+    if os.environ.get("KGPU_STARTED"):
+        with contextlib.suppress(Exception):
+            import kgpu_started  # type: ignore[import-not-found]  # job/started.py, next to this file on Kaggle
+
+            kgpu_started.install(os.environ["KGPU_STARTED"], when_imported)

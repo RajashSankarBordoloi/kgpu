@@ -91,6 +91,7 @@ it, kgpu asks instead of passing it on.
    | DistributedDataParallel / `init_process_group`, Hugging Face Trainer, Accelerate | `torchrun`, one process per GPU |
    | Hugging Face Trainer with `device_map="auto"` | `python` (one process spreads the model over both GPUs) |
    | PyTorch Lightning, `torch.multiprocessing.spawn` | `python` (they start their own processes) |
+   | starts programs with `subprocess` and gives each its GPU (`CUDA_VISIBLE_DEVICES`) | `python` |
    | anything else | `python`, on one GPU |
    | a notebook (`.ipynb`) | IPython, so `!pip` and `%magic` lines work |
 

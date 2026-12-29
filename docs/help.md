@@ -36,6 +36,18 @@ Exit codes:
 | `5` | Kaggle refused the request, or started every attempt of a GPU run without a GPU |
 | `6` | network problem |
 | `130` | you detached with Ctrl-C |
+| `141` | the program that read kgpu's output (such as `head`) ended first, so kgpu stopped before it was done |
+
+## Programs that your script starts
+
+A script can start other Python programs, for example one on each GPU, and end without an error although they crashed.
+kgpu notes how they end and says so: "finished, but 2 of the 4 Python programs it started failed", with their errors.
+
+- It is a warning. The run still counts as finished and the exit code stays `0`, because kgpu cannot know whether your
+  script expected the error. To make it a failure, let your script end with `sys.exit(1)`.
+- It sees programs started with `subprocess`, but not `python -c`, and not those that are given an environment without
+  the `PYTHONPATH` of your script.
+- `lint = false` in `kgpu.toml` turns it off, together with kgpu's advice about slow code.
 
 ## GPU hours
 

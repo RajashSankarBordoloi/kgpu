@@ -71,3 +71,7 @@ EXIT_NO_GPU = KaggleRefusedError.exit_code
 
 EXIT_DETACHED = 130
 """Exit code after the user pressed Ctrl-C to detach from a running job (128 + SIGINT, shell convention)."""
+
+EXIT_CUT_SHORT = 141
+"""Exit code when the program that read the output ended first, as in `kgpu logs | head` (128 + SIGPIPE, shell
+convention). The command did not get to its end: `kgpu run` may not have sent the run yet."""

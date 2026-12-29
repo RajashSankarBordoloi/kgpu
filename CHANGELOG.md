@@ -6,17 +6,28 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The start of a run shows how long the script really has: with `--time 2h`, kgpu asks it to stop and save after 1 h
+  49 min. [How much time a script gets](docs/long-runs.md) also explains `KGPU_DEADLINE`, with which a script can plan.
+- kgpu says when Python programs that your script started have failed, with their errors. Until now a run could end with
+  "no errors" although all of them had crashed. It is a warning: the exit code does not change.
+
 ### Changed
 
 - `kgpu logs` for a run that is still going prints what is there and stops. To follow a run, use `kgpu attach`.
 - `--plain` shows the first 20 lines of the values you give to `kgpu.log()`, then a line every 30 seconds, and always the
   last one. A script that logs every step filled the output with dozens of lines a minute. `kgpu logs` has all of them.
 - `kgpu runs 12` says why a run could not start, with pip's own reason when installing packages failed.
+- A script that starts its own programs and gives each a GPU is no longer said to use one GPU. It runs as before.
+- A run that reached its time limit says why it was stopped before the time you gave.
 
 ### Fixed
 
 - `kgpu attach` and `kgpu run` gave up when Kaggle got too many requests from your account. They now wait and ask again,
   for up to an hour.
+- On Windows, `kgpu runs | head` and other commands whose reader stops early ended with "unexpected error". They now end
+  quietly, with exit code 141 if kgpu had to stop before it was done. On Linux and macOS that was 0, a success.
 
 ## [0.10.0] - 2026-12-27
 

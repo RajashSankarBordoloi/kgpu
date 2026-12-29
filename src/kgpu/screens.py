@@ -16,10 +16,20 @@ from kgpu.events import parse_event
 from kgpu.known_errors import advice
 from kgpu.launch import LaunchPlan
 from kgpu.numbering import KGPU_FOLDER
-from kgpu.overview import Outcome, cost, outcome, program_seconds, shown_path, values, what, why
+from kgpu.overview import (
+    Outcome,
+    cost,
+    outcome,
+    program_seconds,
+    shown_path,
+    started_programs,
+    values,
+    what,
+    why,
+)
 from kgpu.progress import duration
-from kgpu.protocol import EventType
-from kgpu.runs import RunRecord, RunStore, smoke_verdict
+from kgpu.protocol import EventType, stop_after
+from kgpu.runs import GPU_ONLY_ERRORS, RunRecord, RunStore, smoke_verdict
 from kgpu.style import BAD, DOT, NEUTRAL, NO_BREAK, OK, PARTLY, QUIET, STYLES, Line
 
 FILES_SHOWN = 4
@@ -33,13 +43,14 @@ BY_THE_USER = "Canceled by request."  # what Kaggle says after `kgpu stop` and i
 
 def start(
     record: RunRecord, number: int, plan: LaunchPlan, before: str, sends: str, installs: str, results: str,
-    width: int | None
+    width: int | None, warn_margin_s: int | None = None
 ) -> list[Line]:  # fmt: skip
-    """`sends`: see sending(). `results`: the folder they will come to."""
+    """`sends`: see sending(). `results`: the folder they will come to. `warn_margin_s`: as in the settings."""
     title: Line = [(f"Run {number}", "bold"), (f"   {what(record)}{', free test' if record.smoke else ''}", "")]
     items = [
         (("GPUs", gpus(plan)) if record.gpu else ("Where", "Kaggle, without a GPU")),
         ("Cost", limit(record)),
+        ("Time", "" if warn_margin_s is None else time_to_work(record, warn_margin_s)),
         ("Before", before),
         ("Sends", sends),
         ("Installs", installs),
@@ -85,6 +96,17 @@ def limit(record: RunRecord) -> str:
         longest = f"{record.chain_total} runs of {longest}"
     left = record.quota_left_s
     return f"at most {longest}" + ("" if left is None else f" of your {left / 3600:.1f} GPU hours left")
+
+
+def time_to_work(record: RunRecord, warn_margin_s: int) -> str:
+    """The limit is when Kaggle stops the run. A program gets less than that, which decides how much fits into it."""
+    seconds = stop_after(record.time_limit_s, warn_margin_s)
+    if seconds <= 0:
+        return ""
+    whole = seconds - seconds % 60 if seconds >= 3600 else seconds  # never more than it gets
+    who = "experiments are" if record.launch == "sweep" else "your script is"
+    each = " each" if record.chain_total > 1 else ""
+    return f"{duration(record.time_limit_s)} at most{each}; {who} asked to stop after {exact(whole)}"
 
 
 def without_you(record: RunRecord, number: int, width: int | None) -> list[Line]:
@@ -188,6 +210,9 @@ def _headline(record: RunRecord, number: int, result: Outcome, log: str) -> tupl
         return f"{run} finished", f"{inside}: {result.text.replace(' worked', ' experiments worked')}"
     if record.smoke and result.mark == OK:
         return f"{run}: no errors", inside
+    programs = started_programs(record)
+    if result.mark == PARTLY and not record.time_limit_reached and programs.failed:
+        return f"{run} finished", f"{inside}, but {programs.text}"
     if result.mark == PARTLY:
         return f"{run} reached its time limit", after
     if result.mark == OK:
@@ -200,6 +225,19 @@ def _headline(record: RunRecord, number: int, result: Outcome, log: str) -> tupl
 
 
 def _why(record: RunRecord, result: Outcome, log: str, width: int | None) -> list[Line]:
+    lines = _why_it_ended(record, result, log, width)
+    programs = started_programs(record)
+    if not programs.failed or result.cause is not None:  # a cause that the log shows says more
+        return lines
+    if record.time_limit_reached or result.mark != PARTLY:  # else the headline says it
+        lines = [*lines, [(f"  {programs.sentence}:", "")]]
+    lines += [[(f"  {part}", STYLES[PARTLY])] for text in programs.errors for part in _wrapped(text, width)]
+    if record.smoke and any(known in text for known in GPU_ONLY_ERRORS for text in programs.errors):
+        lines.append([("  A free test has no GPU, so an error about a missing GPU is expected here.", "")])
+    return lines
+
+
+def _why_it_ended(record: RunRecord, result: Outcome, log: str, width: int | None) -> list[Line]:
     if record.smoke and result.mark == OK:
         if record.exit_code == 0 and not record.time_limit_reached:
             return []
@@ -207,6 +245,10 @@ def _why(record: RunRecord, result: Outcome, log: str, width: int | None) -> lis
         return [[(f"  It {reason}.", "")]]
     if record.state.startswith("CANCEL") and record.failure and record.failure != BY_THE_USER:
         return [[(f"  {record.failure}", "")]]
+    if result.mark == PARTLY and record.time_limit_reached and record.launch != "sweep":
+        longest = duration(record.time_limit_s)
+        text = f"Its limit is {longest}. kgpu asks a script to stop before that, so that it can save."
+        return [[(f"  {part}", "")] for part in _wrapped(text, width)]
     if result.mark != BAD or record.no_gpu or record.launch == "sweep":
         return []
     found = result.cause
@@ -246,6 +288,11 @@ def _next(record: RunRecord, result: Outcome, log: str) -> str:
         return "try again later, or use --gpus 0 for a run without a GPU"
     if record.smoke and result.mark == OK:
         return f"{_real_run(record)}\nGPU speed and GPU memory were not tested"
+    if result.mark == PARTLY and started_programs(record).failed:
+        if record.smoke:
+            return "find out why before a run with a GPU"
+        if not record.time_limit_reached:
+            return "find out why, and check that the results are complete"
     if result.mark == PARTLY and record.launch != "sweep" and record.chain_total == 1:
         return f"give it more time with --time, or save checkpoints and use --chain:\n{style.DOCS}long-runs.md"
     if record.launch == "sweep" and result.mark != OK and result.text.endswith("worked"):

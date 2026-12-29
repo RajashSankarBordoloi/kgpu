@@ -37,12 +37,13 @@ def _end(store: runs.RunStore, log: str = "", files: dict[str, int] | None = Non
 def test_the_start_says_what_where_and_the_most_it_can_cost(store: runs.RunStore) -> None:
     record = _add(store, IDS[0], args=["--lr", "1e-3"], time_limit_s=43200, quota_left_s=91656.0)
     text = _text(
-        screens.start(record, 12, DDP, "", "9 files, 2 KB, privately", "requirements.txt", "outputs/12-train/", 80)
+        screens.start(record, 12, DDP, "", "9 files, 2 KB, privately", "requirements.txt", "outputs/12-train/", 80, 600)
     )
     assert text.splitlines()[1:] == [
         "Run 12   train.py --lr 1e-3",
         "  GPUs      both: the code calls init_process_group",
         "  Cost      at most 12 h of your 25.5 GPU hours left",
+        "  Time      12 h at most; your script is asked to stop after 11 h 49 min",
         "  Sends     9 files, 2 KB, privately",
         "  Installs  requirements.txt",
         "  Results   outputs/12-train/ when it ends",
@@ -53,6 +54,28 @@ def test_the_start_says_what_where_and_the_most_it_can_cost(store: runs.RunStore
     assert "free test" in text and "free, at most 5 min" in text and "without a GPU" in text
     chain = _add(store, IDS[2], chain_total=3, time_limit_s=43200, quota_left_s=None)
     assert screens.limit(chain) == "at most 3 runs of 12 h"  # the hours left are not known: not claimed
+
+
+@pytest.mark.parametrize(
+    ("limit", "margin", "fields", "said"),
+    [
+        (7200, 600, {}, "2 h at most; your script is asked to stop after 1 h 49 min"),  # 109 min 30 s
+        (3000, 500, {}, "50 min at most; your script is asked to stop after 41 min 10 s"),
+        (300, 50, {"smoke": True}, "5 min at most; your script is asked to stop after 3 min 40 s"),
+        (
+            7200,
+            600,
+            {"launch": "sweep"},
+            "2 h at most; experiments are asked to stop after 1 h 49 min",
+        ),
+        (7200, 600, {"chain_total": 3}, "2 h at most each; your script is asked to stop after 1 h 49 min"),
+        (60, 45, {}, ""),  # nothing true to say
+    ],
+)
+def test_the_start_says_how_long_the_program_really_has(
+    store: runs.RunStore, limit: int, margin: int, fields: dict[str, Any], said: str
+) -> None:
+    assert screens.time_to_work(_add(store, IDS[0], time_limit_s=limit, **fields), margin) == said
 
 
 def test_success_shows_cost_values_and_the_biggest_files(store: runs.RunStore) -> None:

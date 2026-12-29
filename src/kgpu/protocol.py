@@ -52,7 +52,10 @@ class EventType:
     # a sweep experiment is over: experiment, exit (null: never started, then not_run says why), seconds, waiting (how
     # many have not started yet); time_limit: true if the time limit stopped it, whatever its exit code
     EXPERIMENT_END = "experiment_end"
-    DONE = "done"  # exit, deadline_signal_sent, time_limit_reached (was stopped for it), seconds
+    # exit, deadline_signal_sent, time_limit_reached (was stopped for it), seconds; started, only if Python programs
+    # that the user's program started failed (job/started.py): count (how many it started), failed (how many of them),
+    # errors: [{program, times, error or exit; experiment (sweep only)}], the first few kinds
+    DONE = "done"
 
 
 class Env:
@@ -66,6 +69,7 @@ class Env:
     INPUTS = "KGPU_INPUTS"  # JSON {name: mount path} of every --data input
     SMOKE = "KGPU_SMOKE"  # "1" in a free test (`kgpu try`: no GPU, short): code may shorten its work when set
     USAGE_DIR = "KGPU_USAGE_DIR"  # where job/usage.py writes its counts (unset: it counts nothing)
+    STARTED = "KGPU_STARTED"  # the file for the notes of job/started.py (unset: it notes nothing)
     RESUME_DIR = "KGPU_RESUME_DIR"  # outputs of the previous run in a chain, for kgpu.Checkpointer.load_latest
 
 
@@ -73,7 +77,7 @@ class JobPaths:
     WORK_DIR = "/kaggle/working"  # saved as the session's output
     INPUT_DIR = "/kaggle/input"  # read-only mounts of datasets, notebooks, competitions, models
     RUNTIME_DIR = "/tmp/kgpu_runtime"  # the shipped `kgpu` helpers; not saved
-    USAGE_DIR = "/tmp/kgpu_usage"  # job/usage.py as sitecustomize.py, and the counts it writes; not saved
+    USAGE_DIR = "/tmp/kgpu_usage"  # job/usage.py as sitecustomize.py, job/started.py, and what they write; not saved
     STOP_DIR = "/tmp/kgpu_stopped"  # Env.STOP_NOTE of each program; not saved
     MANIFEST = "kgpu_manifest.json"  # provenance record written at the end of every run
     METRICS = "metrics.jsonl"  # one JSON object per kgpu.log() call
@@ -105,6 +109,14 @@ class KaggleJobApi:
 
 CHECKPOINT_DIRNAME = "checkpoints"  # kgpu.Checkpointer's default folder, under the job's output folder
 CHECKPOINT_NAME = re.compile(r"^ckpt-(\d{9,})\.pt$")  # ckpt-<step, 9+ digits>.pt
+
+
+START_SLACK_S = 30  # Kaggle's clock starts a little before the job's own
+
+
+def stop_after(time_limit_s: float, warn_margin_s: float) -> float:
+    """Seconds from the job's start (installing packages included) until the program gets SIGTERM, so it can save."""
+    return time_limit_s - START_SLACK_S - warn_margin_s
 
 
 def checkpoint_name(step: int) -> str:

@@ -133,6 +133,38 @@ def test_plain_python_is_recognized(tmp_path: Path, code: str) -> None:
     assert _launch(tmp_path, "train.py", {"train.py": code}) == "python"
 
 
+START = "import os, subprocess, sys\n"
+
+
+@pytest.mark.parametrize(
+    ("code", "gives"),
+    [
+        (START + "subprocess.Popen(['x'], env={**os.environ, 'CUDA_VISIBLE_DEVICES': str(card)})\n", True),
+        (START + "subprocess.run(['x'], env=dict(os.environ, CUDA_VISIBLE_DEVICES='1'))\n", True),
+        (START + "env = os.environ.copy()\nenv['CUDA_VISIBLE_DEVICES'] = '1'\nsubprocess.run(['x'], env=env)\n", True),
+        (START + "os.system(f'CUDA_VISIBLE_DEVICES={card} python x.py &')\n", True),
+        # for the script itself, which also starts something
+        (START + "os.environ['CUDA_VISIBLE_DEVICES'] = '0'\nsubprocess.run(['nvidia-smi'])\n", False),
+        (START + "os.environ.update({'CUDA_VISIBLE_DEVICES': '0'})\nsubprocess.run(['nvidia-smi'])\n", False),
+        (START + "print(os.environ.get('CUDA_VISIBLE_DEVICES'))\nsubprocess.run(['nvidia-smi'])\n", False),
+        ("'Use: CUDA_VISIBLE_DEVICES=0 python x.py'\n" + START + "subprocess.run(['nvidia-smi'])\n", False),
+        ("import os\nsettings = {'CUDA_VISIBLE_DEVICES': '0'}\n", False),  # starts nothing
+    ],
+)
+def test_a_script_that_gives_each_program_its_gpu(tmp_path: Path, code: str, gives: bool) -> None:
+    (tmp_path / "train.py").write_text(code, encoding="utf-8")
+    plan = plan_launch(tmp_path, ("train.py",), None, "train.py")
+    assert (plan.launch, plan.nproc) == ("python", 1)  # what is started stays the same: only the words differ
+    assert (plan.reason == "your script starts its own programs and picks the cards") is gives, plan.reason
+    assert gives or plan.reason.startswith("single process")
+
+
+def test_the_scripts_own_training_on_both_gpus_comes_first(tmp_path: Path) -> None:
+    code = START + "import torch\ntorch.distributed.init_process_group('nccl')\n"
+    code += "subprocess.run(['x'], env={'CUDA_VISIBLE_DEVICES': '0'})\n"
+    assert _launch(tmp_path, "train.py", {"train.py": code}) == "torchrun"
+
+
 def test_code_that_does_not_parse_here_is_read_as_text(tmp_path: Path) -> None:
     files = {"train.py": "import torch.distributed as dist\ndist.init_process_group('nccl')\nnew syntax here\n"}
     assert _launch(tmp_path, "train.py", files) == "torchrun"

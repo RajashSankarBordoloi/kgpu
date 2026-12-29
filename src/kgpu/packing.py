@@ -44,7 +44,8 @@ SECRET_PATTERNS = ("kaggle.json", "access_token", "access_token.txt", ".env", ".
 EXCLUDED_FILE_PATTERNS = ("*.pyc", "*.pyo", ".DS_Store", "Thumbs.db", *SECRET_PATTERNS)
 
 RUNTIME_MODULES = ("__init__.py", "protocol.py", "metrics.py", "ckpt.py")  # shipped verbatim: `import kgpu` in jobs
-USAGE_MODULE = "job/usage.py"  # shipped with runs only; installed apart from the package (bootstrap.install_runtime)
+# Shipped with runs only; installed apart from the package (bootstrap.install_runtime)
+WATCH_MODULES = ("job/usage.py", "job/started.py")
 
 
 @dataclass(frozen=True)
@@ -352,7 +353,8 @@ def runtime_sources() -> dict[str, str]:
 
 def render_job_script(config: dict[str, Any], payload_b64: str) -> str:
     protocol = resources.files("kgpu").joinpath("protocol.py").read_text(encoding="utf-8")
-    runtime = {**runtime_sources(), USAGE_MODULE: (resources.files("kgpu") / USAGE_MODULE).read_text(encoding="utf-8")}
+    watching = {name: (resources.files("kgpu") / name).read_text(encoding="utf-8") for name in WATCH_MODULES}
+    runtime = {**runtime_sources(), **watching}
     bootstrap = resources.files("kgpu.job").joinpath("bootstrap.py").read_text(encoding="utf-8")
     # Values travel as JSON text inside Python string literals (repr), then json.loads (see protocol.config_line).
     header = (

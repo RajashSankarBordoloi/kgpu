@@ -31,4 +31,23 @@ has passed since the first step. It warns if the time limit will come first. It 
 run (same files, arguments and data) finished before, kgpu tells you how long it took. In a sweep, each experiment gets
 its own estimate.
 
+## How much time a script gets
+
+`--time` is the most a run can cost. A script gets a little less, so that it can save before Kaggle stops the run:
+
+| `--time` | Asked to stop (SIGTERM) after | Ended after |
+|---|---|---|
+| `50m` | 41 min 10 s | 49 min 30 s |
+| `2h` | 1 h 49 min 30 s | 1 h 59 min 30 s |
+| `12h` | 11 h 49 min 30 s | 11 h 59 min 30 s |
+
+The time counts from the start of the job on Kaggle: installing packages is part of it, waiting for a machine is not.
+kgpu shows it when a run starts.
+
+- **To plan with it in your code**, read the environment variable `KGPU_DEADLINE`: the time by which the script should
+  have saved and ended, at most a minute before the signal. It is a Unix time, as from `time.time()`. It is not set
+  outside of kgpu. `kgpu.Checkpointer` already uses it.
+- **To change it**, set `warn_margin_s` in `kgpu.toml`: the seconds between the signal and the end. Without it, that is a
+  sixth of `--time`, and at most 10 minutes. A script that saves all the time needs less, for example `warn_margin_s = 60`.
+
 `import kgpu` also works outside a job. There, the same calls save to `./checkpoints` and print metrics.

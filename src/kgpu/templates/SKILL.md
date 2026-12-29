@@ -15,7 +15,8 @@ kgpu packs the project folder, runs a script on Kaggle and brings the outputs ba
 1. **Ask before spending GPU time.** Say what will run and the most it can cost: the `--time` value. Wait for a yes.
    Free, without asking: `kgpu try`, `--gpus 0`, `kgpu quota`, `kgpu runs`, `kgpu compare`.
 2. **Test for free first.** Run `kgpu try train.py` before the first GPU run and after every code change.
-3. **Always set `--time`** on GPU runs, a little above what you expect. It is a hard limit on the cost.
+3. **Always set `--time`** on GPU runs, a little above what you expect. It is a hard limit on the cost. The script gets
+   less: kgpu asks it to stop up to 10 minutes earlier, so that it can save. The start of a run shows the exact time.
 4. **Do not run `kgpu login` yourself.** It opens the user's browser. If a command exits with code 3, ask the user to
    run it. Never print or read the files in `~/.kaggle`.
 5. **Ask before `kgpu stop` and `kgpu clean`.** Stopping loses unsaved work. Cleaning deletes from the user's account.
@@ -38,6 +39,8 @@ kgpu attach --plain                                   # follow it; when it is ov
 - When `state` is `COMPLETE` or `ERROR`, run `kgpu attach --plain` once: it downloads the outputs to
   `outputs/<number>-<script>/` and prints how the run ended, the GPU hours used and, if it failed, the cause. `kgpu logs` prints the program's
   output again; for a job that is still running, what it has printed until now, and then it stops.
+- "finished, but 2 of the 4 Python programs it started failed" is not a success, although the exit code is 0 (with
+  `--json`: `started_programs`). Find out why before you go on, above all before a GPU run.
 - `kgpu runs` lists all runs with their number, result and cost; `kgpu runs 12` shows one, with the cause if it failed.
 - Every command takes `--json` (one JSON object per line) or `--plain`.
 
