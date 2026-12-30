@@ -98,13 +98,31 @@ def test_a_crash_before_the_script_stops_it_counts(job: Any) -> None:
 
 def test_equal_failures_are_counted_together_and_modules_have_their_name(job: Any) -> None:
     found = job("""
-        started = [subprocess.Popen([P, "child.py", how], stderr=-3) for how in ("raise", "raise", "fine")]
-        [p.wait() for p in started]
+        for how in ("raise", "raise", "fine"):
+            subprocess.run([P, "child.py", how], stderr=-3)
         subprocess.run([P, "-m", "json.tool", "not-there.json"], capture_output=True)
         """)
     assert (found["count"], found["failed"]) == (4, 3)
     assert found["errors"][0] == {"program": "child.py", "error": "ValueError: bad shape", "times": 2}
     assert found["errors"][1]["program"] == "json.tool"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows can lose simultaneous notes; kgpu jobs run on Linux")
+def test_programs_that_fail_at_the_same_moment_are_all_counted(job: Any) -> None:
+    (Path(bootstrap.WORK_DIR) / "together.py").write_text(
+        "import sys, time\ntime.sleep(max(0, float(sys.argv[1]) - time.time()))\nraise ValueError('bad')\n"
+    )
+    found = job("""
+        import time
+        at = str(time.time() + 2)
+        started = [subprocess.Popen([P, "together.py", at], stderr=-3) for _ in range(12)]
+        [p.wait() for p in started]
+        """)
+    assert found == {
+        "count": 12,
+        "failed": 12,
+        "errors": [{"program": "together.py", "error": "ValueError: bad", "times": 12}],
+    }
 
 
 def test_the_programs_own_output_and_result_are_the_same(job: Any) -> None:

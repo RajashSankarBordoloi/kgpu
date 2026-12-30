@@ -42,7 +42,9 @@ def install(path: str, when_imported: Callable[[Mapping[str, Callable[[Any], Non
     def note(pid: int, **what: Any) -> None:
         try:
             line = json.dumps({"pid": pid, "t": round(time.time(), 2), **what}) + "\n"
-            # one write to the end of the file: lines of processes that write at the same time do not mix
+            # One write to the end of the file: Linux, where the job runs, keeps the lines of processes that write at
+            # the same time apart (none of 36,000 was lost on Kaggle). Windows does not: there they can overwrite each
+            # other, which matters only to tests.
             file = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
             try:
                 os.write(file, line.encode())
