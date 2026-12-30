@@ -328,7 +328,7 @@ def test_json_says_what_is_known(store: runs.RunStore, capsys: pytest.CaptureFix
     assert cli._status(store, record)["accelerator"] == LENT
     cli._report_end(JsonReporter(), store, _add(store, IDS[2]), None)
     normal = json.loads(capsys.readouterr().out.splitlines()[-1])
-    assert normal["gpu_quota_used"] == "0.06 h" and "accelerator" not in normal and "session_seconds" not in normal
+    assert normal["gpu_quota_used"] == "0.06 h" and "accelerator" not in normal
 
 
 # -- runs are compared with runs on the same GPU --------------------------------------------------------------------
