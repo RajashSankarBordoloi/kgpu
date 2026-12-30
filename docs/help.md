@@ -29,7 +29,7 @@ These fields say what the state and the exit code do not. They are in the final 
 
 | Field | Meaning |
 |---|---|
-| `time_limit_reached` | `true`: the time limit stopped your program. Such a run can be `COMPLETE` with exit code 0, like one that finished. |
+| `time_limit_reached` | `true`: the time limit stopped your program. Such a run can be `COMPLETE` with exit code 0, like one that finished. In a sweep: it stopped an experiment, or left no time to start one. |
 | `gpu_hours` | GPU hours the run used, as a number; `0` without a GPU |
 | `session_seconds` | how long the Kaggle session ran |
 | `free_test` | whether it was a `kgpu try` |

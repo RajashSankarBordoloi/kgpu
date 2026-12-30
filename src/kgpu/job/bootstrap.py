@@ -683,6 +683,7 @@ class Outcome:
     seconds: float = 0.0
     slot: int | None = None
     not_run: str = ""
+    too_late: bool = False  # it never ran because there was no time left for it
     told: bool = False  # it stopped before that, because kgpu.Checkpointer told it to
 
     @property
@@ -742,13 +743,17 @@ def _clock_words(seconds: float) -> str:
     return f"{s // 60} min {s % 60} s" if s < 3600 else f"{s // 3600} h {s % 3600 // 60} min"
 
 
-def _why_not_start(warn_at: float, shortest: float | None) -> str:
-    """Why the next experiment must not start, or "". It never depends on the experiments' results."""
+def _no_time(warn_at: float, shortest: float | None) -> str:
+    """Why it is too late to start the next experiment, or "". It never depends on the experiments' results."""
     left = warn_at - time.time()
     if left <= 0:
         return "the time limit was reached"
     if shortest is not None and left < shortest:
         return f"too little time left ({_clock_words(left)}; the shortest experiment took {_clock_words(shortest)})"
+    return ""
+
+
+def _no_room() -> str:
     if os.path.isdir(WORK_DIR) and shutil.disk_usage(WORK_DIR).free < MIN_FREE_BYTES:
         return "the output disk is full (Kaggle saves at most 20 GB)"
     return ""
@@ -790,7 +795,8 @@ def run_queue(
                 leave(run)
         while waiting and free:
             item = waiting.pop(0)
-            reason = _why_not_start(warn_at, shortest) if item.name is not None else ""
+            late = _no_time(warn_at, shortest) if item.name is not None else ""
+            reason = late or (_no_room() if item.name is not None else "")
             if not reason:
                 try:
                     proc = _start(item.make(free[0]), relays)
@@ -801,7 +807,7 @@ def run_queue(
                 else:
                     running.append(_Running(item, proc, free.pop(0), time.time()))
                     continue
-            ended(item, Outcome(None, not_run=reason))
+            ended(item, Outcome(None, not_run=reason, too_late=bool(late)))
         for run in list(running):
             name, now, code = run.item.name, time.time(), run.proc.poll()
             if code is not None:
@@ -1338,7 +1344,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             results.update(run_queue(queue, SWEEP_SLOTS, deadline, warn_at, "sweep"))
             exit_code = aggregate_exit(results)
             warned = any(outcome.warned for outcome in results.values())
-            reached = any(outcome.time_limit for outcome in results.values())
+            reached = any(outcome.time_limit or outcome.too_late for outcome in results.values())
         else:
             exit_code, warned = run_child(config, deadline, warn_at, secrets)
             reached = warned or os.path.exists(stop_note(None))
