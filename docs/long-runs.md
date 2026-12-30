@@ -37,12 +37,13 @@ its own estimate.
 
 | `--time` | Asked to stop (SIGTERM) after | Ended after |
 |---|---|---|
+| `5m` (`kgpu try`) | 3 min 40 s | 4 min 30 s |
 | `50m` | 41 min 10 s | 49 min 30 s |
 | `2h` | 1 h 49 min 30 s | 1 h 59 min 30 s |
 | `12h` | 11 h 49 min 30 s | 11 h 59 min 30 s |
 
 The time counts from the start of the job on Kaggle: installing packages is part of it, waiting for a machine is not.
-kgpu shows it when a run starts.
+kgpu shows it when a run starts. If a free test needs longer: `kgpu try train.py --time 10m`.
 
 - **To plan with it in your code**, read the environment variable `KGPU_DEADLINE`: the time by which the script should
   have saved and ended, at most a minute before the signal. It is a Unix time, as from `time.time()`. It is not set

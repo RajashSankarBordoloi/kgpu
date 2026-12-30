@@ -56,7 +56,17 @@ def _text(lines: list[style.Line]) -> str:
         ({}, METRICS, "ok", "loss 0.5432"),  # not the learning rate, although it was logged first
         ({}, "", "ok", "done"),
         ({"state": "ERROR", "exit_code": 1}, CRASH, "bad", "KeyError"),
-        ({"state": "ERROR", "exit_code": 3}, "", "bad", "exit code 3"),
+        ({"state": "ERROR", "exit_code": 1}, "", "bad", "exit code 1"),
+        ({"state": "ERROR", "exit_code": 2}, "", "bad", "exit code 2"),  # what Python and most programs use for errors
+        ({"state": "ERROR", "exit_code": 10}, "", "partly", "ended with exit code 10"),  # the script's own: no verdict
+        ({"state": "ERROR", "exit_code": 10}, CRASH, "bad", "KeyError"),  # an error in the log says more
+        ({"state": "ERROR", "exit_code": 120}, "", "bad", "exit code 120"),  # Python's own: its output was cut off
+        ({"state": "ERROR", "exit_code": 127}, "", "bad", "exit code 127"),  # a shell's: there is no such command
+        ({"state": "ERROR", "exit_code": 137}, "", "bad", "killed (often: out of memory)"),
+        ({"state": "ERROR", "exit_code": 10, "time_limit_reached": True}, "", "partly", "stopped by the time limit"),
+        ({"state": "ERROR", "exit_code": 10, "history": [{"what": "bootstrap_error"}]}, "", "bad", "could not start"),
+        ({"state": "CANCEL_ACKNOWLEDGED", "exit_code": 10}, "", "neutral", "cancelled"),
+        ({"smoke": True, "gpu": False, "state": "ERROR", "exit_code": 7}, "", "partly", "ended with exit code 7"),
         ({"state": "ERROR", "exit_code": -9}, "", "bad", "killed (often: out of memory)"),
         ({"state": "ERROR", "exit_code": 0}, "", "bad", "Kaggle could not finish it"),
         ({"state": "ERROR", "exit_code": -15, "time_limit_reached": True}, "", "partly", "stopped by the time limit"),

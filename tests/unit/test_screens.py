@@ -110,6 +110,30 @@ def test_when_the_cause_is_not_known_the_last_lines_are_shown(store: runs.RunSto
     assert "loading shard 8" in text and "loading shard 4" not in text and "fix it" not in text
 
 
+def test_an_exit_code_of_the_scripts_own_is_not_called_a_failure(store: runs.RunStore) -> None:
+    log = METRICS + "".join(f"[stdout] NOT STARTED {i}\n" for i in range(9))
+    text = _end(store, log, {"model.pt": 5}, state="ERROR", exit_code=10)
+    assert "! Run 1 ended with exit code 10 after 3 min 20 s" in text
+    assert "What 10 means is up to your program" in text and "no Python error" in text
+    assert "NOT STARTED 8" in text and "NOT STARTED 4" not in text  # its last words may say what it means
+    assert "model.pt" in text and "loss 0.5432" in text and "kgpu logs 1" in text
+    for wrong in ("failed", "time limit", "--time", "--chain", "fix it"):
+        assert wrong not in text, text
+
+
+def test_an_exit_code_of_its_own_does_not_hide_programs_that_failed(store: runs.RunStore) -> None:
+    started = {"count": 4, "failed": 2, "errors": [{"program": "one.py", "error": "ValueError: no", "times": 2}]}
+    fields: dict[str, Any] = dict(state="ERROR", exit_code=10, history=[{"what": "done", "started": started}])
+    text = _end(store, "", **fields)
+    assert "ended with exit code 10" in text and "2 of the 4 Python programs it started failed:" in text
+
+
+def test_a_free_test_with_an_exit_code_of_its_own(store: runs.RunStore) -> None:
+    text = _end(store, state="ERROR", exit_code=7, smoke=True, gpu=False)
+    assert "! Run 1 ended with exit code 7" in text and "before a run with a GPU" in text
+    assert "failed" not in text and "time limit" not in text
+
+
 @pytest.mark.parametrize(
     ("fields", "words"),
     [

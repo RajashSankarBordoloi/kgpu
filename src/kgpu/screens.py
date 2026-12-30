@@ -156,7 +156,7 @@ def end(
         ("Results", _results(store, record, short=result.mark == BAD)),
         ("All settings", spreadsheet(store, record) if table and table.settings_left_out else ""),
         ("Next", _next(record, result, log) or (hint or "")),
-        ("Full log", f"kgpu logs {number}" if result.mark == BAD else ""),
+        ("Full log", f"kgpu logs {number}" if result.mark == BAD or result.own_code else ""),
     ]
     lines += style.facts(items, width)
     for text in lasting_advice(log):
@@ -206,6 +206,8 @@ def _headline(record: RunRecord, number: int, result: Outcome, log: str) -> tupl
         return f"{run} got no GPUs from Kaggle", ", so your program did not start"
     if record.state.startswith("CANCEL"):
         return f"{run} was cancelled", after
+    if result.own_code:
+        return f"{run} {result.text}", after
     if record.launch == "sweep" and result.text.endswith("worked"):
         return f"{run} finished", f"{inside}: {result.text.replace(' worked', ' experiments worked')}"
     if record.smoke and result.mark == OK:
@@ -229,7 +231,7 @@ def _why(record: RunRecord, result: Outcome, log: str, width: int | None) -> lis
     programs = started_programs(record)
     if not programs.failed or result.cause is not None:  # a cause that the log shows says more
         return lines
-    if record.time_limit_reached or result.mark != PARTLY:  # else the headline says it
+    if record.time_limit_reached or result.mark != PARTLY or result.own_code:  # else the headline says it
         lines = [*lines, [(f"  {programs.sentence}:", "")]]
     lines += [[(f"  {part}", STYLES[PARTLY])] for text in programs.errors for part in _wrapped(text, width)]
     if record.smoke and any(known in text for known in GPU_ONLY_ERRORS for text in programs.errors):
@@ -249,6 +251,10 @@ def _why_it_ended(record: RunRecord, result: Outcome, log: str, width: int | Non
         longest = duration(record.time_limit_s)
         text = f"Its limit is {longest}. kgpu asks a script to stop before that, so that it can save."
         return [[(f"  {part}", "")] for part in _wrapped(text, width)]
+    if result.own_code:
+        code = record.exit_code
+        text = f"kgpu found no Python error in its log. What {code} means is up to your program."
+        return [*([(f"  {part}", "")] for part in _wrapped(text, width)), *_last_printed(log)]
     if result.mark != BAD or record.no_gpu or record.launch == "sweep":
         return []
     found = result.cause
@@ -265,13 +271,16 @@ def _why_it_ended(record: RunRecord, result: Outcome, log: str, width: int | Non
     lines = [[(f"  {part}", "")] for part in _wrapped(said, width)] if said else []
     if record.exit_code in KILLED:
         lines.append([("  Often this means that the machine's memory (RAM) was full.", "")])
-    if last := _last_lines(log):
-        lines += [[("  The last lines it printed:", "")], *([(f"    {text}", QUIET)] for text in last)]
-    return lines
+    return lines + _last_printed(log)
 
 
 def _wrapped(text: str, width: int | None) -> list[str]:
     return style.wrapped(text, width - 3) if width else [text]
+
+
+def _last_printed(log: str) -> list[Line]:
+    last = _last_lines(log)
+    return [[("  The last lines it printed:", "")], *([(f"    {text}", QUIET)] for text in last)] if last else []
 
 
 def _last_lines(log: str) -> list[str]:
@@ -288,6 +297,8 @@ def _next(record: RunRecord, result: Outcome, log: str) -> str:
         return "try again later, or use --gpus 0 for a run without a GPU"
     if record.smoke and result.mark == OK:
         return f"{_real_run(record)}\nGPU speed and GPU memory were not tested"
+    if result.own_code:
+        return advice(log) or (f"check what {record.exit_code} means before a run with a GPU" if record.smoke else "")
     if result.mark == PARTLY and started_programs(record).failed:
         if record.smoke:
             return "find out why before a run with a GPU"

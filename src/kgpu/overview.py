@@ -15,7 +15,7 @@ from kgpu import cause, results, style
 from kgpu.events import parse_event
 from kgpu.progress import duration
 from kgpu.protocol import EventType
-from kgpu.runs import RunRecord, RunStore, smoke_verdict, waited_s
+from kgpu.runs import RunRecord, RunStore, own_exit_code, smoke_verdict, waited_s
 from kgpu.style import BAD, LIVE, NEUTRAL, OK, PARTLY, QUIET, STYLES, Line
 
 SHOWN = 20  # runs in the table without --all
@@ -34,6 +34,7 @@ class Outcome:
     mark: str
     text: str
     cause: cause.Cause | None = None
+    own_code: bool = False  # the program ended with an exit code of its own: no verdict
 
 
 def outcome(record: RunRecord, log: str) -> Outcome:
@@ -72,6 +73,8 @@ def outcome(record: RunRecord, log: str) -> Outcome:
         return Outcome(BAD, found.kind, found)
     if any(h.get("what") == "bootstrap_error" for h in record.history):
         return Outcome(BAD, "could not start")
+    if own_exit_code(record, log):
+        return Outcome(PARTLY, _exit_words(record.exit_code), own_code=True)
     return Outcome(BAD, "failed" if record.exit_code is None else f"exit code {record.exit_code}")
 
 

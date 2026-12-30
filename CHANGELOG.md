@@ -21,6 +21,9 @@ All notable changes to kgpu are recorded here. The format follows
 - `kgpu runs 12` says why a run could not start, with pip's own reason when installing packages failed.
 - A script that starts its own programs and gives each a GPU is no longer said to use one GPU. It runs as before.
 - A run that reached its time limit says why it was stopped before the time you gave.
+- A script that ends with an exit code of its own, such as `sys.exit(10)` for "not finished, results saved", is no longer
+  said to have failed: "ended with exit code 10". [Which codes](docs/help.md#exit-codes-of-your-own). kgpu's own exit
+  code stays 1.
 
 ### Fixed
 

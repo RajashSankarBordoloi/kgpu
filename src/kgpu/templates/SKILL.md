@@ -14,7 +14,8 @@ kgpu packs the project folder, runs a script on Kaggle and brings the outputs ba
 
 1. **Ask before spending GPU time.** Say what will run and the most it can cost: the `--time` value. Wait for a yes.
    Free, without asking: `kgpu try`, `--gpus 0`, `kgpu quota`, `kgpu runs`, `kgpu compare`.
-2. **Test for free first.** Run `kgpu try train.py` before the first GPU run and after every code change.
+2. **Test for free first.** Run `kgpu try train.py` before the first GPU run and after every code change. Of its 5
+   minutes the script gets a little over 3, less the time to install packages. `--time 10m` gives more, also for free.
 3. **Always set `--time`** on GPU runs, a little above what you expect. It is a hard limit on the cost. The script gets
    less: kgpu asks it to stop up to 10 minutes earlier, so that it can save. The start of a run shows the exact time.
 4. **Do not run `kgpu login` yourself.** It opens the user's browser. If a command exits with code 3, ask the user to
@@ -26,7 +27,7 @@ kgpu packs the project folder, runs a script on Kaggle and brings the outputs ba
 
 ```
 kgpu quota                                            # hours left this week
-kgpu try train.py --plain                             # free test without a GPU, at most 5 minutes
+kgpu try train.py --plain                             # free test without a GPU, at most 5 minutes (--time: more)
 kgpu run train.py --epochs 5 --time 1h --detach --plain
 kgpu runs 12 --json                                   # the state of run 12, without waiting
 kgpu attach --plain                                   # follow it; when it is over: outputs and result
@@ -104,7 +105,7 @@ kgpu sweep --rest --time 1h --detach --plain          # only those that failed, 
 
 | Exit code | Meaning | What to do |
 |---|---|---|
-| 1 | the program failed on Kaggle | read the end of the log (`kgpu logs`), fix it, `kgpu try` again |
+| 1 | the program failed on Kaggle, or ended with an exit code of its own ("ended with exit code 10") | read the end of the log (`kgpu logs`). An error: fix it, `kgpu try` again. A code of its own: look up in the script what it means; the outputs are there as always |
 | 2 | wrong usage | the message says how to fix it |
 | 3 | not logged in | ask the user to run `kgpu login` |
 | 4 | not enough quota | tell the user when it resets (`kgpu quota`) |

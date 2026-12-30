@@ -519,6 +519,8 @@ def test_smoke_verdict() -> None:
     assert not smoke_verdict(stopped, "Traceback (most recent call last):\nKeyError: 'x'\n")[0]
     ok, why = smoke_verdict(_record(state="ERROR", exit_code=1), "ModuleNotFoundError: No module named 'foo'")
     assert not ok and "would also stop" in why
+    ok, why = smoke_verdict(_record(state="ERROR", exit_code=7), "3 of 9 trainings were not started")
+    assert not ok and "exit code 7" in why and "error above" not in why  # there is none
 
 
 # -- the client's view of a GPU retry -----------------------------------------------------------------------------

@@ -29,7 +29,7 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | `0` | success |
-| `1` | your program failed on Kaggle, or an experiment of a sweep did |
+| `1` | your program failed on Kaggle or ended with an exit code of its own, or an experiment of a sweep did |
 | `2` | usage error |
 | `3` | login problem |
 | `4` | not enough quota |
@@ -37,6 +37,16 @@ Exit codes:
 | `6` | network problem |
 | `130` | you detached with Ctrl-C |
 | `141` | the program that read kgpu's output (such as `head`) ended first, so kgpu stopped before it was done |
+
+## Exit codes of your own
+
+A script can end with a code that you chose, for example `sys.exit(10)` for "not finished, results saved". kgpu then says
+"ended with exit code 10" and not "failed": it cannot know what your code means. The results come back as always.
+
+- This holds for the codes 3 to 125 without a Python error in the log. `1`, `2` and `120` are failures: Python itself
+  uses them for errors.
+- `kgpu run` and `kgpu try` still end with `1`, so that other programs notice. `--json` has your code as `exit_code`.
+- An experiment of a sweep that ends with such a code counts as failed, because it is ranked by its result.
 
 ## Programs that your script starts
 

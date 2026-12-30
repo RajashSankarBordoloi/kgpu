@@ -586,6 +586,23 @@ def _script(config: dict[str, Any], bundle: Bundle) -> str:
     return script
 
 
+def own_exit_code(record: RunRecord, log_text: str) -> bool:
+    """Whether the program ended with a code that only its author can explain, as in sys.exit(10) for "unfinished, the
+    results are saved". Not the codes with a common meaning: 1 and 2 (errors), 120 (Python could not write its last
+    output), from 126 on (a shell's, and signals). Nor if the log shows an error, or if something else ended the run."""
+    code = record.exit_code
+    return (
+        code is not None
+        and 2 < code < 126
+        and code != 120
+        and record.state == "ERROR"  # what Kaggle makes of every code but 0; not cancelled
+        and record.launch != "sweep"  # its code is kgpu's own
+        and not record.time_limit_reached
+        and not any(h.get("what") == "bootstrap_error" for h in record.history)
+        and "Traceback (most recent call last)" not in log_text
+    )
+
+
 def smoke_verdict(record: RunRecord, log_text: str) -> tuple[bool, str]:
     """Whether a free test found the script ready for a GPU run, and why, in words."""
     took = next((h.get("seconds") for h in reversed(record.history) if h.get("what") == "done"), None)
@@ -605,6 +622,8 @@ def smoke_verdict(record: RunRecord, log_text: str) -> tuple[bool, str]:
             f"got through imports and setup, then stopped at the first GPU-only step ({hit!r}); "
             "that is expected on a CPU session"
         )
+    if own_exit_code(record, log_text):
+        return False, f"your program ended with exit code {record.exit_code}{after}; what that means is up to it"
     return False, "the error above would also stop the GPU run"
 
 
