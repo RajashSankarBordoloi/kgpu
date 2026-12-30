@@ -15,6 +15,13 @@ class Event:
     data: dict[str, Any]
 
 
+def machine_words(gpus: list[dict[str, Any]]) -> str:
+    """The machine that a `session` event describes: "2 Tesla T4 GPUs"."""
+    if not gpus:
+        return "a CPU machine"
+    return f"{len(gpus)} {gpus[0].get('name')} GPU{'s' if len(gpus) > 1 else ''}"
+
+
 def parse_event(line: str) -> Event | None:
     """The event on this line, or None when the line is ordinary program output."""
     return read_line(line)[1]

@@ -6,6 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from kgpu.protocol import DEFAULT_ACCELERATOR
+
 TERMINAL_STATES = frozenset({"COMPLETE", "ERROR", "CANCEL_ACKNOWLEDGED"})
 
 
@@ -47,6 +49,7 @@ class PushSpec:
     kernel_sources: list[str] = field(default_factory=list)
     competition_sources: list[str] = field(default_factory=list)
     model_sources: list[str] = field(default_factory=list)
+    accelerator: str = DEFAULT_ACCELERATOR  # Kaggle's name of the GPU; it does not reject one that it does not honour
     docker_image: str | None = None  # pin an exact image (used within a chain)
 
 

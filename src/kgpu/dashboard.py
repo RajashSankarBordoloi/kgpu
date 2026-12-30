@@ -16,7 +16,7 @@ from typing import Any, Protocol, TextIO
 
 from kgpu import style
 from kgpu.diagnose import Diagnoser
-from kgpu.events import Event
+from kgpu.events import Event, machine_words
 from kgpu.kaggle_types import LogLine
 from kgpu.progress import Progress, duration
 from kgpu.protocol import EventType
@@ -38,7 +38,7 @@ def _exit_words(code: Any) -> str:
 def _done_words(d: dict[str, Any]) -> str:
     """The `done` event as words: how the program ended, or that it never started (a session without its GPUs)."""
     if d.get("no_gpu"):
-        return "program not started: no GPU in this session"
+        return "program not started: this session does not have the GPUs it needs"
     return f"the program {_exit_words(d.get('exit'))} after {duration(float(d.get('seconds') or 0))}"
 
 
@@ -107,6 +107,8 @@ def chain_notices(event: Event) -> list[tuple[str, str]]:
             notes.extend(("warn", f"  {name}: Kaggle answered {why}") for name, why in (d.get("errors") or {}).items())
         return notes
     if event.type == EventType.NO_GPU:
+        if d.get("got"):
+            return [("warn", f"Kaggle gave {d['got']}, not {d.get('asked')}")]
         if d.get("action") == "stop":
             return [("warn", f"Kaggle started this session without a GPU (needed {d.get('needed')}, found "
                              f"{d.get('found')})")]  # fmt: skip
@@ -332,8 +334,7 @@ class PlainReporter:
         if event.type == EventType.SESSION:
             gpus = d.get("gpus") or []
             self._memory = {int(g["index"]): float(g["mem_total_mib"]) for g in gpus if g.get("mem_total_mib")}
-            hw = f"{len(gpus)} {gpus[0].get('name')} GPU{'s' if len(gpus) > 1 else ''}" if gpus else "a CPU machine"
-            self.info(f"run {self._number} started on {hw}")
+            self.info(f"run {self._number} started on {machine_words(gpus)}")
         elif event.type == EventType.PHASE and d.get("name") == "install":
             self.info("installing dependencies")
         elif event.type == EventType.START and d.get("experiment"):
@@ -560,6 +561,8 @@ class RichReporter:
         if event.type == EventType.SESSION:
             gpus = d.get("gpus") or []
             self._memory = {int(g["index"]): float(g["mem_total_mib"]) for g in gpus if g.get("mem_total_mib")}
+            if d.get("asked"):  # else it is what every run gets
+                self.info(f"run {self._number} started on {machine_words(gpus)}")
             self._state, self._busy, self._queued_from = "is starting", None, None
             self._start_live()
         elif event.type == EventType.PHASE and d.get("name") == "install":

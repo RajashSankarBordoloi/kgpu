@@ -46,7 +46,17 @@ from kgpu.packing import (
     render_job_script,
 )
 from kgpu.patience import Patience
-from kgpu.protocol import CHECKPOINT_DIRNAME, Env, EventType, JobPaths, KaggleJobApi, list_checkpoints, new_run_id
+from kgpu.protocol import (
+    CHECKPOINT_DIRNAME,
+    DEFAULT_ACCELERATOR,
+    Env,
+    EventType,
+    JobPaths,
+    KaggleJobApi,
+    list_checkpoints,
+    new_run_id,
+)
+from kgpu.style import DOCS
 from kgpu.sweep import SweepFile
 
 if TYPE_CHECKING:
@@ -144,6 +154,22 @@ class RunRecord:
         return next((h["command"] for h in self.history if h.get("command")), None)
 
     @property
+    def accelerator(self) -> str | None:
+        """The --accelerator it asked for; None: the T4s of a normal run. In the history like the command."""
+        return next((h["accelerator"] for h in self.history if h.get("accelerator")), None)
+
+    @property
+    def wrong_gpus(self) -> str:
+        """The GPUs that Kaggle gave instead of that one ("2x Tesla T4"); the job stops then. "" if it did not."""
+        return str((self.no_gpu or {}).get("got") or "")
+
+    @property
+    def lent(self) -> str | None:
+        """The GPU that a competition lends, if the run was for one and did not get T4s instead. Kaggle counts the time
+        on it at a rate of its own, which it can change and which nothing in its API says."""
+        return None if self.wrong_gpus else self.accelerator
+
+    @property
     def fetch(self) -> dict[str, list[str]]:
         """What its command said about the results to download (--pull, --exclude), for `kgpu attach`. In the history
         for the same reason as the command."""
@@ -155,18 +181,20 @@ class RunRecord:
 
     @property
     def gpu_time_s(self) -> float | None:
-        """GPU quota this run used: 0 if it never started, None if it is unknown (still going on, or its log was not
-        read to the end)."""
+        """GPU quota this run used: 0 if it never started, None if it is unknown (still going on, its log was not read
+        to the end, or it ran on a lent GPU)."""
         if not (self.gpu and self.finished):
             return None
-        return self.session_s if self.session_id or self.session_s else 0.0
+        if not (self.session_id or self.session_s):
+            return 0.0
+        return None if self.lent else self.session_s
 
     @property
     def may_have_successor(self) -> bool:
         """Whether this run's job may have pushed a run that its record does not know of yet: a chain's next link,
         or a re-queue after no GPU. The latter is ruled out once the log was followed to its `done` event, so only
         a run not followed that far, or one that stopped for missing GPUs, is worth reading again."""
-        if self.successor or self.log_read:
+        if self.successor or self.log_read or self.wrong_gpus:  # with the wrong GPUs the job does not try again
             return False
         retry = self.gpu and self.gpu_attempt <= self.gpu_retries and (self.no_gpu or self.exit_code is None)
         return self.chain_index < self.chain_total or bool(retry)
@@ -320,6 +348,7 @@ class RunStore:
         )
         more: dict[str, Any] = {"retry_of": parent.run_id} if retry else {}
         more |= {"command": parent.command} if parent.command else {}
+        more |= {"accelerator": parent.accelerator} if parent.accelerator else {}
         more |= {"fetch": parent.fetch} if parent.fetch else {}
         if isinstance(pushed := parent.handoff.get("t"), int | float):  # the job's time: this can be hours later
             more["at"] = _iso(pushed)
@@ -386,9 +415,10 @@ class Prepared:
 
 def install_notes(root: Path, settings: Settings) -> list[tuple[str, str]]:
     """What the job will install, as ("info" | "warn", message) lines for the user."""
+    requirements = root / "requirements.txt"
     if not settings.install_requirements:
         return []
-    parts = ["requirements.txt"] if (root / "requirements.txt").is_file() else []
+    parts = ["requirements.txt"] if requirements.is_file() else []
     dependencies = pyproject_dependencies(root)
     if dependencies:
         noun = "package" if len(dependencies) == 1 else "packages"
@@ -397,6 +427,11 @@ def install_notes(root: Path, settings: Settings) -> list[tuple[str, str]]:
     if dependencies is None and not parts:
         notes.append(("warn", "pyproject.toml's dependencies are dynamic, so kgpu cannot read them: list them in "
                               "requirements.txt to have them installed in the job"))  # fmt: skip
+    own_wheels = requirements.is_file() and "--find-links" in requirements.read_text("utf-8", errors="replace")
+    if parts and not settings.internet and not own_wheels:
+        notes.append(("warn", "no internet in the job: pip can install only what Kaggle's machine already has, and the "
+                              "run stops if it needs more. How to send packages along: "
+                              f"{DOCS}data-and-secrets.md#packages-without-internet"))  # fmt: skip
     return notes
 
 
@@ -410,13 +445,14 @@ def config_headroom(config: dict[str, Any]) -> int:
 
 
 def push_spec(
-    ref: KernelRef, code: str, gpu: bool, settings: Settings, sources: dict[str, list[str]] | None = None
+    ref: KernelRef, code: str, plan: LaunchPlan, settings: Settings, sources: dict[str, list[str]] | None = None
 ) -> PushSpec:
     sources = sources or {}
     return PushSpec(
         ref=ref,
         code=code,
-        gpu=gpu,
+        gpu=plan.gpu,
+        accelerator=plan.accelerator or DEFAULT_ACCELERATOR,
         internet=settings.internet,
         timeout_s=settings.time_limit_s,
         dataset_sources=list(sources.get("dataset", [])),
@@ -428,6 +464,24 @@ def push_spec(
 def local_folders(inputs: Iterable[Input]) -> tuple[Path, ...]:
     """The --data folders: they go up as datasets, not with the code."""
     return tuple(Path(i.ref) for i in inputs if i.kind == "local")
+
+
+def lent_to(accelerator: str | None, inputs: Iterable[Input], gpus: int | None) -> str | None:
+    """The GPU to ask for (None: the T4s), if the run may ask for it: the competitions that lend one say that using it
+    for anything else can get the account banned."""
+    if accelerator is None or gpus == 0:
+        return None
+    if not any(i.kind == "competition" for i in inputs):
+        raise UsageError(
+            f"Kaggle lends {accelerator} for work on certain competitions, and this run names no competition.",
+            "Add --data competition:NAME. Using a lent GPU for anything else can get your Kaggle account banned.",
+        )
+    if gpus == 2:
+        raise UsageError(
+            f"--gpus 2 means Kaggle's two T4s, and kgpu does not know how many GPUs a machine with {accelerator} has.",
+            "Leave it out: code that can use several GPUs gets one process on each. --gpus 1 starts one process.",
+        )
+    return accelerator
 
 
 def prepare(
@@ -467,6 +521,7 @@ def prepare(
                 "cd into the folder of the project the script belongs to, and run kgpu there.",
             ) from None
     inputs = tuple(parse_input(text, root) for text in settings.data)
+    accelerator = lent_to(settings.accelerator, inputs, gpus)
     needed = [rel] if rel else [f"{base}{module.replace('.', '/')}{end}" for base in ("", "src/")
                                 for end in (".py", "/__main__.py") if module]  # fmt: skip
     if settings.install_requirements:
@@ -477,9 +532,9 @@ def prepare(
     elif rel not in bundle.files:
         raise UsageError(f"There is no {rel} in {root}.")
     plan = (
-        plan_sweep(len(sweep.experiments), gpu=gpus != 0)
+        plan_sweep(len(sweep.experiments), gpus != 0, accelerator)
         if sweep is not None
-        else plan_launch(root, bundle.files, gpus, rel, launch)
+        else plan_launch(root, bundle.files, gpus, rel, launch, accelerator)
     )
     run_id = new_run_id()
     config = {
@@ -499,6 +554,10 @@ def prepare(
     dependencies = pyproject_dependencies(root) if settings.install_requirements else None
     if dependencies:
         config["pip"] = dependencies
+    if not settings.internet:
+        config["offline"] = True
+    if accelerator:
+        config["accelerator"] = accelerator
     paths = import_paths(bundle.files)
     if paths:
         config["paths"] = paths
@@ -535,7 +594,11 @@ def prepare(
     if plan.gpu:  # re-queue from inside the job when Kaggle starts it without its GPUs (needs internet to push)
         retries = settings.gpu_retries if settings.internet else 0
         config["gpu_retry"] = {"attempt": 1, "max": retries, "min_quota_s": settings.min_quota_s}
-    return Prepared(root, bundle, plan, rel, args, "", ref, run_id, [], config, inputs)
+    warnings = []
+    if accelerator and settings.internet:
+        warnings.append("internet is on: competitions that lend a GPU usually want it off, and Kaggle may not give you "
+                        f"{accelerator} otherwise (--no-internet)")  # fmt: skip
+    return Prepared(root, bundle, plan, rel, args, "", ref, run_id, warnings, config, inputs)
 
 
 def stage(
@@ -558,7 +621,7 @@ def stage(
 
     def add_push() -> None:  # the job pushes its own successor with these fields; they count toward the size
         if config_headroom(config):
-            config["push"] = kaggle.save_fields(push_spec(prepared.ref, "", prepared.plan.gpu, settings, sources))
+            config["push"] = kaggle.save_fields(push_spec(prepared.ref, "", prepared.plan, settings, sources))
 
     add_push()
     if inline_script(config, prepared.bundle, config_headroom(config)) is None:
@@ -684,7 +747,7 @@ def submit(
     quota = check_quota(kaggle, prepared, settings)
     if not prepared.script:
         raise UsageError("internal: the run was not staged before submitting")  # stage() builds the script
-    spec = push_spec(prepared.ref, prepared.script, prepared.plan.gpu, settings, prepared.sources)
+    spec = push_spec(prepared.ref, prepared.script, prepared.plan, settings, prepared.sources)
     if parent is not None and parent.image:
         spec = replace(spec, docker_image=parent.image)  # see protocol: requested, not guaranteed; compared in-job
     store.check_writable()  # before the push: a run that cannot be noted down would be lost to kgpu
@@ -716,7 +779,7 @@ def submit(
         gpu_retries=int(retry.get("max", 0)),
         smoke=(prepared.config.get("env") or {}).get(Env.SMOKE) == "1",
     )
-    asked = {"command": store.command, "fetch": store.fetch}
+    asked = {"command": store.command, "fetch": store.fetch, "accelerator": prepared.plan.accelerator}
     record.note("pushed", version=version, **{name: value for name, value in asked.items() if value})
     try:
         store.save(record)
@@ -955,7 +1018,8 @@ def times_before(store: RunStore, prepared: Prepared) -> list[tuple[str, float]]
         same = (
             (record.bundle_sha256, record.entry, record.args)
             == (prepared.bundle.sha256, prepared.program, prepared.args)
-            and (record.gpu, record.launch, record.nproc) == (plan.gpu, plan.launch, plan.nproc)
+            and (record.gpu, record.accelerator, record.launch, record.nproc)
+            == (plan.gpu, plan.accelerator, plan.launch, plan.nproc)
             and record.inputs == (prepared.config.get("inputs") or [])
         )
         ended = record.state == "COMPLETE" and record.exit_code == 0 and not record.time_limit_reached

@@ -10,6 +10,8 @@ kgpu shell              # GPU session (uses GPU quota while it is open)
 kgpu shell --gpus 0     # CPU session (no GPU quota)
 ```
 
+The GPU session always has the two T4s, also with `accelerator` in `kgpu.toml`.
+
 Type normal shell commands such as `ls`, `cd`, `python train.py` or `nvidia-smi`. `cd` stays in effect between
 commands. These are kgpu's own commands:
 

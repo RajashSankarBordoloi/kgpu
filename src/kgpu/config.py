@@ -38,6 +38,9 @@ class Settings:
     sample_interval_s: float = _setting(2.0, "seconds between GPU/CPU samples for the dashboard")
     internet: bool = _setting(True, "internet in the job (pip installs, Hugging Face downloads); needs a "
                               "phone-verified Kaggle account")  # fmt: skip
+    accelerator: str | None = _setting(None, "a GPU that a competition lends you, by Kaggle's name for it; needs the "
+                                       "competition in `data` (unset: Kaggle's two T4s)",
+                                       "NvidiaRtxPro6000")  # fmt: skip
     install_requirements: bool = _setting(True, "install the project's requirements.txt and the dependencies "
                                           "pyproject.toml lists, in the job before the program starts")  # fmt: skip
     send: tuple[str, ...] = _setting((), 'what goes to Kaggle, if not the whole project: folders, files and patterns; '
@@ -110,6 +113,22 @@ def default_warn_margin(time_limit_s: int) -> int:
     return min(MAX_WARN_MARGIN_S, time_limit_s // 6)
 
 
+_T4 = re.compile(r"(nvidia)?(tesla)?t4(x2)?", re.IGNORECASE)
+
+
+def lent_gpu(name: str | None) -> str | None:
+    """The --accelerator as Kaggle calls it, or None if it means the T4s of every normal run. Kaggle has no list of
+    valid names to compare with, and takes any: the job checks what it got."""
+    name = (name or "").strip()
+    if not name or _T4.fullmatch(name):
+        return None
+    if name.lower().startswith("tpu"):
+        raise UsageError(f"kgpu runs on GPUs, not on a TPU ({name}).")
+    if not re.fullmatch(r"[A-Za-z0-9]+", name):
+        raise UsageError(f"{name!r} is not a name that Kaggle uses for a GPU.", "They look like this: NvidiaRtxPro6000")
+    return name
+
+
 def read_project_file(root: Path) -> dict[str, Any]:
     kgpu_toml = root / "kgpu.toml"
     if kgpu_toml.is_file():
@@ -149,7 +168,7 @@ def load_settings(root: Path, overrides: dict[str, Any] | None = None) -> Settin
         raise UsageError("warn margin must be shorter than the time limit.")
     if not 0 <= settings.gpu_retries <= MAX_GPU_RETRIES:
         raise UsageError(f"gpu_retries must be between 0 and {MAX_GPU_RETRIES}.")
-    return settings
+    return replace(settings, accelerator=lent_gpu(settings.accelerator))
 
 
 def _toml_value(value: Any) -> str:

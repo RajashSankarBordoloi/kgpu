@@ -15,6 +15,8 @@ would run twice. Rules (design decision 2, each checked against the framework's 
 - anything else: plain python; it sees both GPUs but likely uses one (the dashboard points this out)
 `--launch python|torchrun` replaces the choice. `--gpus`: 0 = CPU session, 1 = one process, 2 = torchrun only when
 the code is DDP-capable.
+With --accelerator, a GPU that a competition lends, kgpu does not know how many of them the machine has: the job counts
+them (nproc 0), and the reasons name no number.
 A notebook (.ipynb) runs its code cells in order with IPython, one process, so `!pip ...` and `%magic` lines work
 as they do in Jupyter, and output streams live (job/bootstrap.py converts it).
 """
@@ -38,11 +40,12 @@ _SPREAD = {"auto", "balanced", "balanced_low_0", "sequential"}  # device_map val
 class LaunchPlan:
     gpu: bool
     launch: str  # "python" | "torchrun" | "ipython" (notebooks)
-    nproc: int
+    nproc: int  # 0: one per GPU of the machine, counted in the job
     reason: str
+    accelerator: str | None = None  # a GPU that a competition lends, by Kaggle's name; None: the two T4s
 
 
-def _multi_gpu(root: Path, files: tuple[str, ...], entry: str) -> tuple[str, str]:
+def _multi_gpu(root: Path, files: tuple[str, ...], entry: str, all_gpus: str) -> tuple[str, str]:
     """-> (kind, how the program that `entry` runs uses several GPUs). Kinds: "own" starts its own processes,
     "torchrun" needs one process per GPU, "other" must not be started by torchrun, "" shows no multi-GPU setup."""
     found = reach(root, files, entry)
@@ -74,7 +77,7 @@ def _multi_gpu(root: Path, files: tuple[str, ...], entry: str) -> tuple[str, str
     if any(lib in ("transformers", "trl") and n.endswith("Trainer") for lib, n in libraries):
         if any(option == "device_map" and value in _SPREAD for option, value in found.options):
             return "other", (
-                'one process, so device_map="auto" can spread a large model over both GPUs '
+                f'one process, so device_map="auto" can spread a large model over {all_gpus} '
                 "(if the model fits on one GPU, use --launch torchrun)"
             )
         return "torchrun", "Hugging Face Trainer (launched this way it uses DDP instead of the slower DataParallel)"
@@ -86,41 +89,54 @@ def _multi_gpu(root: Path, files: tuple[str, ...], entry: str) -> tuple[str, str
 
 
 def plan_launch(
-    root: Path, files: tuple[str, ...], gpus: int | None, entry: str = "", launch: str | None = None
+    root: Path,
+    files: tuple[str, ...],
+    gpus: int | None,
+    entry: str = "",
+    launch: str | None = None,
+    accelerator: str | None = None,
 ) -> LaunchPlan:
     """`launch` ("python" or "torchrun") is the user's own choice and replaces the one made from reading the code."""
+    per_gpu, all_gpus = (0, "every GPU") if accelerator else (GPUS_PER_SESSION, "both GPUs")
+
+    def one(reason: str, start: str = "python") -> LaunchPlan:
+        return LaunchPlan(True, start, 1, reason, accelerator)
+
+    def on_each(reason: str) -> LaunchPlan:
+        return LaunchPlan(True, "torchrun", per_gpu, reason, accelerator)
+
     if gpus is not None and gpus not in (0, 1, 2):
         raise UsageError("--gpus must be 0 (CPU), 1 or 2.")
     if launch == "torchrun" and entry.endswith(".ipynb"):
         raise UsageError("--launch torchrun needs a script or a module; a notebook runs as one process.")
     if launch == "torchrun" and gpus in (0, 1):
-        raise UsageError(f"--launch torchrun starts one process on each of the two GPUs; leave out --gpus {gpus}.")
+        raise UsageError(f"--launch torchrun starts one process on each GPU; leave out --gpus {gpus}.")
     if entry.endswith(".ipynb"):
         if gpus == 2:
             raise UsageError("A notebook runs as one process; for both GPUs, move the training code into a script.")
         cells = "its code cells run in order with IPython (`!` and `%` lines work)"
-        return LaunchPlan(gpus != 0, "ipython", 1, f"notebook: {cells}" + (", CPU session" if gpus == 0 else ""))
+        if gpus == 0:
+            return LaunchPlan(False, "ipython", 1, f"notebook: {cells}, CPU session")
+        return one(f"notebook: {cells}", "ipython")
     if gpus == 0:
         return LaunchPlan(False, "python", 1, "--gpus 0: CPU session (uses no GPU quota)")
     if launch == "torchrun":
-        return LaunchPlan(True, "torchrun", GPUS_PER_SESSION, "--launch torchrun: one process per GPU")
+        return on_each("--launch torchrun: one process per GPU")
     if launch == "python":
-        return LaunchPlan(True, "python", 1, "--launch python: one process")
-    how, kind = _multi_gpu(root, files, entry or files[0])
+        return one("--launch python: one process")
+    how, kind = _multi_gpu(root, files, entry or files[0], all_gpus)
     if how in ("own", "other"):
-        return LaunchPlan(True, "python", 1, kind)
+        return one(kind)
     if kind and gpus != 1:
-        return LaunchPlan(True, "torchrun", GPUS_PER_SESSION, f"torchrun on both GPUs: {kind}")
+        return on_each(f"torchrun on {all_gpus}: {kind}")
     if kind:
-        return LaunchPlan(True, "python", 1, f"--gpus 1: one process although {kind}")
+        return one(f"--gpus 1: one process although {kind}")
     if gpus == 2:
-        return LaunchPlan(
-            True, "python", 1, "--gpus 2, but the code has no multi-GPU setup: running it once (both GPUs visible)"
-        )
-    return LaunchPlan(True, "python", 1, "single process; add DistributedDataParallel to use both GPUs")
+        return one("--gpus 2, but the code has no multi-GPU setup: running it once (both GPUs visible)")
+    return one(f"single process; add DistributedDataParallel to use {all_gpus}")
 
 
-def plan_sweep(count: int, gpu: bool) -> LaunchPlan:
+def plan_sweep(count: int, gpu: bool, accelerator: str | None = None) -> LaunchPlan:
     """Several experiments in one session: each is one process on its own T4 (or on CPU with --gpus 0), two at a time.
     Never torchrun."""
     rest = "" if count <= GPUS_PER_SESSION else "; the next starts when one ends"
@@ -129,4 +145,6 @@ def plan_sweep(count: int, gpu: bool) -> LaunchPlan:
         return LaunchPlan(
             False, "sweep", 2, f"sweep, --gpus 0: {count} {noun} on CPU, two at a time (uses no GPU quota){rest}"
         )
+    if accelerator:
+        return LaunchPlan(True, "sweep", 0, f"sweep: {count} single-GPU {noun}, one on each GPU at a time", accelerator)
     return LaunchPlan(True, "sweep", GPUS_PER_SESSION, f"sweep: {count} single-GPU {noun}, one on each T4{rest}")

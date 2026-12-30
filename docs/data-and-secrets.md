@@ -26,6 +26,26 @@ Kaggle unpacks uploaded zip files, so a folder arrives with the same files you h
 
 Don't change a `--data` folder while a `--chain` is running. The next run would upload the changed copy.
 
+## Packages without internet
+
+With `--no-internet`, or `internet = false` in `kgpu.toml`, pip cannot download anything in the job. Packages that Kaggle's
+machine already has are no problem. Send the others along as wheels, in a folder of your project:
+
+```console
+pip download einops -d wheels --no-deps --only-binary :all: --python-version 3.13 --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64
+```
+
+Then tell pip to look there, too, in `requirements.txt`:
+
+```text
+--find-links wheels
+einops
+```
+
+- `--no-deps` leaves out what the package itself needs. If Kaggle does not have that either, download it the same way.
+- The folder must not be ignored by git: `kgpu files` shows what is sent. A project can have 200 MB; for more, see below.
+- `kgpu try train.py --no-internet` tests it for free.
+
 ## Secrets
 
 Keep tokens out of your code. Kaggle stores secrets per notebook. Your project's notebook (`kgpu-<folder>`) exists

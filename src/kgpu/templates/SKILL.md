@@ -103,6 +103,10 @@ kgpu sweep --rest --time 1h --detach --plain          # only those that failed, 
 - **Several trainings in one script:** before each one, compare the time left with the longest so far, and stop if it does
   not fit: `float(os.environ["KGPU_DEADLINE"]) - time.time()`. What the time limit cuts off is
   lost if it was not saved, and it cost GPU time. The variable is set only inside a kgpu job.
+- **A GPU that a competition lends** (`--accelerator NAME --data competition:NAME`, mostly with `--no-internet`): only if the
+  user says that they joined the competition and that the work is for it. Anything else can get their account banned. Kaggle can
+  count these hours faster than time passes, so `--time` is not the most it can cost: say so when you ask. If Kaggle gives T4s
+  instead, kgpu stops at once (exit code 5); do not try again with the same command.
 - **Longer than 12 hours,** Kaggle's limit: `kgpu.Checkpointer` in the code and `--chain N`.
 - **Secrets** such as `HF_TOKEN`: `--secret HF_TOKEN`, after the user attached it to the notebook on kaggle.com. Never
   write one into a file or an argument.
@@ -115,7 +119,7 @@ kgpu sweep --rest --time 1h --detach --plain          # only those that failed, 
 | 2 | wrong usage | the message says how to fix it |
 | 3 | not logged in | ask the user to run `kgpu login` |
 | 4 | not enough quota | tell the user when it resets (`kgpu quota`) |
-| 5 | Kaggle refused, or had no GPU | read the message; at most 2 GPU sessions run at once |
+| 5 | Kaggle refused, had no GPU, or gave T4s instead of the `--accelerator` | read the message; at most 2 GPU sessions run at once |
 | 6 | network problem | look at `kgpu runs` first: if the run is there, use `kgpu attach`; only if not, run the same command again (a second run costs quota) |
 | 141 | the output was cut off, for example by `head`, before the command was done | if you were starting a run or a sweep, look at `kgpu runs` first: it may have been sent |
 

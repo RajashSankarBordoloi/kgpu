@@ -36,6 +36,8 @@ args = ["--lr", "4e-3", "--batch-size", "512"]
   The sweep exits 0 only when all of them ran and exited 0.
 - **Not possible yet:** `--chain`, `kgpu try`, a notebook as the script, or an experiment on both GPUs.
   `--gpus 0` runs the sweep on a free CPU session.
+- **On another GPU:** with [a GPU that a competition lends](competition-gpus.md), one experiment runs on each GPU the machine
+  has. `--rest` needs the same GPU as the first session.
 
 At the end kgpu prints a table with each experiment's settings, values and time, and below it why any failed. To rank
 it, say in `sweep.toml` which value counts and whether lower or higher is better:

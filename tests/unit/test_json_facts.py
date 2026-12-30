@@ -12,6 +12,7 @@ from test_overview import IDS, _add, _event
 
 from kgpu import cli, runs
 from kgpu.config import Settings
+from kgpu.dashboard import JsonReporter
 from kgpu.errors import NetworkError
 from kgpu.kaggle_types import LogLine
 
@@ -154,8 +155,6 @@ def test_the_number_is_there_as_soon_as_the_run_is_sent(
 ) -> None:
     from types import SimpleNamespace
 
-    from kgpu.dashboard import JsonReporter
-
     record = _add(store, IDS[0], quota_left_s=timedelta(hours=2).total_seconds())
     prepared: Any = SimpleNamespace(
         warnings=[], bundle=SimpleNamespace(sha256=""), program="train.py", args=[], config={},
@@ -164,3 +163,17 @@ def test_the_number_is_there_as_soon_as_the_run_is_sent(
     cli._show_start(JsonReporter(), store, prepared, record, Settings(), [], [])
     first = json.loads(capsys.readouterr().out.splitlines()[0])
     assert first == {"kind": "info", "message": "run 1: version 1 queued", "run": IDS[0], "number": 1}
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_lent_gpu_has_its_time_but_no_hours(
+    store: runs.RunStore, capsys: pytest.CaptureFixture[str], whole: bool
+) -> None:
+    history = [{"at": "2026-12-01T12:00:00+00:00", "what": "pushed", "accelerator": "NvidiaRtxPro6000"}]
+    record = _add(store, IDS[0], history=history, exit_code=0 if whole else None)
+    (page,) = _answers(capsys, "runs", "1")
+    assert (page["accelerator"], page["gpu_hours"]) == ("NvidiaRtxPro6000", None)
+    assert page["session_seconds"] == (216.0 if whole else None)  # of a log that was read in part it proves nothing
+    cli._report_end(JsonReporter(), store, record, None)  # after the log was followed to its end
+    end = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert (end["accelerator"], end["gpu_hours"], end["session_seconds"]) == ("NvidiaRtxPro6000", None, 216.0)

@@ -85,6 +85,12 @@ def check_same_files(
         raise UsageError(
             "The script or the kind of session (GPU or CPU) is not the same as in the first sweep.", NEW_SWEEP
         )
+    if prepared.plan.accelerator != first.accelerator:
+        raise UsageError(
+            f"The first sweep ran on {first.accelerator or 'T4s'}, and this one asks for "
+            f"{prepared.plan.accelerator or 'T4s'}: --rest needs the same GPU.",
+            f"Add --accelerator {first.accelerator}." if first.accelerator else "Leave out --accelerator.",
+        )
     return different, sorted(new - used)
 
 

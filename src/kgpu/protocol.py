@@ -23,7 +23,8 @@ SCHEMA_VERSION = 1
 
 
 class EventType:
-    SESSION = "session"  # session_id, run_id, gpus (static facts), python, env (identity variables)
+    # session_id, run_id, gpus (static facts), python, env (identity variables); asked: the --accelerator, if any
+    SESSION = "session"
     UNPACKED = "unpacked"  # files, mounts
     PHASE = "phase"  # name: "install" | "run" | "wait_previous"; for "run": deadline, warn_at, time_limit_s, chain,
     # experiments (sweep only: their names, in order)
@@ -44,7 +45,8 @@ class EventType:
     # index/total only in a chain (the chain index does not advance)
     HANDOFF = "handoff"
     # The session has fewer GPUs than the run needs: needed, found, action ("stop": the program does not run;
-    # "warn": a one-process run got 1 of the session's 2 and continues), attempt, max
+    # "warn": a one-process run got 1 of the session's 2 and continues), attempt, max. With asked and got: Kaggle gave
+    # its usual T4s (got) instead of the --accelerator (asked); that would happen again, so there is no new try
     NO_GPU = "no_gpu"
     # loaded, missing: names only (values never leave the job's memory); errors: {name: Kaggle's answer} for the
     # missing; default_host: names read only after dropping Kaggle's host override; client_error if the client failed
@@ -106,6 +108,9 @@ class KaggleJobApi:
 
 
 # -- rules both sides compute -------------------------------------------------------------------------------------
+
+# Kaggle's name for its "GPU T4 x2" (CLI docs). It gives these also for every other name that it does not honour.
+DEFAULT_ACCELERATOR = "NvidiaTeslaT4"
 
 CHECKPOINT_DIRNAME = "checkpoints"  # kgpu.Checkpointer's default folder, under the job's output folder
 CHECKPOINT_NAME = re.compile(r"^ckpt-(\d{9,})\.pt$")  # ckpt-<step, 9+ digits>.pt

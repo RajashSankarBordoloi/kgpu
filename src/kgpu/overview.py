@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from kgpu import cause, results, style
-from kgpu.events import parse_event
+from kgpu.events import machine_words, parse_event
 from kgpu.progress import duration
 from kgpu.protocol import EventType
 from kgpu.runs import RunRecord, RunStore, own_exit_code, smoke_verdict, waited_s
@@ -42,6 +42,8 @@ def outcome(record: RunRecord, log: str) -> Outcome:
     if not record.finished:
         waiting = record.state in ("PUSHED", "QUEUED") and not record.session_id
         return Outcome(LIVE, "waiting for a machine" if waiting else "running")
+    if record.wrong_gpus:
+        return Outcome(BAD, "not the GPU asked for")
     if record.no_gpu:
         return Outcome(BAD, "Kaggle gave it no GPUs")
     if record.state.startswith("CANCEL"):
@@ -125,6 +127,8 @@ def _exit_words(code: Any) -> str:
 
 def why(record: RunRecord, log: str) -> str:
     """Why a run failed, in one line: its program's error, or what kept the program from starting. "" if not known."""
+    if record.wrong_gpus:
+        return f"Kaggle gave {record.wrong_gpus}, not {record.accelerator}"
     result = outcome(record, log)
     if result.mark != BAD or record.no_gpu:
         return ""
@@ -155,13 +159,42 @@ def program_seconds(record: RunRecord) -> float | None:
     return float(took) if isinstance(took, int | float) else record.session_s
 
 
+LENT_HOURS = "not known: Kaggle can count a lent GPU faster than the time it ran (see kgpu quota)"
+NOT_KNOWN = "?"  # after the hours of a run on a lent GPU, in the table
+
+
 def cost(record: RunRecord) -> str:
+    """For a column headed "GPU hours"."""
     if not record.gpu:
         return "free test" if record.smoke else "free"
     used = record.gpu_time_s
+    if used is None and record.lent and record.finished and record.session_s:
+        return f"{record.session_s / 3600:.2f}{NOT_KNOWN}"
     if used is None:
         return "-" if record.finished else ""  # recorded by a kgpu that did not measure it yet
     return f"{used / 3600:.2f}"
+
+
+def price(record: RunRecord) -> str:
+    """The same for a sentence. The time on a lent GPU is not called GPU hours, see RunRecord.lent."""
+    hours = cost(record)
+    if hours in ("", "-"):
+        return ""
+    if hours.endswith(NOT_KNOWN):
+        return f"{hours.removesuffix(NOT_KNOWN)} h of machine time"
+    return f"{hours} GPU hours"
+
+
+def lent_hours(record: RunRecord) -> tuple[str, str]:
+    """The line that goes with it."""
+    return "GPU hours", LENT_HOURS if cost(record).endswith(NOT_KNOWN) else ""
+
+
+def _asked_for(record: RunRecord) -> str:
+    if record.accelerator is None:
+        return ""
+    gpus = next((h["gpus"] for h in record.history if h.get("what") == "session" and h.get("gpus")), None)
+    return record.accelerator + (f"; Kaggle gave {machine_words(gpus)}" if gpus else "")
 
 
 def started(record: RunRecord) -> datetime | None:
@@ -175,7 +208,10 @@ def _waiting(store: RunStore, record: RunRecord, now: datetime) -> list[tuple[st
         return []
     if record.state not in ("PUSHED", "QUEUED"):
         return [("Waited", f"{duration(waited)} for a machine")] if waited >= NOTABLE_WAIT_S else []
-    others = [r for r in store.all() if r.gpu == record.gpu and r.session_id and r.run_id != record.run_id]
+    others = [
+        r for r in store.all()
+        if (r.gpu, r.accelerator) == (record.gpu, record.accelerator) and r.session_id and r.run_id != record.run_id
+    ]  # fmt: skip
     before = sorted(w for r in others[-WAITS_COMPARED:] if (w := waited_s(r)) is not None)
     usual = ""
     if before:
@@ -264,13 +300,14 @@ def details(
     ]
     seconds = program_seconds(record) if record.finished else None
     took = duration(seconds) if seconds else ""
-    price = cost(record)
-    used = "" if price in ("", "-") else f"{price} GPU hours" if record.gpu else "no GPU time"
+    used = price(record) if record.gpu else "no GPU time"
     items: list[tuple[str, str]] = [
         ("Started", day),
         ("Command", record.command or ""),
         ("Program", "" if record.command else what(record)),  # recorded by a kgpu before 0.7.0
         ("Took", ", ".join(t for t in (took, used) if t)),
+        lent_hours(record),
+        ("Asked for", _asked_for(record)),
         *_waiting(store, record, now),
         *gpu_use(log),
         ("Error", why(record, log)),

@@ -539,15 +539,31 @@ def load_secrets(names: list[str]) -> dict[str, str]:
     return found
 
 
+_OWN_INDEX = re.compile(r"^\s*(-i|--index-url|--extra-index-url|-r|--requirement)\b", re.MULTILINE)
+
+
+def _offline_options(requirements: str) -> list[str]:
+    """For pip in a job without internet. It would look for PyPI for more than 3 minutes before it gives up (201 s on
+    Kaggle, 2026-12-30), which on a GPU costs quota. An index that requirements.txt names, or another file that it
+    reads, can be a local folder: --no-index would ignore it."""
+    return ["--retries", "0"] if _OWN_INDEX.search(requirements) else ["--no-index"]
+
+
 def install_dependencies(config: dict[str, Any]) -> None:
     """requirements.txt, then the dependencies pyproject.toml lists (read by the client: config["pip"])."""
     if not config.get("requirements"):
         return
     steps: list[tuple[str, list[str]]] = []
-    if os.path.isfile(posixpath.join(WORK_DIR, "requirements.txt")):
-        steps.append(("requirements.txt", ["-r", "requirements.txt"]))
+    offline, where = config.get("offline"), " without internet" if config.get("offline") else ""
+    path = posixpath.join(WORK_DIR, "requirements.txt")
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            options = _offline_options(fh.read()) if offline else []
+        steps.append(("requirements.txt", [*options, "-r", "requirements.txt"]))
     if config.get("pip"):
-        steps.append(("the dependencies in pyproject.toml", [str(d) for d in config["pip"]]))
+        steps.append(
+            ("the dependencies in pyproject.toml", [*(["--no-index"] if offline else []), *map(str, config["pip"])])
+        )
     if not steps:
         return
     t = time.time()
@@ -556,7 +572,7 @@ def install_dependencies(config: dict[str, Any]) -> None:
         code = subprocess.call([sys.executable, "-m", "pip", "install", "--progress-bar", "off", *args], cwd=WORK_DIR)
         if code != 0:
             emit(EventType.INSTALLED, exit=code, seconds=round(time.time() - t, 1))
-            raise RuntimeError(f"pip install of {source} failed (see the log above)")
+            raise RuntimeError(f"pip install of {source} failed{where} (see the log above)")
     emit(EventType.INSTALLED, exit=0, seconds=round(time.time() - t, 1))
 
 
@@ -629,10 +645,9 @@ class ChildSpec:
     cmd: list[str]
     env: dict[str, str]
     cwd: str
-    gpu: int | None = None  # a sweep experiment's T4
+    gpu: int | None = None  # a sweep experiment's GPU
 
 
-SWEEP_SLOTS = 2  # experiments running at once: one per T4 (on CPU too: 4 cores and 30 GB are shared)
 CHILD_POLL_S = 0.5  # how often the job checks its programs for an exit or a deadline
 RELAY_JOIN_S = 5.0  # how long the job waits for an experiment's last output lines after it exits
 
@@ -1161,12 +1176,11 @@ def push_successor(push: dict[str, Any], text: str, token: str) -> int:
 
 
 def gpus_needed(config: dict[str, Any]) -> int:
-    """GPUs the run cannot do without: both for torchrun, one for any other GPU run, none for a CPU run."""
+    """GPUs the run cannot do without: one per process for torchrun, one per experiment that runs at a time for a sweep,
+    one for any other GPU run (and where the job counts them itself: nproc 0), none for a CPU run."""
     if not config.get("gpu"):
         return 0
-    if config.get("launch") == "sweep":  # two experiments at a time, one T4 each
-        return SWEEP_SLOTS
-    return int(config.get("nproc") or 1) if config.get("launch") == "torchrun" else 1
+    return int(config.get("nproc") or 1) if config.get("launch") in ("torchrun", "sweep") else 1
 
 
 GPU_RECHECKS = 2  # nvidia-smi can fail or time out once; ask again before stopping a run for missing GPUs
@@ -1187,13 +1201,23 @@ def probe_gpus(config: dict[str, Any]) -> list[dict[str, Any]]:
 
 def gpu_verdict(config: dict[str, Any], found: int) -> str:
     """ "stop" when the session lacks GPUs the run needs; "warn" when a one-process GPU run got 1 of the session's
-    2 (it can still run); otherwise "ok"."""
+    2 T4s (it can still run); otherwise "ok"."""
     needed = gpus_needed(config)
     if found < needed:
         return "stop"
-    if needed == 1 and found == 1:
+    if needed == 1 and found == 1 and not config.get("accelerator"):  # of others, one may be all there are
         return "warn"
     return "ok"
+
+
+def wrong_gpus(config: dict[str, Any], found: list[dict[str, Any]]) -> str:
+    """The T4s that Kaggle gave instead of the --accelerator, in words, or "". It does so without an error for every
+    name that it does not honour. Any other GPU is taken to be the right one: what the driver calls the GPUs that
+    competitions lend is not known, and a guess could stop a good run."""
+    asked, names = config.get("accelerator") or "", [str(gpu.get("name")) for gpu in found]
+    if not asked or "T4" in asked or not names or not all(re.search(r"\bT4\b", name) for name in names):
+        return ""
+    return f"{len(names)}x {names[0]}"
 
 
 def requeue(config: dict[str, Any], script_path: str) -> dict[str, Any]:
@@ -1282,6 +1306,9 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
     started = time.time()
     original = json.loads(json.dumps(config))  # as received: the basis for a chain's next run
     static = probe_gpus(config)
+    asked = config.get("accelerator")
+    if config.get("nproc") == 0:  # one process (in a sweep: experiment) per GPU, on a machine the client does not know
+        config["nproc"] = max(1, len(static))
     emit(
         EventType.SESSION,
         session_id=session_id(),
@@ -1289,6 +1316,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
         gpus=static,
         python=sys.version.split()[0],
         env=identity_env(),
+        **({"asked": asked} if asked else {}),
     )
     exit_code = 1
     warned = reached = no_gpu = False
@@ -1297,14 +1325,17 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
     sampler = Sampler(config.get("sample_s", 2.0), has_gpu=bool(static), config=config)
     files: list[str] = []
     try:
-        verdict = gpu_verdict(config, len(static))
+        instead = wrong_gpus(config, static)
+        verdict = "stop" if instead else gpu_verdict(config, len(static))
         if verdict != "ok":
             retry = config.get("gpu_retry") or {}
             emit(EventType.NO_GPU, needed=gpus_needed(config), found=len(static), action=verdict,
-                 attempt=int(retry.get("attempt", 1)), max=int(retry.get("max", 0)))  # fmt: skip
+                 attempt=int(retry.get("attempt", 1)), max=int(retry.get("max", 0)),
+                 **({"asked": asked, "got": instead} if instead else {}))  # fmt: skip
         if verdict == "stop":  # nothing unpacked, installed or run: the session ends within seconds
             no_gpu = True
-            emit(EventType.HANDOFF, **requeue(original, script_path))
+            if not instead:  # Kaggle would only give the same T4s again
+                emit(EventType.HANDOFF, **requeue(original, script_path))
             return exit_code  # the finally below still writes the manifest and the done event
         files = unpack(config, payload)
         install_runtime(runtime_files)
@@ -1341,7 +1372,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
         secrets = load_secrets(config.get("secrets", []))
         if config["launch"] == "sweep":
             queue = sweep_queue(config, files, deadline, warn_at, secrets)
-            results.update(run_queue(queue, SWEEP_SLOTS, deadline, warn_at, "sweep"))
+            results.update(run_queue(queue, int(config["nproc"]), deadline, warn_at, "sweep"))
             exit_code = aggregate_exit(results)
             warned = any(outcome.warned for outcome in results.values())
             reached = any(outcome.time_limit or outcome.too_late for outcome in results.values())
@@ -1368,6 +1399,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
             "args": config["args"],
             "launch": config["launch"],
             "gpus": static,
+            **({"accelerator": asked} if asked else {}),
             "python": sys.version.split()[0],
             "packages": package_versions(["torch", "numpy", "transformers", "accelerate", "lightning"]),
             "env": identity_env(),
