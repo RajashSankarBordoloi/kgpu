@@ -1,6 +1,6 @@
 # The README demo, recorded with VHS (https://github.com/charmbracelet/vhs). It shows a real run (2x T4, 2026-12-24,
 # 93.3% test accuracy, 0.05 GPU hours) whose saved log was played back through kgpu at 8 times the speed, without the
-# wait in Kaggle's queue. The label says so.
+# wait in Kaggle's queue. The label says so. Recorded with kgpu 0.11.0.
 #
 #   Record a run anew:   kgpu init cifar10, cd cifar10, vhs demo.tape
 #   Label and convert:   ffmpeg -i demo.mp4 -vf "trim=1.2:48,setpts=PTS-STARTPTS,drawtext=x=w-tw-28:y=h-th-24:

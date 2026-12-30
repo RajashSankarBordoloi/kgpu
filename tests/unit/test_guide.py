@@ -56,6 +56,7 @@ def test_the_example_sweep_file_is_valid(tmp_path: Path) -> None:
 def test_exit_codes_and_limits_are_the_real_ones() -> None:
     codes = {int(m) for m in re.findall(r"^\| (\d) \|", GUIDE, re.MULTILINE)}
     assert codes == {e.exit_code for e in vars(errors).values() if isinstance(e, type) and issubclass(e, Exception)}
+    assert f"| {errors.EXIT_CUT_SHORT} |" in GUIDE
     assert "at most 5 minutes" in GUIDE and SMOKE_TIME_S == 300
     assert "at most 200 MB" in GUIDE and MAX_TOTAL_BYTES == 200 * 1024 * 1024
     assert "Longer than 12 hours" in GUIDE and KAGGLE_MAX_SESSION_S == 12 * 3600

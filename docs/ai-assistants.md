@@ -12,5 +12,10 @@ kgpu guide --save .claude/skills       # Claude Code
 ```
 
 For all your projects, use the same folder in your home directory, e.g. `~/.agents/skills`. The guide gives advice; it
-does not stop an assistant from running commands. Set your assistant to ask before it runs them. After updating kgpu,
-add `--replace` to write the new version.
+does not stop an assistant from running commands. Set your assistant to ask before it runs them.
+
+The saved guide does not change when you update kgpu. Save it again then, or your assistant follows the old one:
+
+```console
+kgpu guide --save .claude/skills --replace
+```

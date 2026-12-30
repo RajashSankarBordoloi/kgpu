@@ -111,7 +111,8 @@ those. [More about sweeps](https://github.com/RajashSankarBordoloi/kgpu/blob/mai
 
 kgpu is free, and so are Kaggle's GPUs, up to the weekly hours.
 
-- Before a run, kgpu shows the most it can cost. `--time 2h` limits it to 2 GPU hours.
+- Before a run, kgpu shows the most it can cost. `--time 2h` limits it to 2 GPU hours. Your script is asked to save and
+  stop [a little earlier](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/long-runs.md#how-much-time-a-script-gets).
 - After a run, it shows what it really used.
 - If something wastes GPU time, such as an idle GPU or slow data loading, kgpu says what to change.
 

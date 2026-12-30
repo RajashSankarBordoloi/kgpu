@@ -32,8 +32,9 @@ class Settings:
     # measurements on Kaggle; min_quota_s is about the shortest run that does useful work after start-up.
     time_limit_s: int = _setting(KAGGLE_MAX_SESSION_S, "seconds before Kaggle stops the run (at most 43200, 12 h); "
                                  "guards the weekly quota against a hung script")  # fmt: skip
-    warn_margin_s: int | None = _setting(None, "seconds before the time limit that the program gets SIGTERM so it "
-                                         "can save; unset: a sixth of the limit, at most 600", 300)  # fmt: skip
+    warn_margin_s: int | None = _setting(None, "seconds the program gets to save and stop, from the signal (SIGTERM) "
+                                         "until kgpu ends it; unset: a sixth of the limit, at most "
+                                         "600", 300)  # fmt: skip
     sample_interval_s: float = _setting(2.0, "seconds between GPU/CPU samples for the dashboard")
     internet: bool = _setting(True, "internet in the job (pip installs, Hugging Face downloads); needs a "
                               "phone-verified Kaggle account")  # fmt: skip
@@ -42,14 +43,16 @@ class Settings:
     send: tuple[str, ...] = _setting((), 'what goes to Kaggle, if not the whole project: folders, files and patterns; '
                                      'a "!" leaves something out, e.g. ["!notes"]; `kgpu files` shows the '
                                      "result")  # fmt: skip
-    outputs_dir: str = _setting("outputs", "where results are downloaded: <project>/<outputs_dir>/<run id>/")
+    outputs_dir: str = _setting("outputs", "where results are downloaded: a folder of the project; each run gets its "
+                               "own in it, e.g. outputs/12-train/")  # fmt: skip
     state_dir: str = _setting(".kgpu", "this project's run records and upload cache")
     notebook: str | None = _setting(None, "Kaggle notebook name; unset: kgpu-<project folder name>", "kgpu-my-model")
     min_quota_s: int = _setting(600, "refuse a GPU run when less GPU quota than this (seconds) is left")
     gpu_retries: int = _setting(2, "times a GPU run re-queues itself when Kaggle starts it without its GPUs "
                                 "(0: stop and report)")  # fmt: skip
-    lint: bool = _setting(True, "warn about files that are not sent and code that is slow on a T4, "
-                          "before a run and (in PyTorch programs) while it trains")  # fmt: skip
+    lint: bool = _setting(True, "warn about files that are not sent and code that is slow on a T4, before a run "
+                          "and (in PyTorch programs) while it trains; say when programs that your script "
+                          "started have failed")  # fmt: skip
     data: tuple[str, ...] = _setting((), "inputs, like --data: local folders, owner/dataset, competition:<slug>, "
                                      "model:<owner>/<model>/<framework>/<variation>[/<version>]")  # fmt: skip
     pull: tuple[str, ...] = _setting((), 'output files to download, like --pull (glob patterns, e.g. "*.pt"); '

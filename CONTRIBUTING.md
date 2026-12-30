@@ -32,8 +32,9 @@ CPU sessions only and one private notebook, `kgpu-livetest`, in your account.
 
 - `src/kgpu/protocol.py` is the single source of truth for everything the local side and the job on Kaggle share:
   event types, environment variables, file names. Change them there, never as string literals elsewhere.
-- `src/kgpu/job/bootstrap.py` runs on Kaggle, so it uses only the standard library. The same holds for the modules
-  shipped into every job for `import kgpu` (`__init__`, `protocol`, `metrics`, `ckpt`).
+- `src/kgpu/job/` runs on Kaggle, so it uses only the standard library: `bootstrap.py` is the job, and `usage.py` and
+  `started.py` watch the user's programs from inside. The same holds for the modules shipped into every job for
+  `import kgpu` (`__init__`, `protocol`, `metrics`, `ckpt`).
 - `kaggle_client.py` is the only module that calls Kaggle. `parser.py` defines the commands and their help, `cli.py`
   carries them out, and `runs.py` prepares, submits and downloads runs.
 - What people see is in `screens.py` (a run's start and end), `overview.py` (`kgpu runs`) and `dashboard.py` (while a run

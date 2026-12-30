@@ -11,7 +11,7 @@ Start with `kgpu doctor`. It checks your login, your GPU hours and your terminal
 | `kgpu` is not found after installing | Reopen the terminal. With pipx or uv, run `pipx ensurepath` or check that the tool's folder is on your PATH. |
 | Login fails (exit code `3`) | Run `kgpu login` again. Check that your Kaggle account is phone-verified. |
 | "Only ... min of GPU quota left this week" (exit code `4`) | Wait for the weekly reset, or use `--gpus 0` for a CPU run. Check with `kgpu quota`. |
-| Kaggle refuses the request (exit code `5`) | Read the message. Usually it is a limit: 2 GPU sessions at once, a rate limit, a size limit or a permission. For the 2-session limit, wait for a running job to finish or stop it with `kgpu stop`. |
+| Kaggle refuses the request (exit code `5`) | Read the message. Usually it is a limit: 2 GPU sessions at once, too many requests, a size limit or a permission. For the 2-session limit, wait for a running job to finish or stop it with `kgpu stop`. After too many requests, wait a few minutes; while kgpu follows a run, it waits and asks again by itself, for up to an hour. |
 | Network error (exit code `6`) | Check your connection. If `kgpu runs` lists the run, it goes on without you: `kgpu attach` picks it up again. Run the same command again only if it is not listed; otherwise a second run would use GPU hours too. |
 | "No files to send in ..." or "... is the top of a drive" | You are in an empty folder, your home folder or the top of a drive. Run kgpu from your project folder. |
 | "Kaggle started this session without a GPU" | kgpu queued the run again by itself (up to `gpu_retries` times). If every attempt gets no GPU, it exits with code `5`: try again later, or use `--gpus 0` for a CPU run. |
@@ -21,8 +21,9 @@ Start with `kgpu doctor`. It checks your login, your GPU hours and your terminal
 
 ## Use in scripts
 
-`--json` prints one JSON object per line: events, metrics, alerts and the final result. `--plain` prints plain
-lines without the live view.
+`--json` prints one JSON object per line: events, metrics, alerts and the final result, with `state`, `exit_code`,
+`error` and, if programs that your script started have failed, `started_programs`. `--plain` prints plain lines without
+the live view. Read these fields and not the words on the screen, which can change.
 
 Exit codes:
 
@@ -36,7 +37,7 @@ Exit codes:
 | `5` | Kaggle refused the request, or started every attempt of a GPU run without a GPU |
 | `6` | network problem |
 | `130` | you detached with Ctrl-C |
-| `141` | the program that read kgpu's output (such as `head`) ended first, so kgpu stopped before it was done |
+| `141` | the program that read kgpu's output (such as `head`) ended first, so kgpu stopped before it was done. A run it had already sent goes on: see `kgpu runs` |
 
 ## Exit codes of your own
 

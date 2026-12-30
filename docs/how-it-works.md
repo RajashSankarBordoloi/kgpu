@@ -30,7 +30,7 @@ Good to know:
   `outputs/12-train/` on your machine: the run's number and the script's name. Files you didn't change are not
   copied back.
 - `KGPU_RUN_ID` is set only inside a kgpu job. `KGPU_SMOKE=1` is set only by `kgpu try`. Use them if your
-  code needs to know where it is running.
+  code needs to know where it is running. `KGPU_DEADLINE` says [until when](long-runs.md#how-much-time-a-script-gets).
 - kgpu refuses to pack your home folder or the top of a drive, and stops at 200 MB of code. For bigger data, use
   `--data`, or list the big files in `.gitignore`.
 
@@ -105,7 +105,8 @@ it, kgpu asks instead of passing it on.
 3. **Runs it on Kaggle.** It pushes the project, installs the dependencies, and streams the output with live GPU
    readings and your own metrics. It also warns about common waste, such as one GPU idle, the GPU waiting on data,
    memory full, bf16 or `nn.DataParallel` on a T4. In PyTorch programs it counts which number formats the training uses
-   and how long it waits for its `DataLoader`; `lint = false` in `kgpu.toml` turns this off. If Kaggle starts the
+   and how long it waits for its `DataLoader`. It also notes when [programs that your script
+   starts](help.md#programs-that-your-script-starts) fail. `lint = false` in `kgpu.toml` turns both off. If Kaggle starts the
    session without its GPUs, the run stops at once and queues itself again (setting `gpu_retries`, default 2) instead
    of running on CPU.
 4. **Downloads the outputs** to a folder with the run's number and the script's name, such as `outputs/12-train/`.

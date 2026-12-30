@@ -38,8 +38,9 @@ kgpu attach --plain                                   # follow it; when it is ov
 - Use `--detach` for GPU runs. A run can wait in Kaggle's queue for minutes or hours, and following it blocks. Waiting
   in the queue costs nothing. Check `kgpu runs 12 --json` (with the run's own number) now and then, not every few seconds.
 - When `state` is `COMPLETE` or `ERROR`, run `kgpu attach --plain` once: it downloads the outputs to
-  `outputs/<number>-<script>/` and prints how the run ended, the GPU hours used and, if it failed, the cause. `kgpu logs` prints the program's
-  output again; for a job that is still running, what it has printed until now, and then it stops.
+  `outputs/<number>-<script>/` and prints how the run ended, the GPU hours used and, if it failed, the cause.
+- `kgpu logs` prints the program's output again; for a job that is still running, what it has printed until now, and
+  then it stops.
 - "finished, but 2 of the 4 Python programs it started failed" is not a success, although the exit code is 0 (with
   `--json`: `started_programs`). Find out why before you go on, above all before a GPU run.
 - `kgpu runs` lists all runs with their number, result and cost; `kgpu runs 12` shows one, with the cause if it failed.
@@ -93,10 +94,13 @@ kgpu sweep --rest --time 1h --detach --plain          # only those that failed, 
 - **What is sent:** the project folder except what git ignores (at most 200 MB), to a private notebook. Run `kgpu files`
   before the first run: it lists this without sending anything. If private notes or large files are among them, ask the
   user and set `send` in `kgpu.toml`, e.g. `send = ["src", "configs"]` or `send = ["!notes"]`.
-- **Data:** for large files, use
-  `--data ./folder` or `--data owner/dataset`; the job finds it at the path in `$KGPU_DATA`.
+- **Data:** for large files, use `--data ./folder` or `--data owner/dataset`; the job finds it at the path in
+  `$KGPU_DATA`.
 - **Packages:** `requirements.txt` is installed in the job. Kaggle already has PyTorch and the usual libraries: do not
   pin their versions without a reason.
+- **Several trainings in one script:** before each one, compare the time left with the longest so far, and stop if it does
+  not fit: `float(os.environ["KGPU_DEADLINE"]) - time.time()`. What the time limit cuts off is
+  lost if it was not saved, and it cost GPU time. The variable is set only inside a kgpu job.
 - **Longer than 12 hours,** Kaggle's limit: `kgpu.Checkpointer` in the code and `--chain N`.
 - **Secrets** such as `HF_TOKEN`: `--secret HF_TOKEN`, after the user attached it to the notebook on kaggle.com. Never
   write one into a file or an argument.
@@ -111,6 +115,7 @@ kgpu sweep --rest --time 1h --detach --plain          # only those that failed, 
 | 4 | not enough quota | tell the user when it resets (`kgpu quota`) |
 | 5 | Kaggle refused, or had no GPU | read the message; at most 2 GPU sessions run at once |
 | 6 | network problem | look at `kgpu runs` first: if the run is there, use `kgpu attach`; only if not, run the same command again (a second run costs quota) |
+| 141 | the output was cut off, for example by `head`, before the command was done | if you were starting a run or a sweep, look at `kgpu runs` first: it may have been sent |
 
 Take kgpu's warnings seriously: they come from what the run really does. If a run dies with an error you do not
 understand, show the user the message instead of trying again and again: each try costs quota.

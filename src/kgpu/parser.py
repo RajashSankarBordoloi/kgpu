@@ -154,7 +154,7 @@ def build() -> Parser:
         "wrong paths\nbefore a run costs GPU time. KGPU_SMOKE=1 is set, so that your code can shorten its work.",
     )  # fmt: skip
     _script(sp)
-    sp.add_argument("--time", help="stop after this long (default 5m)")
+    sp.add_argument("--time", help="stop after this long (default 5m; the script gets a little over 3 of them)")
     _data(sp)
     _results(sp)
     _job(sp.add_argument_group("less common"))

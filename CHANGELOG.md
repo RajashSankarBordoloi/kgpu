@@ -6,6 +6,15 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The guide for coding agents explains exit code 141 (after `kgpu run ... | head`, the run may have been sent) and how a
+  script with several trainings can plan with `KGPU_DEADLINE`. If you saved the guide in a project, save it again:
+  `kgpu guide --save FOLDER --replace`.
+- The `kgpu.toml` that `kgpu init` writes names the folder of a run's results as it is since 0.7.0 (`outputs/12-train/`),
+  and says what `warn_margin_s` and `lint` really do.
+- The README's demo shows the screens of 0.11.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added
