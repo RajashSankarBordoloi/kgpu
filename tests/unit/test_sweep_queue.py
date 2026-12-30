@@ -98,7 +98,7 @@ def test_one_that_cannot_be_prepared_does_not_stop_the_queue(tmp_path: Path, eve
 
     q.items.append(Queued("b", broken))
     outcomes = q.add("c").run()
-    assert outcomes["b"].code is None and "No space left" in outcomes["b"].not_run
+    assert outcomes["b"].code is None and "No space left" in outcomes["b"].not_run and not outcomes["b"].too_late
     assert outcomes["a"].code == outcomes["c"].code == 0
 
 
@@ -106,7 +106,7 @@ def test_none_starts_that_cannot_finish_in_time(tmp_path: Path, events: Events) 
     q = Queue(tmp_path).add("a", seconds=3).add("b", seconds=3).add("c")
     outcomes = q.run(limit=5.5)
     assert outcomes["a"].code == outcomes["b"].code == 0
-    assert outcomes["c"].code is None and "too little time left" in outcomes["c"].not_run
+    assert outcomes["c"].code is None and "too little time left" in outcomes["c"].not_run and outcomes["c"].too_late
     assert not (tmp_path / "c").exists()
     (skipped,) = [f for kind, f in events if kind == "experiment_end" and f["exit"] is None]
     assert skipped["experiment"] == "c" and skipped["waiting"] == 0
@@ -119,7 +119,7 @@ def test_a_failed_one_says_nothing_about_how_long_they_take(tmp_path: Path, even
 
 def test_after_the_time_limit_nothing_starts(tmp_path: Path, events: Events) -> None:
     outcomes = Queue(tmp_path).add("a").add("b").add("c").run(limit=-1.0)
-    assert [o.not_run for o in outcomes.values()] == ["the time limit was reached"] * 3
+    assert [(o.not_run, o.too_late) for o in outcomes.values()] == [("the time limit was reached", True)] * 3
 
 
 def test_a_full_disk_stops_the_queue_not_the_job(
@@ -127,7 +127,8 @@ def test_a_full_disk_stops_the_queue_not_the_job(
 ) -> None:
     monkeypatch.setattr(bootstrap, "WORK_DIR", str(tmp_path))
     monkeypatch.setattr(bootstrap.shutil, "disk_usage", lambda _p: SimpleNamespace(free=10**8))
-    assert "disk is full" in Queue(tmp_path).add("a").run()["a"].not_run
+    outcome = Queue(tmp_path).add("a").run()["a"]
+    assert "disk is full" in outcome.not_run and not outcome.too_late
 
 
 @LINUX
