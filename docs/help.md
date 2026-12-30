@@ -25,7 +25,7 @@ Start with `kgpu doctor`. It checks your login, your GPU hours and your terminal
 
 `--json` prints one JSON object per line: events, metrics, alerts and the final result, with `state`, `exit_code`,
 `error` and, if programs that your script started have failed, `started_programs`. A run with `--accelerator` has that as
-`accelerator`, and the machine time as `session_time` when its GPU hours are not known. `--plain` prints plain lines without
+`accelerator`, and the machine time as `session_seconds` when its GPU hours are not known. `--plain` prints plain lines without
 the live view. Read these fields and not the words on the screen, which can change.
 
 Exit codes:

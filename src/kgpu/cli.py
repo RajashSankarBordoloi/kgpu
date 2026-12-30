@@ -339,10 +339,11 @@ def _report_end(rep: Reporter, store: RunStore, record: RunRecord, pulled: tuple
 
 
 def _lent(record: RunRecord) -> dict[str, Any]:
-    """For programs that read the result: absent for a normal run. Not known for a lent GPU is gpu_quota_used."""
+    """For programs that read the result: absent for a normal run. gpu_quota_used is not known for a lent GPU, the time
+    on the machine is."""
     if record.accelerator is None:
         return {}
-    time_on_it = {"session_time": _fmt_hours(record.session_s)} if record.lent and record.session_s else {}
+    time_on_it = {"session_seconds": round(record.session_s, 1)} if record.lent and record.session_s else {}
     return {"accelerator": record.accelerator, **time_on_it}
 
 
