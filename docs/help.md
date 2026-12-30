@@ -15,6 +15,8 @@ Start with `kgpu doctor`. It checks your login, your GPU hours and your terminal
 | Network error (exit code `6`) | Check your connection. If `kgpu runs` lists the run, it goes on without you: `kgpu attach` picks it up again. Run the same command again only if it is not listed; otherwise a second run would use GPU hours too. |
 | "No files to send in ..." or "... is the top of a drive" | You are in an empty folder, your home folder or the top of a drive. Run kgpu from your project folder. |
 | "Kaggle started this session without a GPU" | kgpu queued the run again by itself (up to `gpu_retries` times). If every attempt gets no GPU, it exits with code `5`: try again later, or use `--gpus 0` for a CPU run. |
+| "Kaggle gave 2x Tesla T4, not ..." (exit code `5`) | Kaggle did not lend you the GPU you asked for with `--accelerator`: see [what to check](competition-gpus.md#if-kaggle-gives-you-t4s-instead). |
+| "pip install of ... failed without internet" | The job had no internet to download the package from: [how to send it along](data-and-secrets.md#packages-without-internet). |
 | A file is too large | Use `--data` for big files, or [leave them out](how-it-works.md#what-kgpu-sends). |
 | A secret is missing | Attach it in the notebook's Add-ons > Secrets (see [Data and secrets](data-and-secrets.md)). |
 | The run is still waiting | It is in Kaggle's queue. Use `kgpu attach` to watch it, or `kgpu stop` to cancel it. |
@@ -22,7 +24,8 @@ Start with `kgpu doctor`. It checks your login, your GPU hours and your terminal
 ## Use in scripts
 
 `--json` prints one JSON object per line: events, metrics, alerts and the final result, with `state`, `exit_code`,
-`error` and, if programs that your script started have failed, `started_programs`. `--plain` prints plain lines without
+`error` and, if programs that your script started have failed, `started_programs`. A run with `--accelerator` has that as
+`accelerator`, and the machine time as `session_time` when its GPU hours are not known. `--plain` prints plain lines without
 the live view. Read these fields and not the words on the screen, which can change.
 
 Exit codes:
@@ -34,7 +37,7 @@ Exit codes:
 | `2` | usage error |
 | `3` | login problem |
 | `4` | not enough quota |
-| `5` | Kaggle refused the request, or started every attempt of a GPU run without a GPU |
+| `5` | Kaggle refused the request, started every attempt of a GPU run without a GPU, or gave T4s instead of the GPU asked for with `--accelerator` |
 | `6` | network problem |
 | `130` | you detached with Ctrl-C |
 | `141` | the program that read kgpu's output (such as `head`) ended first, so kgpu stopped before it was done. A run it had already sent goes on: see `kgpu runs` |
@@ -67,11 +70,12 @@ Kaggle allows about 30 GPU hours a week (the amount varies). The quota resets ev
 session counts once, not twice.
 
 Before each GPU run, kgpu shows what is left. It refuses to start when less than `min_quota_s` remains, and it
-reports what each run used. `kgpu try` and `--gpus 0` use no GPU quota.
+reports what each run used. `kgpu try` and `--gpus 0` use no GPU quota. On a [GPU that a competition
+lends](competition-gpus.md), Kaggle can count the time faster, and kgpu cannot know the hours.
 
 ## Limits
 
-- One machine per run: 2x T4 (15 GB each), 4 CPU cores, 30 GB RAM and 20 GB of output space, with Python 3.13 (December
+- One machine per run, unless [a competition lends you another](competition-gpus.md): 2x T4 (15 GB each), 4 CPU cores, 30 GB RAM and 20 GB of output space, with Python 3.13 (December
   2026). If a package refuses that version, `kgpu try` finds it for free.
 - Kaggle runs at most 2 GPU sessions at once per account. It refuses a third.
 - Two experiments of a sweep run at once and share the session's 4 CPU cores and 30 GB RAM, so data loading can slow

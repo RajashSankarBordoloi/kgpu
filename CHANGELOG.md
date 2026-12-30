@@ -6,6 +6,21 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `--accelerator NAME` for `kgpu run` and `kgpu sweep` (`accelerator` in `kgpu.toml`): [a GPU that a competition
+  lends you](docs/competition-gpus.md), such as an RTX Pro 6000, instead of the two T4s. It needs `--data competition:NAME`.
+  Kaggle gives T4s without a word when it does not lend you the GPU: kgpu then stops before your script starts. Not yet
+  tested on a lent GPU.
+- kgpu says before a run without internet that pip cannot download packages, and names this as the cause if installing them
+  fails. pip then gives up at once instead of after more than 3 minutes. [How to send packages
+  along](docs/data-and-secrets.md#packages-without-internet).
+
+### Changed
+
+- "Neither GPU has been used" and "One GPU is idle" are right for machines with any number of GPUs, and the advice about
+  bf16 is only given on T4s.
+
 ## [0.11.1] - 2026-12-30
 
 ### Changed

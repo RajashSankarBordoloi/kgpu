@@ -142,6 +142,7 @@ def build() -> Parser:
     more.add_argument("--gpus", type=int, choices=(0, 1, 2), help="0: no GPU, free. 1 or 2 (default: automatic)")
     more.add_argument("--launch", choices=("python", "torchrun"),
                       help="one process, or one per GPU, instead of the automatic choice")  # fmt: skip
+    _accelerator(more)
     more.add_argument("--chain", type=int, default=1, metavar="N",
                       help="up to N runs in a row: one that reaches its time limit starts the next, which goes on from "
                       "the last kgpu.Checkpointer checkpoint")  # fmt: skip
@@ -161,6 +162,7 @@ def build() -> Parser:
     # The same command with `run` instead of `try` is the real run, so its options are taken here, too (cmd_try).
     sp.add_argument("--gpus", type=int, choices=(0, 1, 2), help=argparse.SUPPRESS)
     sp.add_argument("--launch", choices=("python", "torchrun"), help=argparse.SUPPRESS)
+    sp.add_argument("--accelerator", help=argparse.SUPPRESS)
     sp.add_argument("--chain", type=int, default=1, help=argparse.SUPPRESS)
     sp.add_argument("--detach", action="store_true", help=argparse.SUPPRESS)
 
@@ -178,6 +180,7 @@ def build() -> Parser:
     more.add_argument("--allow-changes", action="store_true",
                       help="with --rest: although project files changed since, e.g. a fixed bug")  # fmt: skip
     more.add_argument("--gpus", type=int, choices=(0, 2), help="0: no GPU, free. 2: one GPU each (default)")
+    _accelerator(more)
     _job(more)
 
     sp = add("compare", "[RUN ...]")
@@ -240,6 +243,14 @@ def _data(sp: argparse.ArgumentParser) -> None:
 def _results(sp: argparse.ArgumentParser) -> None:
     sp.add_argument("--pull", action="append", metavar="FILES", help='download only these, e.g. "*.pt,metrics.csv"')
     sp.add_argument("--exclude", action="append", metavar="FILES", help="do not download these")
+
+
+def _accelerator(group: argparse._ArgumentGroup) -> None:
+    group.add_argument(
+        "--accelerator", metavar="NAME",
+        help="a GPU that a competition lends you, by Kaggle's name, e.g. NvidiaRtxPro6000, instead of the two T4s; "
+        "needs --data competition:NAME",
+    )  # fmt: skip
 
 
 def _job(group: argparse._ArgumentGroup) -> None:

@@ -319,7 +319,7 @@ def test_a_run_stopped_for_no_gpu_does_not_claim_the_program_exited() -> None:
     out, err = io.StringIO(), io.StringIO()
     feed(PlainReporter(out=out, err=err), SESSION, {"v": 1, "type": "done", "exit": 1, "seconds": 3.6, "no_gpu": True})
     text = err.getvalue() + out.getvalue()
-    assert "program not started: no GPU in this session" in text and "exited" not in text
+    assert "program not started: this session does not have the GPUs it needs" in text and "exited" not in text
 
 
 def test_the_programs_stderr_is_not_shown_as_an_error() -> None:

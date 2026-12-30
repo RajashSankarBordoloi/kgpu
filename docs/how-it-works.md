@@ -99,7 +99,7 @@ it, kgpu asks instead of passing it on.
    hidden in a config file: your script then runs once, and kgpu points out the idle GPU.
 
    `--launch python` (one process) or `--launch torchrun` (one per GPU) replaces the choice. `--gpus 0` runs in a free
-   CPU session.
+   CPU session. On [a GPU that a competition lends](competition-gpus.md), "one per GPU" is however many the machine has.
 
    `device_map="auto"` is one case to choose yourself: if the model fits on one GPU, use `--launch torchrun`.
 3. **Runs it on Kaggle.** It pushes the project, installs the dependencies, and streams the output with live GPU

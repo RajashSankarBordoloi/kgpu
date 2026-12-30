@@ -328,6 +328,7 @@ def _report_end(rep: Reporter, store: RunStore, record: RunRecord, pulled: tuple
             "error_at": found.place or None if found else None,
             **_failed_programs(record),
             "gpu_quota_used": _fmt_hours(record.gpu_time_s) if record.gpu_time_s else None,
+            **_lent(record),
             "outputs": f"{pulled[0]} ({pulled[1]} files; {pulled[2]} unchanged project files skipped)"
             if pulled
             else "none saved",
@@ -335,6 +336,14 @@ def _report_end(rep: Reporter, store: RunStore, record: RunRecord, pulled: tuple
     )
     if not ended_well and (fix := advice(log)):
         rep.info(f"how to fix this error: {fix}")
+
+
+def _lent(record: RunRecord) -> dict[str, Any]:
+    """For programs that read the result: absent for a normal run. Not known for a lent GPU is gpu_quota_used."""
+    if record.accelerator is None:
+        return {}
+    time_on_it = {"session_time": _fmt_hours(record.session_s)} if record.lent and record.session_s else {}
+    return {"accelerator": record.accelerator, **time_on_it}
 
 
 def _failed_programs(record: RunRecord) -> dict[str, Any]:
@@ -397,9 +406,9 @@ def _show_start(
 
 
 def _slow_code(root: Path, prepared: Prepared, settings: Settings) -> list[str]:
-    """Before a GPU run or sweep: code that is slow on a T4 (bf16, nn.DataParallel, no mixed precision).
-    Only in the script and the project files it imports, and once for each kind of problem."""
-    if not (prepared.plan.gpu and settings.lint):
+    """Before a run or sweep on T4s: code that is slow there (bf16, nn.DataParallel, no mixed precision). None of it was
+    measured on other GPUs. Only in the script and the project files it imports, and once for each kind of problem."""
+    if not (prepared.plan.gpu and settings.lint) or prepared.plan.accelerator:
         return []
     from kgpu.lint import lint
     from kgpu.reach import reach
@@ -463,10 +472,16 @@ def _check_project(
 
 def cmd_try(args: argparse.Namespace) -> int:
     """The same as a run, but short and without a GPU. Options that make no sense then are left out, and said."""
-    options = {"--gpus": args.gpus, "--chain": args.chain > 1, "--detach": args.detach}
+    options = {
+        "--gpus": args.gpus,
+        "--accelerator": args.accelerator,
+        "--chain": args.chain > 1,
+        "--detach": args.detach,
+    }
     if ignored := [name for name, given in options.items() if given]:
         _reporter(args).info(f"a free test is one short run without a GPU: {', '.join(ignored)} left out")
     args.smoke, args.parallel, args.gpus, args.chain, args.detach = True, None, None, 1, False
+    args.accelerator = None
     return cmd_run(args)
 
 
@@ -476,6 +491,20 @@ def _similar_scripts(path: Path) -> str:
     near = [p for p in here if p.name == path.name]
     near = near or [p for p in here if difflib.get_close_matches(p.name, [path.name], cutoff=0.7)]
     return f"Did you mean {near[0].as_posix()}?" if near else "Give the script's path, for example: kgpu run train.py"
+
+
+def _overrides(args: argparse.Namespace) -> dict[str, Any]:
+    """The settings that the options of `kgpu run` and `kgpu sweep` replace."""
+    if args.accelerator and (args.gpus == 0 or getattr(args, "smoke", False)):
+        raise UsageError(f"--accelerator asks for a GPU, and {'--gpus 0' if args.gpus == 0 else '--smoke'} for none.")
+    given = {
+        "time_limit_s": parse_duration(args.time) if args.time else None,
+        "internet": False if args.no_internet else None,
+        "data": args.data or None,
+        "secrets": args.secret or None,
+        "accelerator": args.accelerator,
+    }
+    return {name: value for name, value in given.items() if value is not None}
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -488,16 +517,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "If each one needs both GPUs, start them one by one with `kgpu run --detach`.",
         )
     rep = _reporter(args)
-    overrides: dict[str, Any] = {}
-    if args.time:
-        overrides["time_limit_s"] = parse_duration(args.time)
-    if args.no_internet:
-        overrides["internet"] = False
-    if args.data:
-        overrides["data"] = list(args.data)
-    if args.secret:
-        overrides["secrets"] = list(args.secret)
-    root, settings = _project(args, overrides)
+    root, settings = _project(args, _overrides(args))
     entry = None if args.module else Path(args.path)
     if entry is not None and not entry.is_file():
         raise UsageError(f"There is no file {args.path} here.", _similar_scripts(Path(args.path)))
@@ -579,16 +599,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     from kgpu.sweep import read_sweep_file
 
     rep = _reporter(args)
-    overrides: dict[str, Any] = {}
-    if args.time:
-        overrides["time_limit_s"] = parse_duration(args.time)
-    if args.no_internet:
-        overrides["internet"] = False
-    if args.data:
-        overrides["data"] = list(args.data)
-    if args.secret:
-        overrides["secrets"] = list(args.secret)
-    root, settings = _project(args, overrides)
+    root, settings = _project(args, _overrides(args))
     if args.allow_changes and not args.rest:
         raise UsageError("--allow-changes belongs to --rest.", "A new sweep always uses the present files.")
     sweep = read_sweep_file(root / args.path)
@@ -777,7 +788,7 @@ def _follow_links(
     kaggle: Kaggle, store: Any, record: Any, rep: Reporter, root: Path, settings: Settings, prepared: Any
 ) -> tuple[int, list[Any]]:
     """-> (exit code for kgpu, the runs followed, in order)."""
-    from kgpu import runs
+    from kgpu import overview, runs, screens
 
     followed = [record]
     while True:
@@ -794,6 +805,10 @@ def _follow_links(
             else:
                 rep.info(f"following chain run {record.chain_index}/{record.chain_total}: version {record.version}")
             continue
+        if record.wrong_gpus:
+            if isinstance(rep, JsonReporter):  # people have the end screen, which says it
+                rep.warn(f"{overview.why(record, '')}: {screens.WRONG_GPUS}")
+            return EXIT_NO_GPU, followed
         if record.no_gpu:
             reason = (record.handoff or {}).get("reason")
             if reason and "retries used up" not in reason:  # stopped for another reason: say that one
@@ -878,6 +893,9 @@ def cmd_runs(args: argparse.Namespace) -> int:
     now = datetime.now().astimezone()
     rep.close()
     rep.show([[], *overview.table(store, shown, rep.marks, now, rep.width), []], result=True)
+    if any(overview.lent_hours(r)[1] for r in shown):
+        text = f"{overview.NOT_KNOWN}  time on a lent GPU, which Kaggle can count faster: see kgpu quota"
+        rep.show([[(text, style.QUIET)]], result=True)
     if len(shown) < len(records):
         rep.show([[(f"{len(records) - len(shown)} older runs: kgpu runs --all", style.QUIET)]], result=True)
     if sys.stdout.isatty():  # the table is already there while Kaggle is asked, which takes a few seconds
@@ -972,7 +990,12 @@ def _status(store: RunStore, record: RunRecord) -> dict[str, Any]:
         "chain_stopped": None if handoff.get("retry") else handoff.get("reason"),
         "gpu_attempt": f"{record.gpu_attempt} of {record.gpu_retries + 1}" if retried else None,
         "went_on_as": store.numbers().get(record.successor or ""),
-        "no_gpu": "Kaggle started this session without its GPUs; the program did not run" if record.no_gpu else None,
+        "no_gpu": None
+        if not record.no_gpu
+        else f"{why(record, '')}; the program did not run"
+        if record.wrong_gpus
+        else "Kaggle started this session without its GPUs; the program did not run",
+        **_lent(record),
         "not_queued_again": handoff.get("reason") if handoff.get("retry") else None,
         "state": record.state,
         "failure": record.failure or None,
@@ -1197,6 +1220,8 @@ def cmd_shell(args: argparse.Namespace) -> int:
     base = settings.notebook or notebook_slug(root.name)
     ref = KernelRef(kaggle.username, base[: 50 - len(SHELL_SUFFIX)].rstrip("-") + SHELL_SUFFIX)
     kaggle.ensure_shell_notebook(ref)
+    if gpu and settings.accelerator:
+        rep.info(f"a shell cannot name a competition, so it runs on the T4s and not on {settings.accelerator}")
     machine = "GPU T4 x2" if gpu else "CPU"
     rep.info(f"starting a {machine} session; it uses {'GPU quota' if gpu else 'no GPU quota'} until it stops")
     started = time.monotonic()

@@ -18,8 +18,9 @@ from kgpu.launch import LaunchPlan
 from kgpu.numbering import KGPU_FOLDER
 from kgpu.overview import (
     Outcome,
-    cost,
+    lent_hours,
     outcome,
+    price,
     program_seconds,
     shown_path,
     started_programs,
@@ -79,12 +80,25 @@ def sending(files: Sequence[str], size: int) -> str:
 
 
 def gpus(plan: LaunchPlan) -> str:
+    if plan.accelerator:
+        return f"{plan.accelerator}, {_on_lent(plan)}"
     if plan.launch == "sweep":
         return "one experiment on each"
     if plan.launch == "torchrun":
         return f"both: {plan.reason.split(': ', 1)[-1]}"
     if plan.reason.startswith("single process"):
         return "one (DistributedDataParallel or kgpu sweep would use both)"
+    return plan.reason
+
+
+def _on_lent(plan: LaunchPlan) -> str:
+    """Nothing about how many there are: that is known when the job starts."""
+    if plan.launch == "sweep":
+        return "one experiment on each"
+    if plan.launch == "torchrun":
+        return f"one process on each: {plan.reason.split(': ', 1)[-1]}"
+    if plan.reason.startswith("single process"):
+        return "one process (DistributedDataParallel or kgpu sweep would use several)"
     return plan.reason
 
 
@@ -95,6 +109,9 @@ def limit(record: RunRecord) -> str:
     if record.chain_total > 1:
         longest = f"{record.chain_total} runs of {longest}"
     left = record.quota_left_s
+    if record.accelerator:
+        of = "GPU hours" if left is None else f"{left / 3600:.1f} GPU hours left"
+        return f"at most {longest} on it; Kaggle can count a lent GPU faster than that against your {of}"
     return f"at most {longest}" + ("" if left is None else f" of your {left / 3600:.1f} GPU hours left")
 
 
@@ -139,10 +156,10 @@ def end(
     number, log = store.number(record.run_id), store.read_log(record.run_id)
     result = counts or outcome(record, log)
     said, after = _headline(record, number, result, log)
-    price = _price(record)
+    used = _price(record)
     title: Line = [(f"{marks[result.mark]} ", STYLES[result.mark]), (said, "bold"), (after, "")]
-    if price:
-        title.append((f"{marks[DOT]}{price}", ""))
+    if used:
+        title.append((f"{marks[DOT]}{used}", ""))
     lines: list[Line] = [[], title, []]
     why = [_cut(line, width) for line in _why(record, result, log, width)]
     if why:
@@ -153,6 +170,7 @@ def end(
     items = [
         ("Last values", "   ".join(f"{k} {v:.4g}" for k, v in logged[:FILES_SHOWN])),
         *(table.facts if table else []),
+        lent_hours(record),
         ("Results", _results(store, record, short=result.mark == BAD)),
         ("All settings", spreadsheet(store, record) if table and table.settings_left_out else ""),
         ("Next", _next(record, result, log) or (hint or "")),
@@ -183,10 +201,7 @@ def _cut(line: Line, width: int | None) -> Line:
 def _price(record: RunRecord) -> str:
     if not record.gpu:
         return "free test, no GPU used" if record.smoke else "no GPU used"
-    if record.gpu_time_s == 0:
-        return "no GPU time used"
-    hours = cost(record)
-    return "" if hours in ("", "-") else f"{hours} GPU hours"
+    return "no GPU time used" if record.gpu_time_s == 0 else price(record)
 
 
 def exact(seconds: float) -> str:
@@ -202,6 +217,8 @@ def _headline(record: RunRecord, number: int, result: Outcome, log: str) -> tupl
     took = exact(seconds) if seconds else ""
     inside, after = (f" in {took}", f" after {took}") if took else ("", "")
     run = f"Run {number}"
+    if record.wrong_gpus:
+        return f"{run} got {record.wrong_gpus}, not {record.accelerator}", ""
     if record.no_gpu:
         return f"{run} got no GPUs from Kaggle", ", so your program did not start"
     if record.state.startswith("CANCEL"):
@@ -240,6 +257,9 @@ def _why(record: RunRecord, result: Outcome, log: str, width: int | None) -> lis
 
 
 def _why_it_ended(record: RunRecord, result: Outcome, log: str, width: int | None) -> list[Line]:
+    if record.wrong_gpus:
+        text = "Your program did not start. Kaggle gives T4s, without saying why, when it does not lend you a GPU."
+        return [[(f"  {part}", "")] for part in _wrapped(text, width)]
     if record.smoke and result.mark == OK:
         if record.exit_code == 0 and not record.time_limit_reached:
             return []
@@ -292,7 +312,15 @@ def _last_lines(log: str) -> list[str]:
     return printed[-LAST_LINES:]
 
 
+WRONG_GPUS = (
+    "check that you joined the competition, that it lends this GPU and that the name is right; most of these "
+    "competitions want --no-internet"
+)
+
+
 def _next(record: RunRecord, result: Outcome, log: str) -> str:
+    if record.wrong_gpus:
+        return WRONG_GPUS
     if record.no_gpu:
         return "try again later, or use --gpus 0 for a run without a GPU"
     if record.smoke and result.mark == OK:

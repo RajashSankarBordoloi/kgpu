@@ -128,9 +128,10 @@ kgpu saves you work with projects of several files, both GPUs and many experimen
 - [Data and secrets](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/data-and-secrets.md): data folders, Kaggle datasets, tokens
 - [Checkpoints and long runs](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/long-runs.md): saving progress, runs longer than Kaggle's 12 hours
 - [Sweeps](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/sweeps.md): many experiments, ranking them, continuing
+- [GPUs that a competition lends](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/competition-gpus.md): stronger than the T4s
 - [A terminal on a Kaggle machine](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/shell.md): `kgpu shell`
-- [AI coding assistants](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/ai-assistants.md): teach yours to use kgpu and to ask before it spends GPU hours
-- [Example: train nanoGPT](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/nanogpt.md): an unchanged project from start to finish, for 0.23 GPU hours
+- [AI coding assistants](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/ai-assistants.md): teach yours to ask before it spends GPU hours
+- [Example: train nanoGPT](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/nanogpt.md): an unchanged project, for 0.23 GPU hours
 - [Problems, exit codes and limits](https://github.com/RajashSankarBordoloi/kgpu/blob/main/docs/help.md): what to do when something fails, use in scripts
 
 Something is wrong or missing? [Open an issue](https://github.com/RajashSankarBordoloi/kgpu/issues). To help, see

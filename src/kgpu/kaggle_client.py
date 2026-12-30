@@ -31,6 +31,7 @@ from kgpu.errors import GpuSlotsBusyError, KaggleRefusedError, NetworkError, Too
 from kgpu.events import parse_event
 from kgpu.files import replace_file
 from kgpu.kaggle_types import TERMINAL_STATES, KernelRef, LogLine, OwnItem, PushSpec, Quota
+from kgpu.protocol import DEFAULT_ACCELERATOR
 from kgpu.redact import redact
 
 T = TypeVar("T")
@@ -261,7 +262,7 @@ class Kaggle:
         req.competition_data_sources = spec.competition_sources
         req.model_data_sources = spec.model_sources
         if spec.gpu:
-            req.machine_shape = "NvidiaTeslaT4"  # Kaggle's "GPU T4 x2" (CLI docs); other names silently fall back
+            req.machine_shape = spec.accelerator
         if spec.timeout_s:
             req.session_timeout_seconds = int(spec.timeout_s)
         if spec.docker_image:
@@ -358,7 +359,7 @@ class Kaggle:
         req = ApiCreateKernelSessionRequest()
         req.slug, req.language, req.kernel_type, req.enable_internet = str(ref), "python", "notebook", internet
         if gpu:
-            req.machine_shape = "NvidiaTeslaT4"
+            req.machine_shape = DEFAULT_ACCELERATOR
         op = self._call(lambda: self._kernels.create_kernel_session(req), retry=False)
         if GPU_SLOTS_FULL in str(op.error or ""):
             raise GpuSlotsBusyError("Kaggle is already running 2 GPU sessions for this account, its maximum.")
