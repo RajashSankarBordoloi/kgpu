@@ -6,6 +6,17 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `--json` has `gpu_hours` and `session_seconds` as numbers, `free_test`, and for a free test `passed` and `verdict`: in the
+  final result, in `kgpu runs --json` and in `kgpu runs 12 --json`. The message that a run was sent has its `number`.
+  [What the fields mean](docs/help.md#use-in-scripts).
+
+### Fixed
+
+- With `--json`, a run that its time limit cut off looked the same as one that finished: the state `COMPLETE` and exit
+  code 0. The new field `time_limit_reached` tells them apart. The screens for people always did.
+
 ## [0.11.1] - 2026-12-30
 
 ### Changed

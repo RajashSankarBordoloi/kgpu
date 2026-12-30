@@ -25,6 +25,19 @@ Start with `kgpu doctor`. It checks your login, your GPU hours and your terminal
 `error` and, if programs that your script started have failed, `started_programs`. `--plain` prints plain lines without
 the live view. Read these fields and not the words on the screen, which can change.
 
+These fields say what the state and the exit code do not. They are in the final result and in `kgpu runs --json`:
+
+| Field | Meaning |
+|---|---|
+| `time_limit_reached` | `true`: the time limit stopped your program. Such a run can be `COMPLETE` with exit code 0, like one that finished. |
+| `gpu_hours` | GPU hours the run used, as a number; `0` without a GPU |
+| `session_seconds` | how long the Kaggle session ran |
+| `free_test` | whether it was a `kgpu try` |
+| `passed`, `verdict` | only for a free test: whether your script is ready for a GPU run as far as the test can tell, and why. A test that got as far as its first GPU-only step has passed, although its state is `ERROR`. |
+
+`null` means not known: the run has not ended, kgpu could not read its log to the end, or Kaggle ended the session itself.
+The message that a run was sent has its `number`.
+
 Exit codes:
 
 | Code | Meaning |
