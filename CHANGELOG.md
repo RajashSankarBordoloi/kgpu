@@ -6,6 +6,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
 ### Added
 
 - The start of a run shows how long the script really has: with `--time 2h`, kgpu asks it to stop and save after 1 h
@@ -24,13 +26,15 @@ All notable changes to kgpu are recorded here. The format follows
 - A script that ends with an exit code of its own, such as `sys.exit(10)` for "not finished, results saved", is no longer
   said to have failed: "ended with exit code 10". [Which codes](docs/help.md#exit-codes-of-your-own). kgpu's own exit
   code stays 1.
+- The guide for coding agents and the docs say how much of a free test's 5 minutes the script gets.
 
 ### Fixed
 
 - `kgpu attach` and `kgpu run` gave up when Kaggle got too many requests from your account. They now wait and ask again,
   for up to an hour.
 - On Windows, `kgpu runs | head` and other commands whose reader stops early ended with "unexpected error". They now end
-  quietly, with exit code 141 if kgpu had to stop before it was done. On Linux and macOS that was 0, a success.
+  quietly, with exit code 141 if kgpu had to stop before it was done. On Linux and macOS that was 0 or 1,
+  depending on the command.
 
 ## [0.10.0] - 2026-12-27
 
@@ -415,7 +419,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.8.1...v0.9.0
