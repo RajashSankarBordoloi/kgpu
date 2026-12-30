@@ -6,6 +6,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-30
+
 ### Changed
 
 - The guide for coding agents explains exit code 141 (after `kgpu run ... | head`, the run may have been sent) and how a
@@ -428,7 +430,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.9.0...v0.9.1
