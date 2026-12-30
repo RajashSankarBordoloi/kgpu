@@ -589,8 +589,10 @@ def _script(config: dict[str, Any], bundle: Bundle) -> str:
 def own_exit_code(record: RunRecord, log_text: str) -> bool:
     """Whether the program ended with a code that only its author can explain, as in sys.exit(10) for "unfinished, the
     results are saved". Not the codes with a common meaning: 1 and 2 (errors), 120 (Python could not write its last
-    output), from 126 on (a shell's, and signals). Nor if the log shows an error, or if something else ended the run."""
+    output), from 126 on (a shell's, and signals). Nor if kgpu knows of an error, in the log or in a program that
+    this one started (the code may count them), or if something else ended the run."""
     code = record.exit_code
+    started = [h["started"] for h in record.history if isinstance(h.get("started"), dict)]
     return (
         code is not None
         and 2 < code < 126
@@ -599,6 +601,7 @@ def own_exit_code(record: RunRecord, log_text: str) -> bool:
         and record.launch != "sweep"  # its code is kgpu's own
         and not record.time_limit_reached
         and not any(h.get("what") == "bootstrap_error" for h in record.history)
+        and not any(found.get("failed") for found in started)
         and "Traceback (most recent call last)" not in log_text
     )
 

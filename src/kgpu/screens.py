@@ -231,7 +231,7 @@ def _why(record: RunRecord, result: Outcome, log: str, width: int | None) -> lis
     programs = started_programs(record)
     if not programs.failed or result.cause is not None:  # a cause that the log shows says more
         return lines
-    if record.time_limit_reached or result.mark != PARTLY or result.own_code:  # else the headline says it
+    if record.time_limit_reached or result.mark != PARTLY:  # else the headline says it
         lines = [*lines, [(f"  {programs.sentence}:", "")]]
     lines += [[(f"  {part}", STYLES[PARTLY])] for text in programs.errors for part in _wrapped(text, width)]
     if record.smoke and any(known in text for known in GPU_ONLY_ERRORS for text in programs.errors):

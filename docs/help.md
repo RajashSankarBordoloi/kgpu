@@ -43,8 +43,9 @@ Exit codes:
 A script can end with a code that you chose, for example `sys.exit(10)` for "not finished, results saved". kgpu then says
 "ended with exit code 10" and not "failed": it cannot know what your code means. The results come back as always.
 
-- This holds for the codes 3 to 125 without a Python error in the log. `1`, `2` and `120` are failures: Python itself
-  uses them for errors.
+- This holds for the codes 3 to 125, if there is no Python error in the log and no [program that your script
+  started](#programs-that-your-script-starts) has failed. `1`, `2` and `120` are failures: Python itself uses them for
+  errors.
 - `kgpu run` and `kgpu try` still end with `1`, so that other programs notice. `--json` has your code as `exit_code`.
 - An experiment of a sweep that ends with such a code counts as failed, because it is ranked by its result.
 

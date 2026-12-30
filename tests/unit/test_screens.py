@@ -121,11 +121,14 @@ def test_an_exit_code_of_the_scripts_own_is_not_called_a_failure(store: runs.Run
         assert wrong not in text, text
 
 
-def test_an_exit_code_of_its_own_does_not_hide_programs_that_failed(store: runs.RunStore) -> None:
+def test_an_exit_code_that_comes_with_failed_programs_is_a_failure(store: runs.RunStore) -> None:
     started = {"count": 4, "failed": 2, "errors": [{"program": "one.py", "error": "ValueError: no", "times": 2}]}
     fields: dict[str, Any] = dict(state="ERROR", exit_code=10, history=[{"what": "done", "started": started}])
     text = _end(store, "", **fields)
-    assert "ended with exit code 10" in text and "2 of the 4 Python programs it started failed:" in text
+    assert "✗ Run 1 failed" in text and "2 of the 4 Python programs it started failed:" in text
+    assert "one.py: ValueError: no (2 times)" in text and "no Python error" not in text
+    text = _end(store, "", **fields, smoke=True, gpu=False)
+    assert "✗ Run 1 failed" in text and "one.py: ValueError: no (2 times)" in text
 
 
 def test_a_free_test_with_an_exit_code_of_its_own(store: runs.RunStore) -> None:
