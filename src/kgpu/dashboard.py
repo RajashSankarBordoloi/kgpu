@@ -386,8 +386,8 @@ class JsonReporter:
     def _emit(self, record: dict[str, Any]) -> None:
         print(redact(json.dumps(_json_safe(record), default=str)), file=self.out, flush=True)
 
-    def info(self, message: str) -> None:
-        self._emit({"kind": "info", "message": message})
+    def info(self, message: str, **fields: Any) -> None:
+        self._emit({"kind": "info", "message": message, **fields})
 
     def warn(self, message: str) -> None:
         self._emit({"kind": "warn", "message": message})

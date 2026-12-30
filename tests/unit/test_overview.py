@@ -164,6 +164,7 @@ def test_ended_runs_are_shown_without_asking_kaggle(
     first = json.loads(capsys.readouterr().out.splitlines()[0])
     assert first == {
         "kind": "result", "run": IDS[0], "number": 1, "state": "COMPLETE", "exit": 0, "entry": "train.py", "version": 1,
+            "time_limit_reached": False, "gpu_hours": 0.06, "session_seconds": 216.0, "free_test": False,
     }  # fmt: skip
 
 

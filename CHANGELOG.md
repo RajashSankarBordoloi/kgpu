@@ -15,11 +15,19 @@ All notable changes to kgpu are recorded here. The format follows
 - kgpu says before a run without internet that pip cannot download packages, and names this as the cause if installing them
   fails. pip then gives up at once instead of after more than 3 minutes. [How to send packages
   along](docs/data-and-secrets.md#packages-without-internet).
+- `--json` has `gpu_hours` and `session_seconds` as numbers, `free_test`, and for a free test `passed` and `verdict`: in the
+  final result, in `kgpu runs --json` and in `kgpu runs 12 --json`. The message that a run was sent has its `number`.
+  [What the fields mean](docs/help.md#use-in-scripts).
 
 ### Changed
 
 - "Neither GPU has been used" and "One GPU is idle" are right for machines with any number of GPUs, and the advice about
   bf16 is only given on T4s.
+
+### Fixed
+
+- With `--json`, a run that its time limit cut off looked the same as one that finished: the state `COMPLETE` and exit
+  code 0. The new field `time_limit_reached` tells them apart. The screens for people always did.
 
 ## [0.11.1] - 2026-12-30
 

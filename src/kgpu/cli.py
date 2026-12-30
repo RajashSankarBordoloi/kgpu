@@ -323,6 +323,7 @@ def _report_end(rep: Reporter, store: RunStore, record: RunRecord, pulled: tuple
             **_named(rep, store, record),
             "state": record.state,
             "exit_code": record.exit_code,
+            **_facts(store, record, log_read=True),
             "failure": record.failure or None,
             "error": found.text if found else overview.why(record, log) or None,
             "error_at": found.place or None if found else None,
@@ -339,12 +340,8 @@ def _report_end(rep: Reporter, store: RunStore, record: RunRecord, pulled: tuple
 
 
 def _lent(record: RunRecord) -> dict[str, Any]:
-    """For programs that read the result: absent for a normal run. gpu_quota_used is not known for a lent GPU, the time
-    on the machine is."""
-    if record.accelerator is None:
-        return {}
-    time_on_it = {"session_seconds": round(record.session_s, 1)} if record.lent and record.session_s else {}
-    return {"accelerator": record.accelerator, **time_on_it}
+    """For programs that read the result: absent for a normal run."""
+    return {"accelerator": record.accelerator} if record.accelerator else {}
 
 
 def _failed_programs(record: RunRecord) -> dict[str, Any]:
@@ -355,6 +352,33 @@ def _failed_programs(record: RunRecord) -> dict[str, Any]:
     if not found.failed:
         return {}
     return {"started_programs": {"count": found.count, "failed": found.failed, "errors": list(found.errors)}}
+
+
+def _facts(store: RunStore, record: RunRecord, log_read: bool = False) -> dict[str, Any]:
+    """What a program cannot tell from the state and the exit code: a run that was cut off by its time limit is COMPLETE
+    with 0, too. null is not known: the run goes on, its log could not be read to the end, or Kaggle ended the session
+    itself. `log_read`: this command has just followed the log to its end."""
+    done = record.exit_code is not None  # from the job's last event, like time_limit_reached
+    known = record.finished and (done or record.log_read or log_read)
+    used, ran = (record.gpu_time_s, record.session_s) if known else (None, None)
+    facts: dict[str, Any] = {
+        "time_limit_reached": record.time_limit_reached if done else None,
+        "gpu_hours": 0 if not record.gpu else None if used is None else round(used / 3600, 4),
+        "session_seconds": None if ran is None else round(ran, 1),
+        "free_test": record.smoke,
+    }
+    if record.smoke:
+        facts |= dict(zip(("passed", "verdict"), _verdict(store, record) if known else (None, None), strict=True))
+    return facts
+
+
+def _verdict(store: RunStore, record: RunRecord) -> tuple[bool | None, str]:
+    from kgpu import runs
+
+    passed, why = runs.smoke_verdict(record, store.read_log(record.run_id))
+    if not passed and record.state.startswith("CANCEL"):
+        return None, "it was cancelled"
+    return passed, why
 
 
 def _time_before(store: RunStore, prepared: Prepared, limit_s: float) -> tuple[str, str | None]:
@@ -387,7 +411,7 @@ def _show_start(
     number = store.number(record.run_id)
     said = [*prepared.warnings, *([late] if late else [])]
     if isinstance(rep, JsonReporter):
-        rep.info(f"run {number}: version {record.version} queued")
+        rep.info(f"run {number}: version {record.version} queued", **_named(rep, store, record))
         if record.quota_left_s is not None:
             rep.info(f"GPU quota left this week: {_fmt_hours(record.quota_left_s)}")
         if before:
@@ -889,7 +913,7 @@ def cmd_runs(args: argparse.Namespace) -> int:
         numbers = store.numbers()
         for r in shown:
             rep.result({"run": r.run_id, "number": numbers[r.run_id], "state": r.state, "exit": r.exit_code,
-                        "entry": r.entry, "version": r.version})  # fmt: skip
+                        "entry": r.entry, "version": r.version, **_facts(store, r)})  # fmt: skip
         return 0
     now = datetime.now().astimezone()
     rep.close()
@@ -1003,6 +1027,7 @@ def _status(store: RunStore, record: RunRecord) -> dict[str, Any]:
         "error": why(record, store.read_log(record.run_id)) or None,
         **_failed_programs(record),
         "exit_code": record.exit_code,
+        **_facts(store, record),
         "notebook": f"{record.ref.url} (version {record.version})",
         "session": record.session_id,
         "waited_s": None if (waited := waited_s(record)) is None else round(waited),

@@ -41,6 +41,8 @@ kgpu attach --plain                                   # follow it; when it is ov
   `outputs/<number>-<script>/` and prints how the run ended, the GPU hours used and, if it failed, the cause.
 - `kgpu logs` prints the program's output again; for a job that is still running, what it has printed until now, and
   then it stops.
+- `COMPLETE` with exit code 0 can also be a run that its time limit cut off: with `--json`, `time_limit_reached` is then
+  `true`. Only `false` means that it ended by itself; `null` is not known. `gpu_hours` is the cost as a number.
 - "finished, but 2 of the 4 Python programs it started failed" is not a success, although the exit code is 0 (with
   `--json`: `started_programs`). Find out why before you go on, above all before a GPU run.
 - `kgpu runs` lists all runs with their number, result and cost; `kgpu runs 12` shows one, with the cause if it failed.

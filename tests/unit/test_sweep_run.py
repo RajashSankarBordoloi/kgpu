@@ -129,6 +129,23 @@ def test_sweep_runs_both_experiments_and_exits_zero(monkeypatch: pytest.MonkeyPa
     assert manifest["experiments"]["a"]["exit_code"] == 0 and manifest["experiments"]["b"]["gpu"] == 1
 
 
+@pytest.mark.parametrize("too_late", [True, False])
+def test_a_sweep_without_time_for_all_has_reached_its_time_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, too_late: bool
+) -> None:
+    """Also when none was running then, so that none was stopped. A full disk is another reason."""
+    (tmp_path / "train.py").write_text("print('x')\n", encoding="utf-8")
+    events, config = _sweep_job(monkeypatch, tmp_path, gpus=2)
+    outcomes = {"a": Outcome(0), "b": Outcome(None, not_run="why", too_late=too_late)}
+    monkeypatch.setattr(bootstrap, "run_queue", lambda *a, **k: outcomes)
+    assert bootstrap.main(config, "", {}, "script.py") == 1
+    done = dict(events)["done"]
+    assert (done["time_limit_reached"], done["deadline_signal_sent"]) == (too_late, False)
+    manifest = json.loads((tmp_path / "kgpu_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["time_limit_reached"] is too_late
+    assert not manifest["experiments"]["b"]["time_limit_reached"]  # it was not stopped: it never ran
+
+
 def test_sweep_exits_one_when_one_experiment_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     (tmp_path / "train.py").write_text("print('x')\n", encoding="utf-8")
     events, config = _sweep_job(monkeypatch, tmp_path, gpus=2)
