@@ -627,7 +627,7 @@ def smoke_verdict(record: RunRecord, log_text: str) -> tuple[bool, str]:
         )
     if own_exit_code(record, log_text):
         return False, f"your program ended with exit code {record.exit_code}{after}; what that means is up to it"
-    return False, "the error above would also stop the GPU run"
+    return False, "this error would also stop the GPU run"
 
 
 def checkpoint_files(outputs: Path) -> dict[str, str]:
