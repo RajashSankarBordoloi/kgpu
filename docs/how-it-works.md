@@ -36,7 +36,8 @@ Good to know:
 
 ## What kgpu sends
 
-By default, the project without what `.gitignore` lists. `kgpu files` shows it, without sending anything:
+By default, the project without what `.gitignore` lists. The project does not have to be a git repository, but git has
+to be installed, because kgpu asks it what the file means. `kgpu files` shows what is left, without sending anything:
 
 ```text
 63 files, 392 KB from my-project/
@@ -60,7 +61,8 @@ send = [".", "vendor/tool"]               # everything, and a folder that git ig
   nothing else.
 - The script you start and `requirements.txt` always go along. If your script seems to use a file that your choice leaves
   out, kgpu tells you before the run.
-- An entry that matches nothing stops the run, so a slip cannot send what was meant to stay.
+- An entry that matches nothing stops the run, so a slip cannot send what was meant to stay. Only a pattern after `!`,
+  such as `"!data*"`, may match nothing yet, so it can keep out a folder that comes later. kgpu points it out.
 - Virtual environments and caches stay out. Files that hold credentials are never sent.
 - Everything goes to a private notebook or a private dataset in your Kaggle account.
 
@@ -79,11 +81,9 @@ it, kgpu asks instead of passing it on.
 
 ## What happens in a run
 
-1. **Packs your project** (see [what kgpu sends](#what-kgpu-sends)). If it is a git repository, kgpu sends every file that
-   `.gitignore` does not list, and warns you when your script seems to need one that it does (it reads your code and
-   arguments, not config files).
-   Otherwise it sends the folder. It never sends virtual environments, caches, `outputs/` or credential files
-   (`kaggle.json`, `.env`, `*.pem`, and similar).
+1. **Packs your project** (see [what kgpu sends](#what-kgpu-sends)). It leaves out what `.gitignore` lists, and warns
+   you when your script seems to need one of these files (it reads your code and arguments, not config files). It never
+   sends virtual environments, caches, `outputs/` or credential files (`kaggle.json`, `.env`, `*.pem`, and similar).
 2. **Chooses how to start it** from what your code does:
 
    | Your code | Started with |

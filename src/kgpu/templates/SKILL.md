@@ -93,9 +93,9 @@ kgpu sweep --rest --time 1h --detach --plain          # only those that failed, 
   It also works in a Python that the script starts itself, such as an older one made with uv, if that program gets the
   script's environment variables. kgpu reads the values from the job's output: if you send the program's output to a
   file, print its lines that start with `KGPU ` too. Of several programs at once, let only the longest report steps.
-- **What is sent:** the project folder except what git ignores (at most 200 MB), to a private notebook. Run `kgpu files`
-  before the first run: it lists this without sending anything. If private notes or large files are among them, ask the
-  user and set `send` in `kgpu.toml`, e.g. `send = ["src", "configs"]` or `send = ["!notes"]`.
+- **What is sent:** the project folder except what `.gitignore` lists (at most 200 MB), to a private notebook. Run
+  `kgpu files` before the first run: it lists this without sending anything. If private notes or large files are among
+  them, ask the user and set `send` in `kgpu.toml`, e.g. `send = ["src", "configs"]` or `send = ["!notes"]`.
 - **Data:** for large files, use `--data ./folder` or `--data owner/dataset`; the job finds it at the path in
   `$KGPU_DATA`.
 - **Packages:** `requirements.txt` is installed in the job. Kaggle already has PyTorch and the usual libraries: do not

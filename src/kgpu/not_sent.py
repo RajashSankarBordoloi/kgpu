@@ -9,16 +9,16 @@ reading the code: a path that is put together from pieces, or read from a config
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from kgpu.packing import ignored_files
+from kgpu.packing import MAX_LISTED, ignored_files, in_repository
 from kgpu.reach import OUTPUT_NAME, reach
 
-MAX_LISTED = 50_000  # ignored files looked at; a folder of a million images is not read to the end
 SMALL_BYTES = 50_000_000  # up to here, adding the files to git is a reasonable way to send them
 _FILE_NAME = re.compile(r"[^/*]+\.\w{1,12}")
 _DATA_FOLDER = re.compile(r"data(set)?s?", re.IGNORECASE)
@@ -29,6 +29,8 @@ class NotSent:
     files: tuple[str, ...]
     size: int
     chosen: bool = False  # the project says in kgpu.toml what to send
+    addable: bool = True  # `git add` works here: the project is in a git repository
+    whole: str = ""  # the folder with all these files, if git ignores everything in it
 
     def __str__(self) -> str:
         first, *more = self.files
@@ -46,12 +48,23 @@ class NotSent:
         )
 
     def _fix(self) -> str:
-        folder = os.path.commonpath([PurePosixPath(f).parent.as_posix() for f in self.files]).replace("\\", "/")
+        if not self.addable:
+            chosen = [self.whole] if self.whole and len(self.files) > 1 else list(self.files)
+            if self.size > SMALL_BYTES or len(chosen) > 3:
+                return "send the data folder with --data"
+            them = "them" if len(self.files) > 1 else "it"
+            return f"send = {json.dumps(['.', *chosen], ensure_ascii=False)} in kgpu.toml sends {them}, too"
+        folder = _folder_of(self.files)
         targets = [folder] if len(self.files) > 1 and folder not in ("", ".") else list(self.files)
         if self.size > SMALL_BYTES or len(targets) > 3:
             return "send the data folder with --data"
         names = " ".join(f'"{t}"' if " " in t else t for t in targets)
         return f"`git add -f {names}` lets kgpu send {'them' if len(self.files) > 1 else 'it'} (no commit needed)"
+
+
+def _folder_of(files: Iterable[str]) -> str:
+    """The innermost folder that has all of them."""
+    return os.path.commonpath([PurePosixPath(f).parent.as_posix() for f in files]).replace("\\", "/")
 
 
 def _normal(text: str, root: Path) -> str:
@@ -134,4 +147,6 @@ def find_not_sent(
     if not needed:
         return None
     size = sum((root / rel).stat().st_size for rel in needed if (root / rel).is_file())
-    return NotSent(tuple(sorted(needed)), size, left_out is not None)
+    folder = _folder_of(needed)
+    whole = "" if folder in ("", ".") or any(rel.startswith(f"{folder}/") for rel in sent) else folder
+    return NotSent(tuple(sorted(needed)), size, left_out is not None, in_repository(root), whole)

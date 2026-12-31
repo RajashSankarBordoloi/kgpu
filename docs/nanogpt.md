@@ -21,9 +21,9 @@ python data/shakespeare_char/prepare.py     # downloads 1 MB of Shakespeare, wri
 git add -f data/shakespeare_char            # lets kgpu send those files
 ```
 
-The last line matters. In a git repository, kgpu skips files that `.gitignore` lists, and nanoGPT's lists the data files.
-Adding them with `-f` includes them; you don't need to commit. If you forget, kgpu warns before the run. This suits small
-files like these. For bigger data, use [`--data`](data-and-secrets.md).
+The last line matters. kgpu skips files that `.gitignore` lists, and nanoGPT's lists the data files. Adding them with `-f`
+includes them; you don't need to commit. If you forget, kgpu warns before the run. This suits small files like these. For
+bigger data, use [`--data`](data-and-secrets.md).
 
 ## 2. Describe the two experiments
 
