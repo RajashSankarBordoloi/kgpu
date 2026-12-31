@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from rich.console import Console
 
 from kgpu.dashboard import JsonReporter, PlainReporter, RichReporter, sparkline
@@ -371,6 +372,26 @@ def test_a_value_without_a_step_does_not_name_one() -> None:
         live.event(parsed)
     assert "metric step=23 val_acc=0.9" in out.getvalue() and "metric test_acc=0.8" in out.getvalue()
     assert "step 23" in render(live) and "test_acc" in render(live)
+
+
+@pytest.mark.parametrize(
+    ("given", "said"),
+    [
+        ({"step": 1, "total_steps": 6}, "kgpu: step 1 of 6\n"),
+        ({"step": 0, "total_steps": 6}, "kgpu: step 0 of 6\n"),
+        ({"step": 7}, "kgpu: step 7\n"),
+        ({"step": 1, "total_steps": 6, "values": {}, "experiment": "lr=0.1"}, "kgpu: [lr=0.1] step 1 of 6\n"),
+        ({"step": 1, "total_steps": 6, "values": {"loss": 0.5}}, "kgpu: metric step=1 loss=0.5\n"),
+        ({"values": {}}, ""),
+    ],
+)
+def test_a_step_without_a_value_is_no_empty_metric(given: dict[str, Any], said: str) -> None:
+    """Some programs give steps only so that kgpu can show the time left."""
+    parsed = parse_event("KGPU " + json.dumps({"v": 1, "t": 1.0, "type": "metric", **given}))
+    assert parsed is not None
+    out = io.StringIO()
+    PlainReporter(out, out).event(parsed)
+    assert out.getvalue() == said
 
 
 def _install(exit: int, *lines: str) -> str:

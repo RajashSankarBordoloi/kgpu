@@ -75,6 +75,13 @@ def _text(lines: list[style.Line]) -> str:
         ({"state": "PUSHED", "exit_code": None, "session_id": None}, "", "live", "waiting for a machine"),
         ({"state": "RUNNING", "exit_code": None}, "", "live", "running"),
         ({"smoke": True, "gpu": False}, METRICS, "ok", "no errors"),
+        ({"smoke": True, "gpu": False, "time_limit_reached": True}, METRICS, "ok", "no errors, not finished"),
+        (
+            {"smoke": True, "gpu": False, "state": "ERROR", "exit_code": -15, "deadline_signal_sent": True},
+            "",
+            "ok",
+            "no errors, not finished",
+        ),
         ({"smoke": True, "gpu": False, "state": "ERROR", "exit_code": 1}, CRASH, "bad", "KeyError"),
     ],
 )
