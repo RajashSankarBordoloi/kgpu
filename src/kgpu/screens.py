@@ -3,6 +3,7 @@ questions: what is happening, what it costs, where the results are, what to do n
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -20,13 +21,13 @@ from kgpu.overview import (
     NOT_FINISHED,
     Outcome,
     cut_off,
+    last_values,
     lent_hours,
     outcome,
     price,
     program_seconds,
     shown_path,
     started_programs,
-    values,
     what,
     why,
 )
@@ -37,6 +38,7 @@ from kgpu.style import BAD, DOT, NEUTRAL, NO_BREAK, OK, PARTLY, QUIET, STYLES, L
 
 FILES_SHOWN = 4
 FOLDERS_SHOWN = 3
+VALUES_SHOWN = 4
 FEW_FILES = 5  # up to here, the folders say nothing new
 LAST_LINES = 4  # of the program, when nothing says why it ended
 LASTING = 0.25  # advice is repeated at the end if it held for this part of the time the program ran
@@ -168,9 +170,9 @@ def end(
         lines += [*why, []]
     if table:
         lines += [*table.lines, []]
-    logged = values(log) if result.mark in (OK, PARTLY) and record.launch != "sweep" else []
+    logged = last_values(log, VALUES_SHOWN) if result.mark in (OK, PARTLY) and record.launch != "sweep" else ""
     items = [
-        ("Last values", "   ".join(f"{k} {v:.4g}" for k, v in logged[:FILES_SHOWN])),
+        ("Last values", logged),
         *(table.facts if table else []),
         lent_hours(record),
         ("Results", _results(store, record, short=result.mark == BAD)),
@@ -366,20 +368,45 @@ def _results(store: RunStore, record: RunRecord, short: bool) -> str:
         return "" if short else "none: your program saved no files"
     if short:
         return folder
-    width = max(len(name) for name, _ in found[:FILES_SHOWN])
-    lines = [folder, *(f"  {name:<{width}}  {size_words(size)}" for name, size in found[:FILES_SHOWN])]
-    more = len(found) - FILES_SHOWN
+    listed, more = _listing(found)
+    width = max(len(name) for name, _ in listed)
+    lines = [folder, *(f"  {name:<{width}}  {what_is_there}" for name, what_is_there in listed)]
     return "\n".join([*lines, *([f"  and {more} more file{'s' if more > 1 else ''}"] if more > 0 else [])])
 
 
+def _listing(found: Sequence[tuple[str, int]]) -> tuple[list[tuple[str, str]], int]:
+    """The lines for the screen, and how many files they leave out. Files first, then folders in one line each: hundreds
+    of pictures in a folder would hide the result next to it. If everything is in one folder, its content is listed."""
+    top = posixpath.commonpath([posixpath.dirname(name) for name, _ in found])
+    folders: dict[str, list[tuple[str, int]]] = {}
+    for name, size in found:
+        inside, slash, _ = name.removeprefix(f"{top}/").partition("/")
+        folders.setdefault(posixpath.join(top, inside) + "/" if slash else "", []).append((name, size))
+    files = folders.pop("", [])
+    for name in [name for name, content in folders.items() if len(content) == 1]:
+        files += folders.pop(name)  # its only file says more than the folder
+    files = _biggest_first(files)[:FILES_SHOWN]
+    totals = _biggest_first((name, sum(size for _, size in content)) for name, content in folders.items())
+    lines = [(name, size_words(size)) for name, size in files]
+    left_out = len(found) - len(files)
+    for name, size in totals[:FOLDERS_SHOWN]:
+        lines.append((name, f"{len(folders[name])} files, {size_words(size)}"))
+        left_out -= len(folders[name])
+    return lines, left_out
+
+
+def _biggest_first(sizes: Iterable[tuple[str, int]]) -> list[tuple[str, int]]:
+    return sorted(sizes, key=lambda item: (-item[1], item[0]))
+
+
 def _files(folder: Path) -> list[tuple[str, int]]:
-    """The run's own files, the biggest (usually the model) first."""
+    """The run's own files."""
     found = []
     for path in folder.rglob("*"):
         name = path.relative_to(folder)
         if path.is_file() and name.parts[0] != KGPU_FOLDER:
             found.append((name.as_posix(), path.stat().st_size))
-    return sorted(found, key=lambda item: (-item[1], item[0]))
+    return found
 
 
 def size_words(size: float) -> str:

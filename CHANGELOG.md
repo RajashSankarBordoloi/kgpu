@@ -6,6 +6,14 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The end of a run lists the files in the results folder first, then each folder inside it in one line, with its number of
+  files and their size. Hundreds of pictures in one folder used to hide the file with the result.
+- "Last values" at the end of a run and "Values" in `kgpu runs 12` say from which step they are: `score 0  (step 13 of 13)`.
+  Without it, the value of the last item looked like the result of the run.
+- [GPUs that a competition lends](docs/competition-gpus.md#what-was-tested): the first real run on one worked.
+
 ## [0.13.0] - 2026-12-31
 
 ### Changed

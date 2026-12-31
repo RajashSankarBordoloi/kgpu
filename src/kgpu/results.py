@@ -47,6 +47,7 @@ class Row:
     series: list[tuple[Any, float]] = field(default_factory=list)  # (step, value) of the result, in order
     best: float | None = None
     best_step: Any = None
+    logged_at: dict[str, tuple[Any, Any]] = field(default_factory=dict)  # (step, total_steps) of each newest value
 
     @property
     def args(self) -> str:
@@ -79,6 +80,7 @@ def _take(row: Row, event_data: dict[str, Any], spec: ResultSpec | None) -> None
         if not isinstance(raw, int | float):
             continue
         row.newest[key] = float(raw)
+        row.logged_at[key] = (event_data.get("step"), event_data.get("total_steps"))
         if spec is not None and spec.pattern is None and key == spec.name:
             row.series.append((event_data.get("step"), float(raw)))
 
