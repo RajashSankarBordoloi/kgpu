@@ -43,7 +43,7 @@ einops
 ```
 
 - `--no-deps` leaves out what the package itself needs. If Kaggle does not have that either, download it the same way.
-- The folder must not be ignored by git: `kgpu files` shows what is sent. A project can have 200 MB; for more, see below.
+- `.gitignore` must not list the folder: `kgpu files` shows what is sent. A project can have 200 MB; for more, see below.
 - `kgpu try train.py --no-internet` tests it for free.
 
 ## Secrets

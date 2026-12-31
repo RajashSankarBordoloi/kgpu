@@ -6,6 +6,20 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- If a project has a `.gitignore` and git is not installed, kgpu stops and says so. Only git can tell what the file means,
+  and kgpu used to send everything. A new project from `kgpu init` still needs no git.
+- kgpu says when a pattern such as `"!data_*"` in `send` leaves nothing out.
+
+### Fixed
+
+- `.gitignore` was not used, and nothing said so, when the project was not a git repository itself: in a plain folder, in a
+  folder inside a repository, and if git could not read the repository. kgpu sent the files that it lists, to a private
+  notebook or dataset. Now they stay on your computer, and kgpu warns you if your script seems to need one.
+- In a git repository, `send = ["!data*"]` did not leave out a folder such as `data/`.
+- A project that is not a git repository was refused as too big because of a folder that was sent with `--data`.
+
 ## [0.12.0] - 2026-12-30
 
 ### Added

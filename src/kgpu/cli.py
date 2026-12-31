@@ -188,7 +188,7 @@ def cmd_files(args: argparse.Namespace) -> int:
     """What a run would send. Nothing is sent, and no internet is needed."""
     from kgpu import screens
     from kgpu.inputs import parse_input
-    from kgpu.packing import collect_files
+    from kgpu.packing import collect_files, idle_exclusions
     from kgpu.runs import local_folders
 
     rep = _reporter(args)
@@ -197,7 +197,10 @@ def cmd_files(args: argparse.Namespace) -> int:
     also = ("requirements.txt",) if settings.install_requirements else ()
     files = collect_files(root, local_folders(parse_input(text, root) for text in settings.data), settings.send, also)
     sizes = {name: (root / name).stat().st_size for name in files if (root / name).is_file()}
+    idle = [_idle(text) for text in idle_exclusions(root, settings.send)]
     if isinstance(rep, JsonReporter):
+        for text in idle:
+            rep.warn(text)
         rep.result({"files": files, "bytes": sum(sizes.values())})
         return 0
     if args.all:
@@ -218,8 +221,13 @@ def cmd_files(args: argparse.Namespace) -> int:
         ("All files", "" if args.all else "kgpu files --all"),
     ]
     table: list[style.Line] = [[(f"  {name:<{room}}  ", ""), (size, style.QUIET)] for name, size in rows]
-    rep.show([[], title, [], *table, [], *style.facts(facts, rep.width), []], result=True)
+    notes = [line for text in idle for line in ([], *style.remark(text, rep.width, rep.marks[style.PARTLY]))]
+    rep.show([[], title, [], *table, [], *style.facts(facts, rep.width), *notes, []], result=True)
     return 0
+
+
+def _idle(entry: str) -> str:
+    return f'"{entry}" in send leaves nothing out: no file or folder has such a name'
 
 
 def _hours(time: timedelta) -> str:
@@ -455,7 +463,7 @@ def _not_sent(root: Path, prepared: Prepared, settings: Settings) -> list[str]:
     if not settings.lint:
         return []
     from kgpu.not_sent import find_not_sent
-    from kgpu.packing import collect_files
+    from kgpu.packing import collect_files, idle_exclusions
     from kgpu.runs import local_folders
 
     experiments = prepared.config.get("sweep", {}).get("experiments", [])
@@ -470,7 +478,7 @@ def _not_sent(root: Path, prepared: Prepared, settings: Settings) -> list[str]:
         with contextlib.suppress(UsageError):  # without the choice, the project can be too big to list
             left_out = collect_files(root, folders)
     found = find_not_sent(root, prepared.bundle.files, prepared.entry, script_args, folders, left_out)
-    return [str(found)] if found else []
+    return [*([str(found)] if found else []), *(_idle(text) for text in idle_exclusions(root, settings.send))]
 
 
 def _check_project(

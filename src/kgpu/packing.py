@@ -11,12 +11,14 @@ from __future__ import annotations
 import base64
 import contextlib
 import fnmatch
+import functools
 import hashlib
 import io
 import json
 import os
 import re
 import subprocess
+import tempfile
 import tomllib
 import zipfile
 from collections.abc import Callable, Iterable, Iterator
@@ -104,49 +106,115 @@ def excluded(rel: str) -> bool:
     return any(fnmatch.fnmatch(parts[-1], pat) for pat in EXCLUDED_FILE_PATTERNS)
 
 
-def _git_files(root: Path) -> list[str] | None:
-    """Tracked + untracked-not-ignored files, as git itself decides (exact .gitignore semantics)."""
-    if not (root / ".git").exists():
-        return None
+GIT_TIMEOUT_S = 120
+# Set by git for the hooks and aliases it starts: they would make it answer for another repository.
+GIT_PLACES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX",
+              "GIT_NAMESPACE")  # fmt: skip
+
+
+def _git(folder: Path | str, *args: str) -> str | None:
+    """What git says there, or None if it is not installed or answers with an error."""
+    env = {name: value for name, value in os.environ.items() if name not in GIT_PLACES}
     try:
-        out = subprocess.run(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-            cwd=root,
-            capture_output=True,
-            check=True,
-            timeout=30,
-        ).stdout
+        out = subprocess.run(["git", *args], cwd=folder, env=env, capture_output=True, check=True,
+                             timeout=GIT_TIMEOUT_S).stdout  # fmt: skip
+    except subprocess.TimeoutExpired:
+        raise UsageError(f"git did not answer within {GIT_TIMEOUT_S // 60} minutes, so kgpu cannot tell which files "
+                         f"stay here ({folder}).", "Try `git status` there.") from None  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return None
+    return out.decode("utf-8", "replace")
+
+
+def in_repository(root: Path) -> bool:
+    """Whether a git repository says what is ignored here: the project's own, or one around it (below the home folder,
+    as in find_project_root). Not one that git cannot read, and not one that ignores the project as a whole: its rules
+    say nothing about the files in it."""
+    root, home = root.resolve(), _home()
+    for d in (root, *root.parents):
+        if d == home:
+            return False
+        if (d / ".git").exists():
+            inside = _git(root, "rev-parse", "--show-prefix")  # "" at the top of the repository
+            if not inside or not inside.strip():
+                return inside is not None
+            return _git(root, "check-ignore", "--no-index", "-q", ".") is None
+    return False
+
+
+def _ls_files(root: Path, *options: str) -> list[str] | None:
+    """`git ls-files` with git's own reading of .gitignore. It needs a repository; where there is none, an empty one
+    elsewhere stands in, and nothing is written into the project. None: nothing is ignored, or git does not run on this
+    computer. It is not even started without need: on a Mac without git that opens a window."""
+    command = ("ls-files", *options, "--exclude-standard", "-z")
+    out = _git(root, *command) if in_repository(root) else None
+    if out is None and _gitignore(root):
+        try:
+            with tempfile.TemporaryDirectory(prefix="kgpu-git-", ignore_cleanup_errors=True) as empty:
+                if _git(empty, "init", "-q", "--bare", "--template=", empty) is not None:
+                    out = _git(root, f"--git-dir={empty}", "--work-tree=.", *command)
+        except OSError:  # no place for temporary files
+            return None
+    return None if out is None else [name for name in out.split("\0") if name]
+
+
+def _git_files(root: Path) -> list[str] | None:
+    """Tracked + untracked-not-ignored files, as git itself decides. None as in _ls_files."""
+    listed = _ls_files(root, "--cached", "--others")
+    if listed is None:
+        return None
     files: list[str] = []
-    for rel in out.decode("utf-8", "replace").split("\0"):
-        if rel and (root / rel).is_file():
+    for rel in listed:
+        if (root / rel).is_file():
             files.append(rel)
-        elif rel and (root / rel / ".git").exists():  # a submodule or a clone: git names only its folder
-            files += [f"{rel.rstrip('/')}/{f}" for f in _git_files(root / rel) or []]
+        elif (root / rel / ".git").exists():  # a submodule or a clone: git names only its folder
+            folder, inside = rel.rstrip("/"), _git_files(root / rel)
+            files += _walk(root, folder) if inside is None else [f"{folder}/{f}" for f in inside]
     return files
+
+
+def _project_files(root: Path) -> list[str] | None:
+    """The files that git does not ignore. None: nothing is ignored."""
+    files = _git_files(root)
+    if files is None and (rules := _gitignore(root)):
+        raise UsageError(
+            f"{rules} says which files stay on this computer, but only git can read it, and git does not run here.",
+            'Install git (https://git-scm.com), or name in kgpu.toml what to send, such as send = ["train.py", "src"]: '
+            "kgpu then sends all that is in these folders.",
+        )
+    return files
+
+
+def _asks_for_more(gitignore: Path) -> bool:
+    """Whether it lists anything besides folders that kgpu never sends, as the one from `kgpu init` does not."""
+    try:
+        lines = gitignore.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return gitignore.exists()
+    known = {f"{folder}/" for folder in EXCLUDED_DIRS}
+    return any(line.strip() and not line.startswith("#") and line.strip() not in known for line in lines)
+
+
+def _gitignore(root: Path) -> str:
+    """The first .gitignore that changes what is sent from the project, or ""."""
+    root, home = root.resolve(), _home()
+    for folder, folders, names in os.walk(root):
+        folders[:] = sorted(d for d in folders if d not in EXCLUDED_DIRS)
+        if ".gitignore" in names and _asks_for_more(Path(folder) / ".gitignore"):
+            return (Path(folder) / ".gitignore").relative_to(root).as_posix()
+    above = [d for d in (root, *root.parents) if home is None or not home.is_relative_to(d)]
+    top = next((i for i, d in enumerate(above) if (d / ".git").exists()), 0)  # the repository around it
+    return next((str(d / ".gitignore") for d in above[1 : top + 1] if _asks_for_more(d / ".gitignore")), "")
 
 
 def ignored_files(root: Path) -> Iterator[str]:
     """Files git ignores, without those kgpu never sends anyway (environments, caches, credentials)."""
-    if not (root / ".git").exists():
-        return
-    try:
-        out = subprocess.run(
-            ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
-            cwd=root,
-            capture_output=True,
-            check=True,
-            timeout=30,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return
-    items = out.decode("utf-8", "replace").split("\0")
+    items = _ls_files(root, "--others", "--ignored", "--directory") or []
     folders_named = {item for item in items if item.endswith("/")}
     for item in items:  # git can name a folder and also the files in it
         if any(f"{parent.as_posix()}/" in folders_named for parent in PurePosixPath(item).parents):
             continue
-        if not item or excluded(f"{item}x" if item.endswith("/") else item):
+        if excluded(f"{item}x" if item.endswith("/") else item):
             continue
         if not item.endswith("/"):
             yield item
@@ -157,9 +225,15 @@ def ignored_files(root: Path) -> Iterator[str]:
             yield from (f"{base}/{name}" for name in sorted(names) if not excluded(f"{base}/{name}"))
 
 
-def _walk(root: Path, base: str = "", keep: Callable[[str], bool] = lambda rel: True) -> list[str]:
+_Judge = Callable[[str], bool]  # of a path from the project folder
+
+
+def _walk(
+    root: Path, base: str = "", keep: _Judge = lambda rel: True, elsewhere: _Judge = lambda rel: False
+) -> list[str]:
     """Files below root/base, without caches, environments and credentials. A folder listed on purpose may itself have
-    such a name (outputs/3-train): only what is inside it is judged."""
+    such a name (outputs/3-train): only what is inside it is judged. `elsewhere`: goes to Kaggle another way, so its
+    size does not count."""
     found: list[str] = []
     total = 0  # stop as soon as the files are too big, rather than list (and later read) all of them
     top = root / base if base else root
@@ -172,8 +246,9 @@ def _walk(root: Path, base: str = "", keep: Callable[[str], bool] = lambda rel: 
             rel = _join(base, (inside / name).as_posix())
             if excluded((inside / name).as_posix()) or not keep(rel):
                 continue
-            with contextlib.suppress(OSError):  # e.g. a broken link: reading it later reports the problem
-                total += os.path.getsize(os.path.join(folder, name))
+            if not elsewhere(rel):
+                with contextlib.suppress(OSError):  # e.g. a broken link: reading it later reports the problem
+                    total += os.path.getsize(os.path.join(folder, name))
             found.append(rel)
             if total > MAX_TOTAL_BYTES:
                 raise _too_big(root, found)
@@ -189,8 +264,15 @@ def matches(name: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(name if "/" in pattern else name.rsplit("/", 1)[-1], pattern)
 
 
+def _leaves_out(name: str, pattern: str) -> bool:
+    """A pattern after "!" is about folders too: "!data*" leaves out data/ with all that is in it."""
+    parts = name.split("/")
+    return any(matches("/".join(parts[:end]), pattern) for end in range(1, len(parts) + 1))
+
+
 _WILD = re.compile(r"[*?\[]")
 IGNORED_SHOWN = 3  # files named in a message
+MAX_LISTED = 50_000  # ignored files looked at; a folder of a million images is not read to the end
 SEND_HINT = 'Paths start at the project folder, as in send = ["src", "configs/*.yaml", "!notes"]. See: kgpu files'
 
 
@@ -229,19 +311,35 @@ def _below(name: str, path: str) -> bool:
     return name == path or name.startswith(f"{path}/")
 
 
-def _in_folder(root: Path, folder: str, listed: list[str] | None) -> list[str]:
+def _in_folder(root: Path, folder: str, listed: list[str] | None, elsewhere: _Judge) -> list[str]:
     """A folder named in `send`: what git lists in it, or if git ignores the folder, all of it."""
     known = [f for f in listed or [] if f.startswith(f"{folder}/")]
-    if not known:
+    if not known and (root / folder / ".git").exists():
         known = [f"{folder}/{f}" for f in _git_files(root / folder) or []]  # a clone of its own
     if known:
         return [f for f in known if not excluded(f[len(folder) + 1 :])]
-    return _walk(root, folder)
+    return _walk(root, folder, elsewhere=elsewhere)
 
 
-def _choose(root: Path, send: tuple[str, ...]) -> set[str]:
+def _sendable(root: Path, listed: list[str] | None, keep: _Judge, elsewhere: _Judge) -> list[str]:
+    """What can go along of the files that git lists, or of all files if nothing is ignored."""
+    if listed is None:
+        return _walk(root, keep=keep, elsewhere=elsewhere)
+    files = [f for f in listed if not excluded(f) and keep(f)]
+    if not (root / ".git").exists():  # a folder that is no project can be endless: say so now, not after reading it
+        total = 0
+        for i, rel in enumerate(files):
+            if not elsewhere(rel):
+                with contextlib.suppress(OSError):
+                    total += (root / rel).stat().st_size
+            if total > MAX_TOTAL_BYTES:
+                raise _too_big(root, files[: i + 1])
+    return files
+
+
+def _choose(root: Path, send: tuple[str, ...], elsewhere: _Judge) -> set[str]:
     """What `send` in kgpu.toml asks for. Entries that start with "!" are left out; if there are only such entries,
-    everything else is sent."""
+    everything else is sent. `elsewhere`: what goes to Kaggle another way."""
     left_out = [(text, _listed_path(root, text[1:])) for text in send if text.startswith("!")]
     asked = [(text, _listed_path(root, text)) for text in send if not text.startswith("!")] or [(".", ".")]
     for text, path in left_out:  # a slip here would send what was meant to stay
@@ -250,9 +348,10 @@ def _choose(root: Path, send: tuple[str, ...]) -> set[str]:
 
     def stays(name: str) -> bool:
         plain = name.rstrip("/")
-        return not any(matches(plain, p) if _is_pattern(root, p) else _below(plain, p) for _, p in left_out)
+        return not any(_leaves_out(plain, p) if _is_pattern(root, p) else _below(plain, p) for _, p in left_out)
 
-    listed = _git_files(root)
+    git_files = functools.cache(lambda: _git_files(root))
+    project_files = functools.cache(lambda: _project_files(root))
     files: set[str] = set()
     for text, path in asked:
         if path == "." or _is_pattern(root, path):
@@ -260,20 +359,38 @@ def _choose(root: Path, send: tuple[str, ...]) -> set[str]:
             def hit(name: str, pattern: str = path) -> bool:
                 return stays(name) and (name.endswith("/") or pattern == "." or matches(name, pattern))
 
-            found = _walk(root, keep=hit) if listed is None else [f for f in listed if not excluded(f) and hit(f)]
+            found = _sendable(root, project_files(), hit, elsewhere)
         elif (root / path).is_file():
             if any(fnmatch.fnmatch(path.rsplit("/", 1)[-1], secret) for secret in SECRET_PATTERNS):
                 raise UsageError(f"send in kgpu.toml: kgpu never sends {path}, because such files hold credentials.",
                                  "Pass a token to the job with --secret NAME.")  # fmt: skip
             found = [path]
         else:
-            found = _in_folder(root, path, listed) if (root / path).is_dir() else []
+            found = _in_folder(root, path, git_files(), elsewhere) if (root / path).is_dir() else []
         if not found:
             ignored = [f for f in ignored_files(root) if hit(f)] if _is_pattern(root, path) else []
             raise _only_ignored(text, ignored) if ignored else UsageError(
                 f"send in kgpu.toml: {text!r} matches no file.", SEND_HINT)  # fmt: skip
         files.update(f for f in found if stays(f))
     return files
+
+
+def idle_exclusions(root: Path, send: Iterable[str]) -> list[str]:
+    """Patterns such as "!notes*" that nothing in the project matches: a slip, or meant for files that come later. A
+    name without a pattern stops the run instead (_choose)."""
+    texts = [text for text in send if text.startswith("!")]
+    patterns = {text: path for text in texts if _is_pattern(root, path := _listed_path(root, text[1:]))}
+    seen = 0
+    for folder, folders, names in os.walk(root):
+        if not patterns or seen > MAX_LISTED:
+            return []
+        folders[:] = [d for d in folders if d not in EXCLUDED_DIRS]
+        inside = Path(folder).relative_to(root)
+        for name in (*folders, *names):
+            seen += 1
+            path = (inside / name).as_posix()
+            patterns = {text: pattern for text, pattern in patterns.items() if not matches(path, pattern)}
+    return list(patterns)
 
 
 def _only_ignored(text: str, files: list[str]) -> UsageError:
@@ -290,17 +407,21 @@ def collect_files(
 ) -> list[str]:
     """Project files to send as code. `skip`: folders sent another way (--data uploads), left out here. `send`: the
     user's choice (kgpu.toml). `also`: files the run cannot do without, such as the script itself."""
-    if send:
-        files = _choose(root, send)
-    else:
-        listed = _git_files(root)
-        files = set(_walk(root) if listed is None else [f for f in listed if not excluded(f)])
     skipped = tuple(
         f"{d.resolve().relative_to(root.resolve()).as_posix()}/"
         for d in skip
         if d.resolve().is_relative_to(root.resolve())
     )
-    files = {f for f in files if not f.startswith(skipped)}
+
+    def elsewhere(name: str) -> bool:
+        return name.startswith(skipped)
+
+    files = (
+        _choose(root, send, elsewhere)
+        if send
+        else set(_sendable(root, _project_files(root), lambda name: True, elsewhere))
+    )
+    files = {f for f in files if not elsewhere(f)}
     return sorted(files | {f for f in also if (root / f).is_file()})
 
 
