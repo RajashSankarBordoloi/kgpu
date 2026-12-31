@@ -6,6 +6,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-31
+
 ### Changed
 
 - If a project has a `.gitignore` and git is not installed, kgpu stops and says so. Only git can tell what the file means,
@@ -15,7 +17,6 @@ All notable changes to kgpu are recorded here. The format follows
   often hold private notes. kgpu warns you if your script seems to use a file in one.
 - After a free test, "Next" also names `--gpus 0`, which is free, for scripts that need no GPU.
 - `kgpu runs` and the end of a free test say "not finished" if the test's time limit ended the script.
-
 - If `send` leaves out a file with a `!` and your script seems to use it, kgpu says that it will not be there on Kaggle. It
   used to advise adding it to `send`, which is wrong for a file that should stay private.
 
@@ -481,7 +482,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.10.0...v0.11.0
