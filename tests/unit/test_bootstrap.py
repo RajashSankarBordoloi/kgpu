@@ -36,6 +36,40 @@ def test_find_mount_models_resolve_to_the_newest_version(tmp_path: Path) -> None
     assert Path(bootstrap.find_mount([*parts, "2"], root=str(tmp_path)) or "") == variation / "2"
 
 
+@pytest.mark.parametrize("version", [None, "2"])
+def test_a_model_is_found_as_its_web_address_spells_it(tmp_path: Path, version: str | None) -> None:
+    """kaggle.com writes .../PyTorch/small-cnn, and the folder on the machine is .../pytorch/small-cnn."""
+    folder = tmp_path / "models/alice/cnn/pytorch/small-cnn/2"
+    folder.mkdir(parents=True)
+    parts = ["models", "alice", "cnn", "PyTorch", "small-cnn", *([version] if version else [])]
+    assert Path(bootstrap.find_mount(parts, root=str(tmp_path)) or "") == folder
+    assert bootstrap.find_mount(["models", "alice", "cnn", "keras", "small-cnn"], root=str(tmp_path)) is None
+
+
+def test_the_exact_name_is_preferred(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Linux can have both. (Windows and macOS cannot, so the folders are made up.)"""
+    tree = [("/in", ["DATA", "deep"], []), ("/in/DATA", [], ["x"]), ("/in/deep", ["data"], []),
+            ("/in/deep/data", [], ["x"])]  # fmt: skip
+    monkeypatch.setattr(bootstrap.os, "walk", lambda root: iter(tree))
+    monkeypatch.setattr(bootstrap.os, "listdir", lambda path: ["x"])
+    assert bootstrap.find_mount(["data"], root="/in") == "/in/deep/data"
+    assert bootstrap.find_mount(["DATA"], root="/in") == "/in/DATA"
+    assert bootstrap.find_mount(["Data"], root="/in") == "/in/DATA"  # neither: the shallowest, as before
+
+
+def test_what_is_there_is_named_when_an_input_is_missing(tmp_path: Path) -> None:
+    assert bootstrap.mounted(str(tmp_path)) == "nothing is there"
+    for name in ("models/alice/cnn/keras/small/1", "titanic/sub/deeper"):
+        (tmp_path / name).mkdir(parents=True)
+        (tmp_path / name / "a.csv").write_text("x")
+    (tmp_path / "titanic/train.csv").write_text("x")  # an input's own folders are not listed
+    assert bootstrap.mounted(str(tmp_path)) == "found there: models/alice/cnn/keras/small/1, titanic"
+    for i in range(9):
+        (tmp_path / f"zz{i}").mkdir()
+        (tmp_path / f"zz{i}/a").write_text("x")
+    assert bootstrap.mounted(str(tmp_path)).endswith("zz0, zz1, zz2 and 6 more")
+
+
 def _code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int | None = 3) -> tuple[bytes, dict[str, Any]]:
     """A code archive, and the config of a run that was sent with it as version 3 of the code dataset."""
     monkeypatch.setattr(bootstrap, "INPUT_DIR", str(tmp_path / "input"))
