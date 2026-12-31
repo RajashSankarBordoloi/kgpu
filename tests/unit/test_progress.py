@@ -100,7 +100,35 @@ def test_a_long_last_evaluation_is_allowed_for() -> None:
     p = feed(Progress(), *events)
     assert p.words() == "99%, less than 5 min left"
     feed(p, event("sample", t + 270))  # the evaluation is still going on
-    assert p.words() == "99%, less than 5 min left"
+    assert p.words() == "99%, less than 26 s left"  # it really ends 15 s later
+
+
+def test_a_promise_that_was_broken_is_not_repeated() -> None:
+    """The steps of the first competition project: "less than 53 s left" stood still for a minute and a half."""
+    ends = (10, 20, 40, 60, 113)
+    p = feed(Progress(), *(metric(t, step, 6) for step, t in enumerate(ends, 1)))
+    said = {}
+    for after in range(0, 145, 5):
+        feed(p, event("sample", 113 + after))
+        said[after] = p.words()
+    # Every "less than N s" is one and the same moment, or an earlier one: it never moves away
+    until = [after + int(words.split()[3]) for after, words in said.items() if words and words.endswith("s left")]
+    assert len(until) > 5 and max(until) - min(until) <= 1
+    late = [after for after, words in said.items() if words == "83%, taking longer than expected"]
+    assert late and late[0] == pytest.approx(until[0], abs=5) and said[140] is None  # later: nothing at all
+    assert feed(p, metric(300, 6, 6)).words() is None
+
+
+def test_one_long_step_at_the_end_counts_down() -> None:
+    p = feed(Progress(), *(metric(1200 * step, step, 10) for step in range(1, 10)))
+    said = []
+    for minutes in (0, 10, 20, 30, 39, 40):
+        feed(p, event("sample", 9 * 1200 + minutes * 60))
+        said.append(p.words())
+    assert said == [
+        "90%, about 20 min left", "90%, less than 30 min left", "90%, less than 20 min left",
+        "90%, less than 10 min left", "90%, less than 1 min left", "90%, taking longer than expected",
+    ]  # fmt: skip
 
 
 def test_no_estimate_after_the_last_step_or_the_end() -> None:

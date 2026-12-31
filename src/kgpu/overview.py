@@ -37,6 +37,14 @@ class Outcome:
     own_code: bool = False  # the program ended with an exit code of its own: no verdict
 
 
+NOT_FINISHED = ", not finished"
+
+
+def cut_off(record: RunRecord) -> bool:
+    """The time limit ended the program. A free test can pass all the same."""
+    return record.time_limit_reached or (record.deadline_signal_sent and record.exit_code != 0)
+
+
 def outcome(record: RunRecord, log: str) -> Outcome:
     """How a run went, in a few words that are true for it: a value it reported, or why it ended."""
     if not record.finished:
@@ -60,7 +68,7 @@ def outcome(record: RunRecord, log: str) -> Outcome:
     if programs.failed and (passed or ended_well):
         return Outcome(PARTLY, f"{programs.failed} program{'s' if programs.failed > 1 else ''} failed")
     if passed:
-        return Outcome(OK, "no errors")
+        return Outcome(OK, f"no errors{NOT_FINISHED}" if cut_off(record) else "no errors")
     if record.time_limit_reached:
         return Outcome(PARTLY, "stopped by the time limit")
     if record.exit_code in (0, None) and record.state == "COMPLETE":

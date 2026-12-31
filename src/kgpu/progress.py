@@ -85,25 +85,32 @@ class Progress:
 
     def left_s(self) -> float | None:
         """Seconds until the last step at the present pace, or None when unknown."""
+        left = self._left()
+        return None if left is None else max(0.0, left)
+
+    def _left(self) -> float | None:
+        """The same, below 0 once the last step should have been there."""
         pace = self._pace()
         if pace is None:
             return None
         t, done = self._marks[-1]
-        return max(0.0, t + (1 - done) / pace - self._now)
+        return t + (1 - done) / pace - self._now
 
     def part_done(self) -> float | None:
         """0 to 1, when there is an estimate."""
         return self._marks[-1][1] if self.left_s() is not None else None
 
     def words(self) -> str | None:
-        left = self.left_s()
+        left = self._left()
         if left is None:
             return None
         done = f"{self._marks[-1][1]:.0%}"
+        if left >= self._longest_gap:
+            return f"{done}, about {duration(left)} left"
         # Near the end the pace promises seconds, but a last evaluation can come on top: allow for the longest so far.
-        if left < self._longest_gap:
-            return f"{done}, less than {duration(left + self._longest_gap)} left"
-        return f"{done}, about {duration(left)} left" if left else f"{done}, almost finished"
+        # The moment meant by "less than" stays the same while time goes by, and is not promised again when it is over.
+        at_most = left + self._longest_gap
+        return f"{done}, less than {duration(at_most)} left" if at_most > 0 else f"{done}, taking longer than expected"
 
     def limit_warning(self) -> str | None:
         """Once: the run will reach its time limit well before its last step. Not in a chain, which is made for it."""

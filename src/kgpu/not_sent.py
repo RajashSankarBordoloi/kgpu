@@ -9,6 +9,7 @@ reading the code: a path that is put together from pieces, or read from a config
 from __future__ import annotations
 
 import fnmatch
+import itertools
 import json
 import os
 import re
@@ -16,7 +17,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from kgpu.packing import MAX_LISTED, ignored_files, in_repository
+from kgpu.packing import MAX_LISTED, TOOL_DIRS, ignored_files, in_repository, tool_files
 from kgpu.reach import OUTPUT_NAME, reach
 
 SMALL_BYTES = 50_000_000  # up to here, adding the files to git is a reasonable way to send them
@@ -29,7 +30,8 @@ class NotSent:
     files: tuple[str, ...]
     size: int
     chosen: bool = False  # the project says in kgpu.toml what to send
-    addable: bool = True  # `git add` works here: the project is in a git repository
+    addable: bool = True  # `git add` would send them: they are ignored, and the project is in a git repository
+    of_tools: bool = False  # among them are files in the folders of other tools, such as .claude/
     whole: str = ""  # the folder with all these files, if git ignores everything in it
 
     def __str__(self) -> str:
@@ -42,10 +44,9 @@ class NotSent:
                 f"{first}{others} ({size}) {'are' if more else 'is'} not sent, but your script seems to use {them}: "
                 f"add {them} to `send` in kgpu.toml"
             )
-        return (
-            f"{first}{others} ({size}) {'are' if more else 'is'} git-ignored, so kgpu does not send {them}, "
-            f"but your script seems to use {them}: {self._fix()}"
-        )
+        why = "not sent by default" if self.of_tools else f"git-ignored, so kgpu does not send {them}"
+        are = "are" if more else "is"
+        return f"{first}{others} ({size}) {are} {why}, but your script seems to use {them}: {self._fix()}"
 
     def _fix(self) -> str:
         if not self.addable:
@@ -107,7 +108,8 @@ def find_not_sent(
         if len(ignored) >= MAX_LISTED:
             break
     ignored = list(dict.fromkeys(ignored))
-    if not ignored:
+    tools = [rel for rel in itertools.islice(tool_files(root), MAX_LISTED) if rel not in sent]
+    if not ignored and not tools:
         return None
 
     code = reach(root, [*sent, *(f for f in ignored if f.endswith(".py"))], entry)
@@ -126,9 +128,16 @@ def find_not_sent(
         paths |= {f"{here}/{p}" for p in paths}
     patterns = [p for p in paths if "/" in p.split("*")[0] and "*" in p]
     outputs = {folder for folder in written if folder}
+    tools_named = TOOL_DIRS & named
+    tool_paths = [p for p in paths if not TOOL_DIRS.isdisjoint(p.split("/"))]
     folders: dict[str, list[str]] = {}  # a folder the script names -> the ignored files in it
-    for rel in ignored:
+    for rel in dict.fromkeys([*ignored, *tools]):
         parts = rel.split("/")
+        if not TOOL_DIRS.isdisjoint(parts):  # can hold copies of the project: only the path itself counts
+            in_pieces = parts[-1] in file_names and not tools_named.isdisjoint(parts)  # join(".claude", "a.md")
+            if in_pieces or any(rel == p or rel.startswith(f"{p}/") or fnmatch.fnmatchcase(rel, p) for p in tool_paths):
+                needed.add(rel)
+            continue
         above = ["/".join(parts[:end]) for end in range(1, len(parts))]
         result = any(OUTPUT_NAME.search(p) for p in parts[:-1]) or not outputs.isdisjoint(above)
         if (
@@ -147,6 +156,14 @@ def find_not_sent(
     if not needed:
         return None
     size = sum((root / rel).stat().st_size for rel in needed if (root / rel).is_file())
+    of_tools = any(not TOOL_DIRS.isdisjoint(rel.split("/")) for rel in needed)
     folder = _folder_of(needed)
     whole = "" if folder in ("", ".") or any(rel.startswith(f"{folder}/") for rel in sent) else folder
-    return NotSent(tuple(sorted(needed)), size, left_out is not None, in_repository(root), whole)
+    return NotSent(
+        tuple(sorted(needed)),
+        size,
+        chosen=left_out is not None,
+        addable=not of_tools and in_repository(root),
+        of_tools=of_tools,
+        whole=whole,
+    )

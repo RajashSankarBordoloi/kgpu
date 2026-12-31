@@ -63,7 +63,8 @@ send = [".", "vendor/tool"]               # everything, and a folder that git ig
   out, kgpu tells you before the run.
 - An entry that matches nothing stops the run, so a slip cannot send what was meant to stay. Only a pattern after `!`,
   such as `"!data*"`, may match nothing yet, so it can keep out a folder that comes later. kgpu points it out.
-- Virtual environments and caches stay out. Files that hold credentials are never sent.
+- Virtual environments and caches stay out, and so do the folders of coding assistants (`.claude`, `.codex`, `.cursor`,
+  `.gemini`, `.remember`, `.windsurf`) unless you name them. Files that hold credentials are never sent.
 - Everything goes to a private notebook or a private dataset in your Kaggle account.
 
 ## Your script's arguments

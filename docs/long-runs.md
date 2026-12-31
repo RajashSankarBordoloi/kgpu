@@ -27,9 +27,10 @@ and with your computer off. `load_latest` finds the previous run's checkpoint. S
 DistributedDataParallel, only rank 0 writes.
 
 With `total_steps`, kgpu shows about how long the training still needs, once a fifth of it is done and at least a minute
-has passed since the first step. It warns if the time limit will come first. It never guesses the total: without `total_steps` it shows no finish time. If exactly the same
-run (same files, arguments and data) finished before, kgpu tells you how long it took. In a sweep, each experiment gets
-its own estimate.
+has passed since the first step. It warns if the time limit will come first. It never guesses the total: without
+`total_steps` it shows no finish time. If a step takes much longer than those before it, kgpu says that too. If exactly
+the same run (same files, arguments and data) finished before, kgpu tells you how long it took. In a sweep, each
+experiment gets its own estimate.
 
 ## How much time a script gets
 

@@ -1074,8 +1074,8 @@ def cmd_logs(args: argparse.Namespace) -> int:
                 continue
             if event is None or printed:
                 rep.line(replace(line, text=printed))
-            if event is not None and event.type == EventType.METRIC:
-                rep.info(metric_words(event.data))
+            if event is not None and event.type == EventType.METRIC and (words := metric_words(event.data)):
+                rep.info(words)
             silent = silent and event is not None and not printed and event.type != EventType.METRIC
     if empty and not going:
         state = runs.refresh_state(kaggle, store, record).state
