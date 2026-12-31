@@ -22,6 +22,8 @@ All notable changes to kgpu are recorded here. The format follows
   folder inside a repository, and if git could not read the repository. kgpu sent the files that it lists, to a private
   notebook or dataset. Now they stay on your computer, and kgpu warns you if your script seems to need one.
 - In a git repository, `send = ["!data*"]` did not leave out a folder such as `data/`.
+- `--data model:...` was not found on Kaggle if the name had capital letters, as in the model's web address (`PyTorch`).
+  Capital letters no longer matter, and the error names the inputs that are there.
 - When a step took longer than expected, "less than 53 s left" stood still for minutes. It now counts down, and then says
   that it is taking longer than expected.
 - `kgpu.log(step=1, total_steps=6)` without a value was shown as an empty `metric step=1`. It is now `step 1 of 6`.

@@ -158,22 +158,40 @@ MOUNT_SEARCH_DEPTH = 8  # models sit at models/<owner>/<model>/<framework>/<vari
 def find_mount(parts: list[str], root: str = INPUT_DIR) -> str | None:
     """Where Kaggle mounted an input: the shallowest folder whose path ends with `parts`. Paths are not stable
     (seen: /kaggle/input/<slug> and /kaggle/input/datasets/<owner>/<slug> for one dataset), so search. A model
-    named without a version resolves to its newest version folder."""
+    named without a version resolves to its newest version folder. Capital letters do not matter unless two folders
+    differ only in them: a model's web address has "PyTorch", its folder "pytorch"."""
     want = [p for p in parts if p]
     best: str | None = None
-    best_depth = MOUNT_SEARCH_DEPTH + 1
+    best_rank = (True, MOUNT_SEARCH_DEPTH + 1)  # spelled otherwise, depth
     for here, dirs, _files in os.walk(root):
         rel = [p for p in here[len(root) :].replace(os.sep, "/").split("/") if p]
         if len(rel) >= MOUNT_SEARCH_DEPTH:
             dirs[:] = []
-        if want and rel[-len(want) :] == want and len(rel) < best_depth:
-            best, best_depth = here, len(rel)
+        end = rel[-len(want) :]
+        if want and [p.casefold() for p in end] == [p.casefold() for p in want] and (end != want, len(rel)) < best_rank:
+            best, best_rank = here, (end != want, len(rel))
     if best is not None:
         versions = [d for d in os.listdir(best) if d.isdigit() and os.path.isdir(posixpath.join(best, d))]
         files = [f for f in os.listdir(best) if not os.path.isdir(posixpath.join(best, f))]
         if versions and not files and len(versions) == len(os.listdir(best)):
             best = posixpath.join(best, max(versions, key=int))
     return best
+
+
+MOUNTS_SHOWN = 5
+
+
+def mounted(root: str = INPUT_DIR) -> str:
+    """The inputs that Kaggle did mount, for the message about one that is missing."""
+    found = []
+    for here, dirs, files in os.walk(root):
+        rel = here[len(root) :].replace(os.sep, "/").strip("/")
+        if rel and (files or rel.count("/") >= MOUNT_SEARCH_DEPTH):
+            dirs[:] = []
+            found.append(rel)
+    found.sort()
+    more = f" and {len(found) - MOUNTS_SHOWN} more" if len(found) > MOUNTS_SHOWN else ""
+    return f"found there: {', '.join(found[:MOUNTS_SHOWN])}{more}" if found else "nothing is there"
 
 
 def find_mounts(specs: list[dict[str, Any]], root: str = INPUT_DIR) -> dict[str, str]:
@@ -1343,7 +1361,7 @@ def main(config: dict[str, Any], payload: str, runtime_files: dict[str, str], sc
         mounts = find_mounts(wanted)
         missing = [m["name"] for m in wanted if m["name"] not in mounts]
         if missing:
-            raise RuntimeError(f"inputs not found under {INPUT_DIR}: {', '.join(missing)}")
+            raise RuntimeError(f"inputs not found under {INPUT_DIR}: {', '.join(missing)} ({mounted()})")
         if mounts:
             config.setdefault("env", {})[Env.DATA] = mounts[wanted[0]["name"]]
             config["env"][Env.INPUTS] = json.dumps(mounts, sort_keys=True)
