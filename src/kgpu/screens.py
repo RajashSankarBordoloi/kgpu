@@ -17,7 +17,9 @@ from kgpu.known_errors import advice
 from kgpu.launch import LaunchPlan
 from kgpu.numbering import KGPU_FOLDER
 from kgpu.overview import (
+    NOT_FINISHED,
     Outcome,
+    cut_off,
     lent_hours,
     outcome,
     price,
@@ -228,7 +230,7 @@ def _headline(record: RunRecord, number: int, result: Outcome, log: str) -> tupl
     if record.launch == "sweep" and result.text.endswith("worked"):
         return f"{run} finished", f"{inside}: {result.text.replace(' worked', ' experiments worked')}"
     if record.smoke and result.mark == OK:
-        return f"{run}: no errors", inside
+        return f"{run}: no errors", inside + (NOT_FINISHED if cut_off(record) else "")
     programs = started_programs(record)
     if result.mark == PARTLY and not record.time_limit_reached and programs.failed:
         return f"{run} finished", f"{inside}, but {programs.text}"
@@ -324,7 +326,9 @@ def _next(record: RunRecord, result: Outcome, log: str) -> str:
     if record.no_gpu:
         return "try again later, or use --gpus 0 for a run without a GPU"
     if record.smoke and result.mark == OK:
-        return f"{_real_run(record)}\nGPU speed and GPU memory were not tested"
+        needs_one = any(error in log for error in GPU_ONLY_ERRORS)
+        free = "" if needs_one else "\nadd --gpus 0 if your script needs no GPU: that is free"
+        return f"{_real_run(record)}{free}\nGPU speed and GPU memory were not tested"
     if result.own_code:
         return advice(log) or (f"check what {record.exit_code} means before a run with a GPU" if record.smoke else "")
     if result.mark == PARTLY and started_programs(record).failed:

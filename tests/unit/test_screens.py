@@ -164,6 +164,20 @@ def test_a_passed_free_test_claims_no_more_than_it_showed(store: runs.RunStore) 
     assert "GPU speed and GPU memory were not tested" in text
 
 
+def test_a_free_test_that_was_cut_off_says_so_first(store: runs.RunStore) -> None:
+    text = _end(store, gpu=False, smoke=True, time_limit_reached=True, history=[{"what": "done", "seconds": 600}])
+    assert "✓ Run 1: no errors in 10 min, not finished · free test" in text
+
+
+def test_the_next_step_after_a_free_test_names_the_free_way(store: runs.RunStore) -> None:
+    """A program that needs no GPU was tested, and the command below "Next" would have used GPU hours."""
+    hint = "add --gpus 0 if your script needs no GPU: that is free"
+    assert hint in _end(store, gpu=False, smoke=True)
+    crash = "RuntimeError: Torch not compiled with CUDA enabled"  # it does need one
+    text = _end(store, crash + "\n", gpu=False, smoke=True, state="ERROR", exit_code=1)
+    assert "Next" in text and hint not in text
+
+
 def test_advice_is_repeated_at_the_end_only_if_it_lasted() -> None:
     def log(idle: int, busy: int) -> str:
         lines = [_event("session", gpus=[{"index": 0, "mem_total_mib": 15360.0}]), _event("start")]

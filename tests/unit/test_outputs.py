@@ -288,3 +288,14 @@ def test_the_choice_goes_on_to_a_run_that_the_job_starts_itself(tmp_path: Path) 
     child = store.add_successor(record)
     assert child.fetch == {"pull": ["out/*"]}
     assert child.history[0]["at"] == "1970-01-01T00:00:01+00:00"  # when the job pushed it, not when kgpu read that
+
+
+def test_results_come_back_whatever_gitignore_lists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It says what is sent, never what is fetched: a project that ignores its results folder still wants them."""
+    names = {"labrun_out/result.json": b"{}", "table.npz": b"x", ".claude/log.md": b"x"}
+    monkeypatch.setitem(globals(), "FILES", names)
+    store, record, settings = _setup(tmp_path)
+    (tmp_path / ".gitignore").write_text("labrun_out/\n*.npz\n.claude/\noutputs/\n")
+    result = runs.pull(FakeKaggle(), store, record, tmp_path, settings)  # type: ignore[arg-type]
+    assert result is not None and result[1] == len(names)
+    assert {p.relative_to(result[0]).as_posix() for p in result[0].rglob("*") if p.is_file()} >= set(names)

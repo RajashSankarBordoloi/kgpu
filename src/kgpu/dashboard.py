@@ -150,9 +150,12 @@ def track(diagnoser: Diagnoser, event: Event) -> None:
 
 
 def metric_words(d: dict[str, Any]) -> str:
-    """What the program gave to kgpu.log()."""
+    """What the program gave to kgpu.log(). "" if that was nothing."""
     values = " ".join(f"{k}={v:.4g}" for k, v in (d.get("values") or {}).items())
     whose = f"[{d['experiment']}] " if d.get("experiment") else ""
+    if not values:  # given only for the time left
+        total = "" if d.get("total_steps") is None else f" of {d['total_steps']}"
+        return "" if d.get("step") is None else f"{whose}step {d['step']}{total}"
     step = "" if d.get("step") is None else f"step={d['step']} "
     return f"metric {whose}{step}{values}"
 
@@ -260,7 +263,7 @@ class _Values:
 
     def _show(self, keys: list[tuple[str, ...]], t: float) -> list[str]:
         self._shown_at.update(dict.fromkeys(keys, t))
-        return [metric_words(self._held.pop(key)) for key in keys]
+        return [words for key in keys if (words := metric_words(self._held.pop(key)))]
 
 
 class PlainReporter:

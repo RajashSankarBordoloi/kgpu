@@ -130,6 +130,48 @@ def test_the_files_command_sends_nothing(
     assert result["files"] == ["configs/a.yaml", "lib/model.py", "requirements.txt"] and result["bytes"] == 16
 
 
+def test_folders_of_other_tools_stay_unless_they_are_named(project: Path) -> None:
+    """Notes and settings of coding assistants. They were sent, and only `kgpu files` showed it."""
+    for name in (".claude/settings.local.json", ".remember/now.md", "lib/.cursor/rules.md", ".streamlit/config.toml"):
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text("x")
+    assert {name for name in _sent(project) if "/." in f"/{name}"} == {".streamlit/config.toml"}
+    assert {name for name in _sent(project, "!lib") if "/." in f"/{name}"} == {".streamlit/config.toml"}
+    assert _sent(project, ".claude") == {".claude/settings.local.json"}
+    assert {"train.py", ".remember/now.md"} <= _sent(project, ".", ".remember")
+    assert _sent(project, "lib", "lib/.cursor/rules.md") >= {"lib/model.py", "lib/.cursor/rules.md"}
+
+
+def test_a_script_that_reads_a_file_of_another_tool_is_told(project: Path) -> None:
+    for name in (".claude/skills/a.md", ".claude/skills/b.md", ".claude/copy/lib/model.py", ".claude/copy/README.md"):
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text("x")
+    for script in (
+        "import lib.model\nopen('README.md')\n",  # not the copies in .claude
+        "SKIP = {'.git', '.claude'}\nopen('lib/model.py')\nopen('configs/a.yaml')\n",
+    ):
+        (project / "train.py").write_text(script)
+        assert find_not_sent(project, collect_files(project), "train.py") is None
+    (project / "train.py").write_text("import os\nopen(os.path.join('.claude', 'skills', 'a.md'))\n")
+    found = find_not_sent(project, collect_files(project), "train.py")
+    assert found is not None and found.files == (".claude/skills/a.md",)
+    assert "ignored" not in str(found) and 'send = [".", ".claude/skills/a.md"]' in str(found)
+    assert ".claude/skills/a.md" in _sent(project, ".", ".claude/skills/a.md")  # what it says works
+    (project / "train.py").write_text("import glob\nglob.glob('.claude/skills/*.md')\n")
+    found = find_not_sent(project, collect_files(project), "train.py")
+    assert found is not None and len(found.files) == 2 and 'send = [".", ".claude/skills"]' in str(found)
+    assert {".claude/skills/a.md", ".claude/skills/b.md"} <= _sent(project, ".", ".claude/skills")
+
+
+def test_a_data_folder_is_uploaded_with_them(tmp_path: Path) -> None:
+    """There, such a folder can be the data."""
+    from kgpu.inputs import folder_files
+
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/a.md").write_text("x")
+    assert folder_files(tmp_path) == [".claude/a.md"]
+
+
 def test_the_start_line() -> None:
     assert sending(["train.py"], 900) == "1 file, 900 bytes, privately"
     many = [*(f"lit/{i}.md" for i in range(9)), "src/a.py", "src/b.py", "docs/x", "tests/t.py", "train.py"]

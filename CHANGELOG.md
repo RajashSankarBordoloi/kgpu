@@ -11,6 +11,10 @@ All notable changes to kgpu are recorded here. The format follows
 - If a project has a `.gitignore` and git is not installed, kgpu stops and says so. Only git can tell what the file means,
   and kgpu used to send everything. A new project from `kgpu init` still needs no git.
 - kgpu says when a pattern such as `"!data_*"` in `send` leaves nothing out.
+- The folders of coding assistants, such as `.claude/` and `.cursor/`, are not sent any more unless `send` names them. They
+  often hold private notes. kgpu warns you if your script seems to use a file in one.
+- After a free test, "Next" also names `--gpus 0`, which is free, for scripts that need no GPU.
+- `kgpu runs` and the end of a free test say "not finished" if the test's time limit ended the script.
 
 ### Fixed
 
@@ -18,6 +22,9 @@ All notable changes to kgpu are recorded here. The format follows
   folder inside a repository, and if git could not read the repository. kgpu sent the files that it lists, to a private
   notebook or dataset. Now they stay on your computer, and kgpu warns you if your script seems to need one.
 - In a git repository, `send = ["!data*"]` did not leave out a folder such as `data/`.
+- When a step took longer than expected, "less than 53 s left" stood still for minutes. It now counts down, and then says
+  that it is taking longer than expected.
+- `kgpu.log(step=1, total_steps=6)` without a value was shown as an empty `metric step=1`. It is now `step 1 of 6`.
 - A project that is not a git repository was refused as too big because of a folder that was sent with `--data`.
 
 ## [0.12.0] - 2026-12-30

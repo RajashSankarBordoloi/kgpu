@@ -41,6 +41,8 @@ EXCLUDED_DIRS = frozenset(
         "wandb", "mlruns", "lightning_logs",
     }
 )  # fmt: skip
+# Settings and notes of coding assistants. Not sent as code unless `send` names them; as data (--data) they go along.
+TOOL_DIRS = frozenset({".claude", ".codex", ".cursor", ".gemini", ".remember", ".windsurf"})
 # Never shipped, even if listed by git: credentials and private keys.
 SECRET_PATTERNS = ("kaggle.json", "access_token", "access_token.txt", ".env", ".env.*", "*.pem", "*.key", "id_rsa*")
 EXCLUDED_FILE_PATTERNS = ("*.pyc", "*.pyo", ".DS_Store", "Thumbs.db", *SECRET_PATTERNS)
@@ -104,6 +106,11 @@ def excluded(rel: str) -> bool:
     if any(p in EXCLUDED_DIRS for p in parts[:-1]):
         return True
     return any(fnmatch.fnmatch(parts[-1], pat) for pat in EXCLUDED_FILE_PATTERNS)
+
+
+def _no_code(rel: str) -> bool:
+    """Not sent with the code: what is never sent, and the folders of other tools."""
+    return excluded(rel) or not TOOL_DIRS.isdisjoint(rel.split("/")[:-1])
 
 
 GIT_TIMEOUT_S = 120
@@ -228,6 +235,15 @@ def ignored_files(root: Path) -> Iterator[str]:
 _Judge = Callable[[str], bool]  # of a path from the project folder
 
 
+def tool_files(root: Path) -> Iterator[str]:
+    """Files in the folders of other tools (TOOL_DIRS), which are not sent."""
+    for folder, folders, names in os.walk(root):
+        folders[:] = sorted(d for d in folders if d not in EXCLUDED_DIRS)
+        inside = Path(folder).relative_to(root)
+        if not TOOL_DIRS.isdisjoint(inside.parts):
+            yield from (rel for name in sorted(names) if not excluded(rel := (inside / name).as_posix()))
+
+
 def _walk(
     root: Path, base: str = "", keep: _Judge = lambda rel: True, elsewhere: _Judge = lambda rel: False
 ) -> list[str]:
@@ -240,11 +256,13 @@ def _walk(
     for folder, folders, names in os.walk(top):
         inside = Path(folder).relative_to(top)
         folders[:] = sorted(
-            d for d in folders if d not in EXCLUDED_DIRS and keep(_join(base, (inside / d).as_posix()) + "/")
+            d
+            for d in folders
+            if d not in EXCLUDED_DIRS | TOOL_DIRS and keep(_join(base, (inside / d).as_posix()) + "/")
         )
         for name in names:
             rel = _join(base, (inside / name).as_posix())
-            if excluded((inside / name).as_posix()) or not keep(rel):
+            if _no_code((inside / name).as_posix()) or not keep(rel):
                 continue
             if not elsewhere(rel):
                 with contextlib.suppress(OSError):  # e.g. a broken link: reading it later reports the problem
@@ -317,7 +335,7 @@ def _in_folder(root: Path, folder: str, listed: list[str] | None, elsewhere: _Ju
     if not known and (root / folder / ".git").exists():
         known = [f"{folder}/{f}" for f in _git_files(root / folder) or []]  # a clone of its own
     if known:
-        return [f for f in known if not excluded(f[len(folder) + 1 :])]
+        return [f for f in known if not _no_code(f[len(folder) + 1 :])]
     return _walk(root, folder, elsewhere=elsewhere)
 
 
@@ -325,7 +343,7 @@ def _sendable(root: Path, listed: list[str] | None, keep: _Judge, elsewhere: _Ju
     """What can go along of the files that git lists, or of all files if nothing is ignored."""
     if listed is None:
         return _walk(root, keep=keep, elsewhere=elsewhere)
-    files = [f for f in listed if not excluded(f) and keep(f)]
+    files = [f for f in listed if not _no_code(f) and keep(f)]
     if not (root / ".git").exists():  # a folder that is no project can be endless: say so now, not after reading it
         total = 0
         for i, rel in enumerate(files):
