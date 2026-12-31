@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from test_overview import CRASH, IDS, METRICS, _add, _event, _text
 
-from kgpu import runs, screens, style
+from kgpu import overview, runs, screens, style
 from kgpu.config import Settings
 from kgpu.launch import LaunchPlan
 from kgpu.results import ResultSpec, Row
@@ -82,9 +82,92 @@ def test_success_shows_cost_values_and_the_biggest_files(store: runs.RunStore) -
     files = {"model.pt": 26_000_000, "metrics.jsonl": 4000, "a.txt": 1, "b.txt": 2, "sub/c.txt": 3}
     text = _end(store, METRICS, files)
     assert "✓ Run 1 finished in 3 min 20 s · 0.06 GPU hours" in text
-    assert "loss 0.5432   acc 0.9   lr 0.1" in text and "outputs/1-train/" in text
+    assert "loss 0.5432   acc 0.9   lr 0.1  (step 1)\n" in text and "outputs/1-train/" in text
     assert "model.pt       26 MB" in text and "and 1 more file" in text
     assert "_kgpu" not in text and "Next" not in text and "Full log" not in text
+
+
+def _listed(store: runs.RunStore, files: dict[str, int]) -> list[str]:
+    """What the end of the run lists below the folder with the results."""
+    lines = _end(store, "", files).splitlines()
+    first = next(i for i, line in enumerate(lines) if line.startswith("  Results"))
+    return [" ".join(line.split()) for line in lines[first + 1 :] if line.strip()]
+
+
+def test_the_result_is_not_hidden_behind_hundreds_of_pictures(store: runs.RunStore) -> None:
+    """The first run on a lent GPU: 277 files, and of the 4 it named none was measured.json."""
+    pictures = {f"games/g{i % 9}/{i:03}.jpg": 5000 + i for i in range(270)}
+    files = {**pictures, "measured.json": 800, "metrics.jsonl": 130, "logs/a.txt": 10, "logs/b.txt": 20}
+    assert _listed(store, files) == [
+        "measured.json 800 bytes",
+        "metrics.jsonl 130 bytes",
+        "games/ 270 files, 1 MB",
+        "logs/ 2 files, 30 bytes",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("files", "listed"),
+    [
+        # Everything in one folder: that says nothing, its files do.
+        ({"out/ckpt.pt": 5000, "out/log.txt": 3}, ["out/ckpt.pt 5 KB", "out/log.txt 3 bytes"]),
+        (
+            {"a/b/x.bin": 9, "a/b/c/1": 1, "a/b/c/2": 1, "a/b/cd/1": 4, "a/b/cd/2": 4},
+            ["a/b/x.bin 9 bytes", "a/b/cd/ 2 files, 8 bytes", "a/b/c/ 2 files, 2 bytes"],
+        ),
+        # A folder with one file is shorter as that file, with the name that counts.
+        ({"best/model.pt": 5000, "metrics.jsonl": 40}, ["best/model.pt 5 KB", "metrics.jsonl 40 bytes"]),
+        ({"deep/er/model.pt": 7}, ["deep/er/model.pt 7 bytes"]),
+        # Many small files next to the program do not hide the folder with the models.
+        (
+            {**{f"{i}.csv": 100 - i for i in range(9)}, "ckpt/1.pt": 4000, "ckpt/2.pt": 5000},
+            [*(f"{i}.csv {100 - i} bytes" for i in range(4)), "ckpt/ 2 files, 9 KB", "and 5 more files"],
+        ),
+        # More folders than there is room for: the biggest, and the rest is counted, not dropped.
+        (
+            {f"{name}/{i}": size for size, name in enumerate("abcde", 1) for i in range(2)},
+            ["e/ 2 files, 10 bytes", "d/ 2 files, 8 bytes", "c/ 2 files, 6 bytes", "and 4 more files"],
+        ),
+        ({**{f"{i}.csv": 9 for i in range(5)}}, [*(f"{i}.csv 9 bytes" for i in range(4)), "and 1 more file"]),
+    ],
+)
+def test_results_are_listed_files_first_then_folders(
+    store: runs.RunStore, files: dict[str, int], listed: list[str]
+) -> None:
+    assert _listed(store, files) == listed
+
+
+@pytest.mark.parametrize(
+    ("logged", "said"),
+    [
+        # One value per item: the last one is not the result, and the step says so.
+        (
+            [{"step": 12, "total_steps": 13, "score": 0.14}, {"step": 13, "total_steps": 13, "score": 0.0}],
+            "score 0  (step 13 of 13)",
+        ),
+        ([{"loss": 0.5}], "loss 0.5"),  # no step was given: none is made up
+        ([{"step": 0, "loss": 0.5}], "loss 0.5  (step 0)"),
+        # Not the same step: each value with its own.
+        (
+            [{"step": 90, "v": 0.7, "lr": 0.1}, {"step": 100, "loss": 0.5}],
+            "v 0.7  (step 90)   loss 0.5  (step 100)   lr 0.1  (step 90)",
+        ),
+        ([{"step": 5, "total_steps": 9, "a": 1.0}, {"a": 2.0}], "a 2"),  # the newer value came without a step
+    ],
+)
+def test_the_last_values_say_from_which_step_they_are(
+    store: runs.RunStore, logged: list[dict[str, Any]], said: str
+) -> None:
+    given = ("step", "total_steps")
+    log = "".join(
+        _event("metric", **{k: d[k] for k in given if k in d}, values={k: v for k, v in d.items() if k not in given})
+        for d in logged
+    )
+    (line,) = [line for line in _end(store, log).splitlines() if "Last values" in line]
+    assert line.split("Last values", 1)[1].strip() == said
+    details = _text(overview.details(store, store.all()[0], style.SYMBOLS, datetime.now(UTC)))
+    (line,) = [line for line in details.splitlines() if line.startswith("  Values")]
+    assert line.split("Values", 1)[1].strip() == said
 
 
 def test_a_failure_ends_with_its_cause_and_the_next_step(store: runs.RunStore) -> None:

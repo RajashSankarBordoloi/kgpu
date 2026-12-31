@@ -9,6 +9,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import groupby
 from typing import Any
 
 from kgpu import cause, results, style
@@ -152,9 +153,27 @@ def sweep_outcome(good: int, total: int) -> Outcome:
 
 def values(log: str) -> list[tuple[str, float]]:
     """The last value of everything the program logged, results before settings such as the learning rate."""
+    row = _only_row(log)
+    return sorted(row.newest.items(), key=lambda item: item[0] in NOT_A_RESULT) if row else []
+
+
+def last_values(log: str, most: int) -> str:
+    """Such as "loss 0.5   acc 0.9  (step 13 of 13)". A program can log one value per item, and the last item's value
+    is not the result: the step says what it is."""
+    row, parts = _only_row(log), []
+    if row is None:
+        return ""
+    for (step, total), group in groupby(values(log)[:most], key=lambda item: row.logged_at[item[0]]):
+        of = "" if total is None else f" of {total}"
+        at = "" if step is None else f"  (step {step}{of})"
+        parts.append("   ".join(f"{name} {_number(value)}" for name, value in group) + at)
+    return "   ".join(parts)
+
+
+def _only_row(log: str) -> results.Row | None:
+    """None for a sweep: each of its experiments has values of its own."""
     rows = results.read_rows(log, "", [])
-    newest = rows[0].newest if len(rows) == 1 else {}
-    return sorted(newest.items(), key=lambda item: item[0] in NOT_A_RESULT)
+    return rows[0] if len(rows) == 1 else None
 
 
 def _number(value: float) -> str:
@@ -322,7 +341,7 @@ def details(
         ("Where", "" if result.cause is None else result.cause.place),
         *failed_experiments(record, log),
         ("Programs", "\n".join([programs.sentence, *programs.errors]) if programs.failed else ""),
-        ("Values", "   ".join(f"{k} {_number(v)}" for k, v in values(log)[:VALUES_SHOWN])),
+        ("Values", last_values(log, VALUES_SHOWN)),
         ("Code", code_changes(store, record, numbers)),
         ("Chain", f"part {record.chain_index} of up to {record.chain_total}" if record.chain_total > 1 else ""),
         ("Attempt", f"{record.gpu_attempt}, after a session without GPUs" if record.gpu_attempt > 1 else ""),
