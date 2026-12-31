@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -128,6 +129,29 @@ def test_the_files_command_sends_nothing(
     assert cli.main(["files", "--json"]) == 0
     result = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert result["files"] == ["configs/a.yaml", "lib/model.py", "requirements.txt"] and result["bytes"] == 16
+
+
+def test_a_file_kept_out_on_purpose_is_not_advised_to_be_sent(project: Path) -> None:
+    """Such as the answers of a test: an assistant that follows the advice would upload them."""
+    from kgpu.cli import _not_sent
+    from kgpu.config import Settings
+
+    script = "open('notes/idea.md')\nopen('configs/a.yaml')\n"
+    (project / "train.py").write_text(script)
+
+    def said(*send: str) -> list[str]:
+        bundle = packing.build_bundle(project, send=send, also=("train.py",))
+        prepared = SimpleNamespace(bundle=bundle, entry="train.py", args=[], config={}, inputs=[])
+        return _not_sent(project, prepared, Settings(send=send))  # type: ignore[arg-type]
+
+    for entry in ("!notes", "!notes*", "!notes/idea.md"):
+        (text,) = said(entry)
+        assert text.startswith("notes/idea.md (") and "will not be there on Kaggle" in text and "add it" not in text
+    (text,) = said("train.py", "notes")  # forgotten, not kept out
+    assert text.startswith("configs/a.yaml") and "add it to `send`" in text
+    forgotten, kept = said("train.py", "lib", "!notes")
+    assert forgotten.startswith("configs/a.yaml") and "add it to `send`" in forgotten
+    assert kept.startswith("notes/idea.md") and "add it" not in kept
 
 
 def test_folders_of_other_tools_stay_unless_they_are_named(project: Path) -> None:

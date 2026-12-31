@@ -462,8 +462,8 @@ def _not_sent(root: Path, prepared: Prepared, settings: Settings) -> list[str]:
     """Before a run or sweep, on CPU too: git-ignored files that the script seems to need."""
     if not settings.lint:
         return []
-    from kgpu.not_sent import find_not_sent
-    from kgpu.packing import collect_files, idle_exclusions
+    from kgpu.not_sent import by_reason, find_not_sent
+    from kgpu.packing import collect_files, idle_exclusions, kept_out
     from kgpu.runs import local_folders
 
     experiments = prepared.config.get("sweep", {}).get("experiments", [])
@@ -478,7 +478,8 @@ def _not_sent(root: Path, prepared: Prepared, settings: Settings) -> list[str]:
         with contextlib.suppress(UsageError):  # without the choice, the project can be too big to list
             left_out = collect_files(root, folders)
     found = find_not_sent(root, prepared.bundle.files, prepared.entry, script_args, folders, left_out)
-    return [*([str(found)] if found else []), *(_idle(text) for text in idle_exclusions(root, settings.send))]
+    missing = by_reason(root, found, kept_out(root, settings.send)) if found else []
+    return [*(str(part) for part in missing), *(_idle(text) for text in idle_exclusions(root, settings.send))]
 
 
 def _check_project(
