@@ -355,6 +355,13 @@ def _sendable(root: Path, listed: list[str] | None, keep: _Judge, elsewhere: _Ju
     return files
 
 
+def kept_out(root: Path, send: Iterable[str]) -> _Judge:
+    """Whether an entry of `send` with a "!" keeps a file or folder out."""
+    entries = [_listed_path(root, text[1:]) for text in send if text.startswith("!")]
+    judges = [(path, _leaves_out if _is_pattern(root, path) else _below) for path in entries]
+    return lambda name: any(judge(name.rstrip("/"), path) for path, judge in judges)
+
+
 def _choose(root: Path, send: tuple[str, ...], elsewhere: _Judge) -> set[str]:
     """What `send` in kgpu.toml asks for. Entries that start with "!" are left out; if there are only such entries,
     everything else is sent. `elsewhere`: what goes to Kaggle another way."""
@@ -364,10 +371,7 @@ def _choose(root: Path, send: tuple[str, ...], elsewhere: _Judge) -> set[str]:
         if not _is_pattern(root, path) and not (root / path).exists():
             raise UsageError(f"send in kgpu.toml: there is no {text[1:]!r} to leave out.", SEND_HINT)
 
-    def stays(name: str) -> bool:
-        plain = name.rstrip("/")
-        return not any(_leaves_out(plain, p) if _is_pattern(root, p) else _below(plain, p) for _, p in left_out)
-
+    out = kept_out(root, send)
     git_files = functools.cache(lambda: _git_files(root))
     project_files = functools.cache(lambda: _project_files(root))
     files: set[str] = set()
@@ -375,7 +379,7 @@ def _choose(root: Path, send: tuple[str, ...], elsewhere: _Judge) -> set[str]:
         if path == "." or _is_pattern(root, path):
 
             def hit(name: str, pattern: str = path) -> bool:
-                return stays(name) and (name.endswith("/") or pattern == "." or matches(name, pattern))
+                return not out(name) and (name.endswith("/") or pattern == "." or matches(name, pattern))
 
             found = _sendable(root, project_files(), hit, elsewhere)
         elif (root / path).is_file():
@@ -389,7 +393,7 @@ def _choose(root: Path, send: tuple[str, ...], elsewhere: _Judge) -> set[str]:
             ignored = [f for f in ignored_files(root) if hit(f)] if _is_pattern(root, path) else []
             raise _only_ignored(text, ignored) if ignored else UsageError(
                 f"send in kgpu.toml: {text!r} matches no file.", SEND_HINT)  # fmt: skip
-        files.update(f for f in found if stays(f))
+        files.update(f for f in found if not out(f))
     return files
 
 
