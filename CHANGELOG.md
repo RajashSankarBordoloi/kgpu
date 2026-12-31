@@ -16,6 +16,9 @@ All notable changes to kgpu are recorded here. The format follows
 - After a free test, "Next" also names `--gpus 0`, which is free, for scripts that need no GPU.
 - `kgpu runs` and the end of a free test say "not finished" if the test's time limit ended the script.
 
+- If `send` leaves out a file with a `!` and your script seems to use it, kgpu says that it will not be there on Kaggle. It
+  used to advise adding it to `send`, which is wrong for a file that should stay private.
+
 ### Fixed
 
 - `.gitignore` was not used, and nothing said so, when the project was not a git repository itself: in a plain folder, in a

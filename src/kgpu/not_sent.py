@@ -13,8 +13,8 @@ import itertools
 import json
 import os
 import re
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from kgpu.packing import MAX_LISTED, TOOL_DIRS, ignored_files, in_repository, tool_files
@@ -32,6 +32,7 @@ class NotSent:
     chosen: bool = False  # the project says in kgpu.toml what to send
     addable: bool = True  # `git add` would send them: they are ignored, and the project is in a git repository
     of_tools: bool = False  # among them are files in the folders of other tools, such as .claude/
+    on_purpose: bool = False  # `send` leaves them out with a "!": no advice to send them, they can be private
     whole: str = ""  # the folder with all these files, if git ignores everything in it
 
     def __str__(self) -> str:
@@ -39,6 +40,11 @@ class NotSent:
         others = f" and {len(more)} more file{'s' if len(more) > 1 else ''}" if more else ""
         size = f"{self.size / 1e6:.1f} MB" if self.size >= 1e5 else f"{self.size / 1e3:.1f} KB"
         them = "them" if more else "it"
+        if self.on_purpose:
+            return (
+                f"{first}{others} ({size}): your script seems to use {them}, but `send` in kgpu.toml leaves {them} "
+                f"out, so {'they' if more else 'it'} will not be there on Kaggle"
+            )
         if self.chosen:
             return (
                 f"{first}{others} ({size}) {'are' if more else 'is'} not sent, but your script seems to use {them}: "
@@ -61,6 +67,21 @@ class NotSent:
             return "send the data folder with --data"
         names = " ".join(f'"{t}"' if " " in t else t for t in targets)
         return f"`git add -f {names}` lets kgpu send {'them' if len(self.files) > 1 else 'it'} (no commit needed)"
+
+
+def by_reason(root: Path, found: NotSent, kept_out: Callable[[str], bool]) -> list[NotSent]:
+    """The files that the user keeps out on purpose apart from the others: the advice is not the same."""
+    mine = tuple(f for f in found.files if kept_out(f))
+    others = tuple(f for f in found.files if f not in mine)
+    return [
+        replace(found, files=files, size=_size(root, files), on_purpose=on_purpose)
+        for files, on_purpose in ((others, False), (mine, True))
+        if files
+    ]
+
+
+def _size(root: Path, files: Iterable[str]) -> int:
+    return sum((root / rel).stat().st_size for rel in files if (root / rel).is_file())
 
 
 def _folder_of(files: Iterable[str]) -> str:
@@ -155,13 +176,12 @@ def find_not_sent(
             needed.update(inside)
     if not needed:
         return None
-    size = sum((root / rel).stat().st_size for rel in needed if (root / rel).is_file())
     of_tools = any(not TOOL_DIRS.isdisjoint(rel.split("/")) for rel in needed)
     folder = _folder_of(needed)
     whole = "" if folder in ("", ".") or any(rel.startswith(f"{folder}/") for rel in sent) else folder
     return NotSent(
         tuple(sorted(needed)),
-        size,
+        _size(root, needed),
         chosen=left_out is not None,
         addable=not of_tools and in_repository(root),
         of_tools=of_tools,
