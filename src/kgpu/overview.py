@@ -74,7 +74,8 @@ def outcome(record: RunRecord, log: str) -> Outcome:
         return Outcome(PARTLY, "stopped by the time limit")
     if record.exit_code in (0, None) and record.state == "COMPLETE":
         value = next(iter(values(log)), None)
-        return Outcome(OK, f"{value[0]} {_number(value[1])}" if value else "done")
+        # "last": in a list of runs, a bare "score 0.3" reads like the result, and can be that of the last item only.
+        return Outcome(OK, f"last {value[0]} {_number(value[1])}" if value else "done")
     if record.exit_code in SIGNALS:
         return Outcome(BAD, SIGNALS[record.exit_code])
     if record.exit_code == 0:

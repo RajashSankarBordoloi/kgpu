@@ -53,7 +53,7 @@ def _text(lines: list[style.Line]) -> str:
 @pytest.mark.parametrize(
     ("fields", "log", "mark", "words"),
     [
-        ({}, METRICS, "ok", "loss 0.5432"),  # not the learning rate, although it was logged first
+        ({}, METRICS, "ok", "last loss 0.5432"),  # not the learning rate, although it was logged first
         ({}, "", "ok", "done"),
         ({"state": "ERROR", "exit_code": 1}, CRASH, "bad", "KeyError"),
         ({"state": "ERROR", "exit_code": 1}, "", "bad", "exit code 1"),
@@ -117,7 +117,7 @@ def test_the_table_fits_the_window_and_a_file_gets_everything(store: runs.RunSto
     _add(store, IDS[21], METRICS, args=args)
     _add(store, IDS[22], CRASH, state="ERROR", exit_code=1)
     narrow = _text(overview.table(store, store.all(), style.SYMBOLS, NOW, 80))
-    assert max(map(len, narrow.splitlines())) < 80 and "loss 0.5432" in narrow and "0.06" in narrow
+    assert max(map(len, narrow.splitlines())) < 80 and "last loss 0.5432" in narrow and "0.06" in narrow
     whole = _text(overview.table(store, store.all(), style.SYMBOLS, NOW, None))
     assert " ".join(args) in whole
     assert whole.splitlines()[1].startswith("2") and whole.splitlines()[2].startswith("1")  # newest first
@@ -209,7 +209,7 @@ def test_a_run_that_ended_meanwhile_is_brought_up_to_date(store: runs.RunStore) 
     assert runs.bring_up_to_date(kaggle, store, [record]) == {}  # type: ignore[arg-type]
     after = store.find("1")
     assert (after.state, after.exit_code, after.session_s, after.log_read) == ("COMPLETE", 0, 60.0, True)
-    assert overview.outcome(after, store.read_log(after.run_id)).text == "loss 0.5432"
+    assert overview.outcome(after, store.read_log(after.run_id)).text == "last loss 0.5432"
     runs.bring_up_to_date(kaggle, store, [after])  # type: ignore[arg-type]
     assert kaggle.asked == 1  # an ended log does not change
 

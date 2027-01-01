@@ -51,7 +51,7 @@ kgpu does not submit to a competition. Kaggle's own tool does: `kaggle competiti
 
 ## What was tested
 
-One real run on a lent RTX Pro 6000, in December 2026 with kgpu 0.12.0: the machine came after a few seconds, kgpu found one
-GPU with 96 GB, and the session of 2.31 hours took 2.31 hours of the quota. That is a single run, not a promise about the
-rate. Other GPUs, several GPUs at once and a sweep were only tested on simulated machines. If you use one, please
-[tell us](https://github.com/RajashSankarBordoloi/kgpu/issues) how it went.
+Four real runs on a lent RTX Pro 6000, around New Year 2027 with kgpu 0.12.0 and 0.13.0. Each got a machine within
+seconds, with one GPU of 96 GB, and ended without errors after 1 to 2.3 hours. Kaggle counted their hours about one to
+one, which is no promise about the rate. Other GPUs, several GPUs at once and a sweep were only tested on simulated
+machines. If you use one, please [tell us](https://github.com/RajashSankarBordoloi/kgpu/issues) how it went.
