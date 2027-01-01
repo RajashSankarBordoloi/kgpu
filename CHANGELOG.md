@@ -11,8 +11,9 @@ All notable changes to kgpu are recorded here. The format follows
 - The end of a run lists the files in the results folder first, then each folder inside it in one line, with its number of
   files and their size. Hundreds of pictures in one folder used to hide the file with the result.
 - "Last values" at the end of a run and "Values" in `kgpu runs 12` say from which step they are: `score 0  (step 13 of 13)`.
-  Without it, the value of the last item looked like the result of the run.
-- [GPUs that a competition lends](docs/competition-gpus.md#what-was-tested): the first real run on one worked.
+  Without it, the value of the last item looked like the result of the run. For the same reason, the table of
+  `kgpu runs` now has `last score 0` instead of `score 0`.
+- [GPUs that a competition lends](docs/competition-gpus.md#what-was-tested): the first real runs on one worked.
 - The docs and `kgpu guide` no longer suggest that everyone has 30 GPU hours a week: `kgpu quota` shows your own limit.
 
 ## [0.13.0] - 2026-12-31
