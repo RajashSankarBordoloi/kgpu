@@ -10,7 +10,7 @@ them.
 **You need:** kgpu installed and signed in (see the [README](../README.md#start)), git, and Python with
 `numpy` and `requests`. You don't need a GPU.
 
-**It costs:** 0.23 GPU hours of your weekly 30, and about 14 minutes once Kaggle starts the session.
+**It costs:** 0.23 GPU hours, and about 14 minutes once Kaggle starts the session.
 
 ## 1. Get the code and prepare the data
 
