@@ -6,6 +6,8 @@ All notable changes to kgpu are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.13.1] - 2027-01-01
+
 ### Changed
 
 - The end of a run lists the files in the results folder first, then each folder inside it in one line, with its number of
@@ -492,7 +494,8 @@ First release.
 - `kgpu attach`, `status`, `logs`, `pull`, `stop`, `runs`, `quota`, `doctor`, `login`, `clean`.
 - `--json` and `--plain` output for scripts and logs.
 
-[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/RajashSankarBordoloi/kgpu/compare/v0.11.0...v0.11.1
