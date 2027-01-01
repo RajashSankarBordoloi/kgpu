@@ -5,9 +5,8 @@
 [![CI](https://github.com/RajashSankarBordoloi/kgpu/actions/workflows/ci.yml/badge.svg)](https://github.com/RajashSankarBordoloi/kgpu/actions/workflows/ci.yml)
 [![License](https://img.shields.io/pypi/l/kgpu)](https://github.com/RajashSankarBordoloi/kgpu/blob/main/LICENSE)
 
-Train your Python code on Kaggle's free GPUs, from your own terminal. Kaggle gives you two NVIDIA T4 GPUs for about 30
-hours a week. kgpu sends your project there privately, shows the training live, and brings the
-results back.
+Train your Python code on Kaggle's free GPUs, from your own terminal. Kaggle gives you two NVIDIA T4 GPUs, normally
+about 30 hours a week. kgpu sends your project there privately, shows the training live, and brings the results back.
 
 ![A terminal: kgpu run train.py shows what will run and the most it can cost, then how far the training is with both GPUs at 98%, and at the end the accuracy, the GPU hours used and where the model is](https://raw.githubusercontent.com/RajashSankarBordoloi/kgpu/main/docs/demo.gif)
 

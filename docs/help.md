@@ -79,8 +79,9 @@ kgpu notes how they end and says so: "finished, but 2 of the 4 Python programs i
 
 ## GPU hours
 
-Kaggle allows about 30 GPU hours a week (the amount varies). The quota resets every Saturday at 00:00 UTC. A 2x T4
-session counts once, not twice.
+Kaggle normally allows about 30 GPU hours a week. The amount varies, and linking a Colab Pro or Pro+ subscription to
+your Kaggle account can raise it. `kgpu quota` shows your own limit, which is also the one kgpu uses. The quota resets
+every Saturday at 00:00 UTC. A 2x T4 session counts once, not twice.
 
 Before each GPU run, kgpu shows what is left. It refuses to start when less than `min_quota_s` remains, and it
 reports what each run used. `kgpu try` and `--gpus 0` use no GPU quota. On a [GPU that a competition

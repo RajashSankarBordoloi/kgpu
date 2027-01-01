@@ -8,7 +8,8 @@ compatibility: Needs the kgpu command (pip install kgpu), internet access and th
 # Running code on Kaggle's GPUs with kgpu
 
 kgpu packs the project folder, runs a script on Kaggle and brings the outputs back. The user's GPU quota is limited
-(about 30 hours a week, charged per second while a session runs). Treat it like the user's money.
+(normally about 30 hours a week, see `kgpu quota`; charged per second while a session runs). Treat it like the user's
+money.
 
 ## Rules
 
